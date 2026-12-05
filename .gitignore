@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# Output of the optional .NET checks, and files the dev tools write when asked (dev/dotnet headers, embed.py)
+*.dll
+*.runtimeconfig.json
+bin/
+obj/
+audit.json
+corpus.json
+
+# Fettle's own output, in case -LogRoot or a copied bug report ever points into the repository: run folders hold
+# logs, registry exports and event log archives, and bug reports are only redacted on a best-effort basis
+runs/
+bugreports/
