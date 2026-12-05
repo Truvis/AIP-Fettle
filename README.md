@@ -1,1 +1,405 @@
 # Fettle
+
+**Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
+
+Version 1.5.2 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+
+![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
+
+<sub>Preview rendered from the XAML layout and the item data in `Fettle.ps1`; see [About the screenshots](#about-the-screenshots).</sub>
+
+> [!WARNING]
+> **No PowerShell has executed this version yet.** It was written and checked statically where PowerShell could not
+> run (see [Development](#development) for what those checks cover). Run `-SelfTest`, then `-Analyze`, before you
+> trust `-Run` on a machine you care about, and try it in a virtual machine first.
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Why use Fettle](#why-use-fettle)
+- [Screenshots](#screenshots)
+- [Quick start](#quick-start)
+- [Using the window](#using-the-window)
+- [Using the command line](#using-the-command-line)
+- [How it keeps you safe](#how-it-keeps-you-safe)
+- [For defenders and SOC teams](#for-defenders-and-soc-teams)
+- [When something goes wrong](#when-something-goes-wrong)
+- [What is in this repository](#what-is-in-this-repository)
+- [Development](#development)
+- [About the screenshots](#about-the-screenshots)
+- [Third-party rules and licence](#third-party-rules-and-licence)
+
+## What it does
+
+Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the privacy, ads
+and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 447 items in 15
+categories. Each item records its risk, what it touches, whether it needs elevation, the Windows versions it was
+checked for, and the sources behind it.
+
+| Category | Items | What is in it |
+|---|---:|---|
+| System cleanup | 26 | Temporary files, Disk Cleanup handlers, caches, Recycle Bin |
+| Windows Update & servicing | 7 | Update caches, component store, repair |
+| Logs, dumps & diagnostics | 13 | Crash data, servicing logs, event logs, execution traces |
+| Privacy: Explorer & shell | 22 | Recent activity, MRU lists, usage tracking, shell layout, session data |
+| Browsers | 52 | Edge, Chrome, Brave, Vivaldi, Opera, Opera GX, Firefox, Internet Explorer / IE mode |
+| Applications | 8 | Teams, OneDrive, Office, developer caches |
+| Network | 12 | Caches, stack resets, proxy, name resolution, profiles |
+| Repair & reset | 17 | Shell caches, apps, Search, system settings, system files, app data resets |
+| Storage & optimization | 19 | Disk Cleanup handlers, drivers and devices, restore points, drives, Storage Sense |
+| Wipe | 3 | Free space, page file |
+| Debloat: Microsoft apps | 77 | Consumer and promotional, retired, utilities, AI and widgets, Xbox |
+| Debloat: Third-party & OEM | 102 | Sponsored Store apps, Dell, HP, Lenovo, ASUS, Acer, MSI, Samsung and LG apps, trialware |
+| Debloat: Optional features | 28 | Features on Demand, optional features |
+| Debloat: Ads, AI & telemetry | 49 | Suggestions and sponsored apps, Search, AI and widgets, telemetry, browser and Office policies |
+| Security: hardening | 12 | AutoRun, LLMNR, credential theft, logging, remote access, Defender attack surface reduction |
+
+At start-up Fettle also offers your enabled startup apps, enabled scheduled tasks outside `\Microsoft\`, and Store
+apps the catalog does not describe. With `-Winapp2` it imports the community `winapp2.ini` cleaning rules, under
+stricter guardrails than its own items.
+
+**It shows only what applies to the PC it runs on.** An item is hidden when Microsoft documents it for another
+Windows build or edition, when the app it belongs to is not installed, or when there is nothing to clean or every
+value is already set. The window says how many items apply and why the rest are hidden.
+
+## Why use Fettle
+
+- **One file you can read.** No installer, service, driver, updater or account. `Fettle.ps1` is the engine, the
+  window, the catalog, the known-issues table and the self-test. Check its SHA-256 and you know exactly what runs.
+- **Every item cites its sources.** Each catalog entry links the Microsoft documentation or community research it
+  is based on and rates its own evidence (144 verified, 279 community, 24 inference). `REFERENCE.md` holds the
+  research behind every item.
+- **Dry run first, by design.** `-Analyze`, or the window's **Analyze (dry run)** button, reports what a run would
+  delete or change, and how much, without touching anything.
+- **Undo for what can be undone.** Registry values and keys, service start types, scheduled tasks, the hosts file,
+  the page file setting, Local Group Policy and more are journaled during the run; `-Restore` replays the journal in
+  reverse. A restore point is made first when a run changes settings or apps.
+- **Guardrails a catalog cannot override.** Fettle refuses to recurse at or above drive roots and profile roots,
+  never follows links or junctions, deletes through handles that Windows has confirmed still point inside the
+  folder being cleaned, and refuses to write the registry values attackers use for persistence or to switch off
+  UAC, Defender or PowerShell logging. This holds for any catalog loaded with `-CatalogPath`.
+- **Honest about risk.** Items are rated safe, low, moderate or high. Items that destroy forensic evidence are
+  skipped unless you explicitly acknowledge them, and 38 items are mapped to MITRE ATT&CK so defenders know what
+  they overlap with.
+- **Tells you how to fix a failure.** 71 known issues (DISM waiting for a restart, apps Windows refuses to remove,
+  files in use, access denied and more) are matched against every failed, partial or skipped item, and each match
+  prints its fix.
+- **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
+  do, and never closes handles inside another process.
+- **Tested against a reference.** A Python reference implementation and a shared corpus of 570 test cases hold the
+  PowerShell engine to the same answers, and a mutation test plants 205 bugs to prove the checks catch them.
+
+## Screenshots
+
+### Finding an item: the forensic gate at work
+
+Typing in **Filter** expands every match. The details pane shows the item's risk, flags (here `forensic` and
+`irreversible` in red), the ATT&CK technique it overlaps with, what it does, and its sources.
+
+![The Fettle window filtered on "event log", showing the Clear event logs item marked high risk, admin, irreversible and forensic, mapped to ATT&CK T1070.001](docs/images/window-forensic.png)
+
+### What the catalog covers
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/catalog-dark.png">
+  <img alt="Horizontal stacked bar chart of the 447 catalog items per category, split by risk. Totals: 39 safe, 252 low, 109 moderate, 47 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
+</picture>
+
+<details>
+<summary>The chart as a table</summary>
+
+| Category | Safe | Low | Moderate | High | Total |
+|---|---:|---:|---:|---:|---:|
+| Debloat: Third-party & OEM | 0 | 39 | 47 | 16 | 102 |
+| Debloat: Microsoft apps | 0 | 59 | 15 | 3 | 77 |
+| Browsers | 14 | 15 | 16 | 7 | 52 |
+| Debloat: Ads, AI & telemetry | 0 | 47 | 2 | 0 | 49 |
+| Debloat: Optional features | 0 | 21 | 6 | 1 | 28 |
+| System cleanup | 18 | 7 | 1 | 0 | 26 |
+| Privacy: Explorer & shell | 0 | 18 | 3 | 1 | 22 |
+| Storage & optimization | 1 | 5 | 8 | 5 | 19 |
+| Repair & reset | 2 | 9 | 3 | 3 | 17 |
+| Logs, dumps & diagnostics | 0 | 11 | 0 | 2 | 13 |
+| Network | 3 | 1 | 3 | 5 | 12 |
+| Security: hardening | 0 | 9 | 3 | 0 | 12 |
+| Applications | 0 | 7 | 1 | 0 | 8 |
+| Windows Update & servicing | 1 | 4 | 0 | 2 | 7 |
+| Wipe | 0 | 0 | 1 | 2 | 3 |
+| **All** | **39** | **252** | **109** | **47** | **447** |
+
+</details>
+
+### The development checks
+
+The four checks in `dev/` run without PowerShell. This is their real output for this commit.
+
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 570 of 570 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 205 of 205 planted bugs caught](docs/images/dev-checks.png)
+
+## Quick start
+
+**Requirements.** Windows PowerShell 5.1, which Windows 10 includes from version 1607 and Windows 11 includes.
+Windows 7 SP1 and 8.1 need Windows Management Framework 5.1 installed first. Use the PowerShell that matches the OS
+(64-bit on 64-bit Windows) in FullLanguage mode. Most system items need an elevated PowerShell; per-user items work
+without one. Started from PowerShell 7, Fettle relaunches itself in Windows PowerShell 5.1 when it is installed.
+
+**1. Get it.** Clone the repository, or download `Fettle.ps1` and `SHA256SUMS`.
+
+```powershell
+git clone https://github.com/Truvis/AIP-Fettle.git
+cd AIP-Fettle
+```
+
+**2. Check the file** on the machine that will run it, and compare the result with `SHA256SUMS`
+(`Get-FileHash` prints upper case, the others lower case):
+
+```powershell
+# Windows (PowerShell)
+(Get-FileHash .\Fettle.ps1 -Algorithm SHA256).Hash
+```
+
+```bash
+# macOS: shasum -a 256 -c SHA256SUMS
+# Linux:
+sha256sum -c SHA256SUMS
+```
+
+**3. Unblock it and start with the doctor.** `Unblock-File` is needed once for a copy downloaded with a browser,
+which carries the mark of the web; a `git clone` does not add it. `-ExecutionPolicy Bypass` on the command line
+applies to that one PowerShell process and changes nothing else on the PC.
+
+```powershell
+Unblock-File .\Fettle.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Fettle.ps1 -Doctor
+```
+
+**4. Follow a safe order**, each step only after the one before it came back clean:
+
+1. `-Doctor` changes nothing. Fix every `fail` and read every `warn`.
+2. `-SelfTest` exits 0 when every test passes and saves its output under `%LOCALAPPDATA%\Fettle\selftest`.
+3. `-List`, then `-Analyze -Preset safe`, show what applies to this PC and what a run would do, without changing
+   anything.
+4. `-Run -Category 'System cleanup' -MaxRisk low`, one category at a time, in a virtual machine or after a backup;
+   then read the run's `fettle.log`.
+5. `-Restore <run folder>` once, to see the undo work before you need it.
+
+**5. Open the window** by running it with no arguments. The Safe cleanup items are pre-selected.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Fettle.ps1
+```
+
+## Using the window
+
+| Area | What it is for |
+|---|---|
+| **Banner** (top, only when needed) | Not elevated, elevated as another account, a managed PC, Windows without security updates or a pending restart. **Restart as administrator** relaunches Fettle elevated. |
+| **Preset**, **Select preset** | Replaces the selection with a named preset (see the table below), within the **Max risk** limit. |
+| **Filter** | Shows items whose name, id, group, category or description contains the text, with every match expanded. |
+| **Max risk** | Hides items riskier than safe, low, moderate or high. |
+| **Show items that do not apply here** | Shows hidden items greyed out, each with the reason it does not apply. **Re-check this PC** runs detection again. |
+| **Tree** (left) | Category, then group, then item. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. Category and group boxes select everything under them. |
+| **Details** (right) | The selected item's description and notes, badges, ATT&CK overlap, each action in plain words, its sources, and after a run its result and the fix for any known issue. |
+| **Log** (bottom) | The live log of the current analysis or run. |
+| **Options** | Restore point, registry backup, event log archive, closing apps, asking programs that hold files to close, deleting at restart, the file age to keep, and the scope of app removal. |
+| **Undo a previous run...**, **Open run folder**, **Report a bug...** | `-Restore`, the folder with every run's logs and backups, and `-BugReport`. |
+| **Analyze (dry run)**, **Run selected**, **Cancel** | A dry run; the real run, which first lists what cannot be undone and asks; and stopping after the current step. |
+
+## Using the command line
+
+Run any of these from the folder that holds `Fettle.ps1`, in an elevated Windows PowerShell for system items.
+The help block at the top of the file documents every switch: `Get-Help .\Fettle.ps1 -Full`.
+
+### Modes
+
+| Switch | What it does | Changes the PC |
+|---|---|:---:|
+| *(none)* or `-Gui` | Opens the window with the Safe items pre-selected | When you click Run |
+| `-List` | Lists the items that apply here and why the rest are hidden; add `-All` for every item | No |
+| `-Analyze` | Dry run of the selection: what would be deleted or changed, and how much | No |
+| `-Run` | Runs the selection; asks for confirmation unless `-Force` | Yes |
+| `-Restore <run folder>` | Undoes a run from its journal | Yes |
+| `-Doctor` | Checks the PC for the conditions behind known problems, plus security posture, and prints each fix | No |
+| `-SelfTest` | Runs the built-in tests; parts 1 to 6 also run under `pwsh` on macOS and Linux | No (temporary files and a throwaway HKCU key, both deleted) |
+| `-BugReport` | Packages the newest run, redacted, with the doctor results and a `BUG.md` | No |
+| `-ExportCatalog <file.csv>` | Writes every item to a CSV file | No |
+
+### Choosing items
+
+| Switch | Meaning |
+|---|---|
+| `-Preset <name>` | One of the presets below. `-Analyze` and `-Run` use `safe` when nothing else is selected. |
+| `-Category <names>` | Categories by name, wildcards allowed (`'Debloat*'`). |
+| `-Include <ids>` | Item ids, wildcards allowed (`'browser.*.cache'`). |
+| `-Exclude <ids>` | Ids to drop. A pattern that matches nothing stops the run, because a typo would leave the item unprotected (patterns for the start-up items, `startup.`, `task.`, `appx.` and `winapp2.`, only warn). |
+| `-MaxRisk <level>` | `safe`, `low`, `moderate` or `high` (the default). Applied last, so nothing riskier gets in. |
+
+| Preset | Name | What it selects |
+|---|---|---|
+| `safe` | Safe cleanup | Pre-checked cleanup items only: regenerating caches and temp files. No apps removed, no settings changed. |
+| `deep` | Deep cleanup | Safe cleanup plus servicing cleanup, shader caches, logs and Disk Cleanup extras. |
+| `privacy` | Privacy sweep | Usage traces in Explorer, shell and browsers. Includes items that destroy forensic artifacts. |
+| `debloat` | Debloat (recommended) | Pre-checked Microsoft consumer, retired and sponsored game apps, plus stopping sponsored reinstalls. |
+| `network` | Network repair | DNS, ARP and NetBIOS caches plus Winsock and TCP/IP resets (reboot needed). |
+| `repair` | System repair | DISM RestoreHealth, SFC, icon and font cache rebuilds, Store cache reset. |
+| `hardening` | Security hardening | AutoRun and LLMNR off, risky leftovers removed, PowerShell and command-line logging on, Remote Assistance off, Defender blocking unwanted apps and vulnerable driver drops. |
+
+### Run options
+
+| Switch | Meaning |
+|---|---|
+| `-AgeHours <n>` | Keep files newer than this many hours (default 24). |
+| `-AppxScope <scope>` | `CurrentUser`, `AllUsers` or `AllUsersAndNew` (default; also deprovisions for new accounts). |
+| `-AcknowledgeForensic` | Allow items that destroy forensic artifacts. Without it they are skipped. |
+| `-CloseApps` | Close running apps (browsers, Teams) that would block their items. |
+| `-CloseLockingApps` | Ask programs holding files to close, delete the files, then reopen the programs. Nothing is forced. |
+| `-DeleteAtRestart` | Elevated only: queue files still in use for deletion at the next restart, only where only administrators can write. |
+| `-NoRestorePoint`, `-NoRegistryBackup`, `-NoEventLogArchive` | Skip the restore point, the registry export or the event log archive. Not recommended. |
+| `-Winapp2 <path>` | Import a `winapp2.ini` as extra items. |
+| `-CatalogPath <path>` | Use a catalog JSON file instead of the embedded one (still bound by every guardrail). |
+| `-LogRoot <folder>` | Where run folders go (default `%LOCALAPPDATA%\Fettle\runs`). |
+| `-Force`, `-Quiet`, `-NoRelaunch` | Skip the confirmation, print less, stay in PowerShell 7. |
+
+### Examples
+
+```powershell
+# What applies to this PC, debloat only, up to low risk
+.\Fettle.ps1 -List -Category 'Debloat*' -MaxRisk low
+
+# Dry run of the deep cleanup
+.\Fettle.ps1 -Analyze -Preset deep
+
+# Clean browser caches and temp folders, except the all-users temp item, without the prompt
+.\Fettle.ps1 -Run -Include 'browser.*.cache','sys.temp.*' -Exclude 'sys.temp.allusers' -Force
+
+# Deep cleanup; programs holding files are asked to close and reopened afterwards
+.\Fettle.ps1 -Run -Preset deep -CloseLockingApps
+
+# Clear event logs (forensic, so it needs the acknowledgement)
+.\Fettle.ps1 -Run -Include 'log.eventlogs' -AcknowledgeForensic
+
+# Undo a run
+.\Fettle.ps1 -Restore "$env:LOCALAPPDATA\Fettle\runs\20261122-101500-run"
+```
+
+**Exit codes:** 0 success; 1 failed or partial items, a failed self-test, a failed `-Doctor` check or an unexpected
+error; 2 usage or precondition error.
+
+**Files:** every run writes `fettle.log`, `report.json`, `journal.json`, registry exports and event log archives
+under `%LOCALAPPDATA%\Fettle\runs\<timestamp>-<mode>`. Self-test logs go to `...\Fettle\selftest`, crash logs to
+`...\Fettle\crash`, bug reports to `...\Fettle\bugreports`.
+
+## How it keeps you safe
+
+- **Dry run first.** `-Analyze`, or the window's Analyze button, changes nothing and reports counts and sizes.
+- **Path guardrails.** No recursion at or above drive roots, Windows, Program Files, ProgramData, Users, profile
+  roots or the user's document folders; system internals are off limits; links and junctions are never followed,
+  and every delete goes through a handle that Windows has confirmed still points inside the folder being cleaned
+  (if that helper cannot load, an elevated run skips folders that other accounts can write to).
+- **Registry guardrails.** Every key is exported before it is deleted, and a failed export cancels the delete. No
+  item may write the values Windows uses to start programs or switch off UAC, Defender or PowerShell logging.
+- **Undo journal.** Registry values and keys, service start types, scheduled tasks, the hosts file, the page file
+  setting, Local Group Policy and a few more are journaled per run; `-Restore` replays them in reverse. An elevated
+  run also keeps a protected copy of its journal that only administrators can change. **Deleted files, removed apps
+  and app resets cannot be undone.** A restore point is made first when a run changes settings or apps, unless one
+  is under 24 hours old.
+- **Forensic gate.** Items that destroy artifacts defenders rely on (event logs, prefetch, shellbags, the search
+  index, shadow copies) are skipped unless you pass `-AcknowledgeForensic` or confirm in the window.
+- **Elevation hygiene.** System tools come from System32 only, never from PATH; an elevated Fettle never runs a
+  binary that non-administrators could change, and keeps its run folder writable by administrators only.
+- **Files in use.** Fettle names the programs that hold them and never closes handles inside another program.
+  `-CloseLockingApps` asks those programs to close; `-DeleteAtRestart` (elevated) queues what is left for the next
+  restart, only where nobody but administrators can change the file or a folder above it.
+
+## For defenders and SOC teams
+
+A cleanup tool does several things an intruder also does. Fettle is built so you can tell them apart.
+
+- **Application log events.** An elevated run writes events under the source `Fettle` in the Application log:
+
+  | Event ID | Meaning |
+  |---:|---|
+  | 1000 | A real run started |
+  | 1001 | A real run finished, with its summary and run folder |
+  | 1002 | An item flagged `forensic` or `security-control` ran (Warning), with its ATT&CK techniques |
+  | 1003 | Programs were asked to close, or files were queued for deletion at restart |
+
+- **ATT&CK mapping.** The 38 items that overlap with adversary behaviour carry their technique ids, shown in the
+  window and written in event 1002: T1070 Indicator Removal (18 items), T1070.004 File Deletion (10), T1070.007
+  Clear Network Connection History and Configurations (3), T1070.001 Clear Windows Event Logs (2), T1070.003 Clear Command History (1),
+  T1490 Inhibit System Recovery (2), T1485 Data Destruction (2) and T1562.004 Disable or Modify System Firewall (1).
+- **Archives before clearing.** Event logs are exported to `.evtx` in the run folder before they are cleared (unless
+  turned off), and those archives are readable by administrators only.
+- **`-Doctor` posture checks.** Secure Boot certificates, memory integrity, LSA protection, Defender, the firewall,
+  UAC, BitLocker, AlwaysInstallElevated, WDigest, and persistence locations worth a look (Image File Execution
+  Options, Winlogon, AppInit_DLLs, WMI consumers).
+
+## When something goes wrong
+
+A failed, partial or skipped item that matches one of the 71 known issues gets a `fix:` line in the console, the
+window, `fettle.log` and `report.json`. `-Doctor` checks the PC for those conditions before anything runs. An
+unexpected error writes a crash log to `%LOCALAPPDATA%\Fettle\crash`.
+
+`-BugReport` (or **Report a bug...** in the window) builds a folder and a zip under
+`%LOCALAPPDATA%\Fettle\bugreports` with a `BUG.md` to fill in, the doctor results and redacted copies of the newest
+run's files. Nothing is sent anywhere. Read it before you share it: the redaction of names, profile paths, SIDs and
+email addresses is best effort.
+
+## What is in this repository
+
+| Path | What it is |
+|---|---|
+| `Fettle.ps1` | The tool (version 1.5.2): engine, window, catalog, known issues and self-test in one file |
+| `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
+| `CHANGELOG.md` | A short summary of each version |
+| `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
+| `dev/` | Development checks that run without PowerShell (Python 3, standard library only) |
+| `docs/images/` | The images in this README |
+
+## Development
+
+The checks in `dev/` need Python 3.7 or later and nothing else, and read `Fettle.ps1` from the folder above them.
+Run them from the repository root (on Windows, use `python` and backslashes):
+
+```bash
+python3 -I dev/lint_catalog.py
+python3 -I dev/ps_static_check.py
+python3 -I dev/ps_audit.py
+python3 -I dev/mutation_lint.py
+```
+
+| Tool | What it does | Result for 1.5.2 |
+|---|---|---|
+| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 570/570 corpus cases pass |
+| `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
+| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
+| `mutation_lint.py` | Plants 205 bugs, one at a time, and checks that the right check catches each (a few minutes) | 205/205 caught |
+| `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
+| `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
+| `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |
+| `dotnet/` | Two optional .NET checks; the header of each file says how to build and run it | |
+
+`-SelfTest` replays the same shared corpus against the PowerShell engine, so the Python reference and the engine are
+held to the same answers. To change the catalog, extract it with `embed.py`, edit the JSON, put it back and run the
+lint; `embed.py` keeps one entry per line, so a change shows up as a small diff.
+
+`.gitattributes` stores `Fettle.ps1` byte for byte (CRLF line endings and a UTF-8 byte order mark), so Git does not
+rewrite its line endings and the SHA-256 in `SHA256SUMS`, which Fettle also prints in `-Doctor` and bug reports,
+stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
+
+## About the screenshots
+
+Fettle's window is WPF and only runs on Windows, and these images were made on Linux, so the two window images are
+**previews, not captures**. They are rendered from the window's XAML layout in `Fettle.ps1` and its tree and details
+code, filled with the real catalog, for a Windows 11 Pro 24H2 PC run as administrator. Which items apply comes from
+the Python reference (`dev/fettle_ref.py`); detection of installed apps is not simulated, so a real PC will usually
+show fewer items. Fonts and control styling approximate Windows. The catalog chart counts the embedded catalog, and
+the terminal image is the real output of the development checks.
+
+Replace the window previews with real captures once Fettle has run on Windows.
+
+## Third-party rules and licence
+
+`winapp2.ini` is CC BY-SA 4.0 ([MoscaDotTo/Winapp2](https://github.com/MoscaDotTo/Winapp2)) and is not included;
+point `-Winapp2` at your own copy.
+
+Fettle is released under the MIT licence; see [LICENSE](LICENSE).

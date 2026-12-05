@@ -1,0 +1,11 @@
+# Everything is text unless a line below says otherwise: stored with LF, checked out as the platform prefers.
+* text=auto
+
+# Fettle.ps1 is stored byte for byte, with its CRLF line endings and UTF-8 byte order mark, so no Git setting
+# (core.autocrlf on Windows included) ever rewrites it, and its SHA-256 in SHA256SUMS, which -Doctor and bug
+# reports also print, matches every checkout. "-text" turns line-ending conversion off; "diff" keeps it shown as
+# text in diffs and pull requests.
+*.ps1 -text diff
+
+# sha256sum -c and shasum -c read this file; a CR at the end of a line would become part of the file name.
+SHA256SUMS text eol=lf

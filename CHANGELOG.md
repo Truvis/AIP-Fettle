@@ -1,0 +1,51 @@
+# Changelog
+
+A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
+
+## 1.5.2
+
+Comments only; the version string is the one code literal that changed. A file map at the top of `Fettle.ps1`,
+a comment on every function (what it does, why, its inputs and outputs, what it changes, and the Python mirror
+and test cases that hold it to account), step comments in long functions, and comments in the embedded C#, the
+window layout and above each embedded JSON block. The dev tools gained docstrings. With comments removed, the
+code is identical to 1.5.1 token for token. Writing the comments turned up five gaps, N1 to N5, which are listed
+in REFERENCE.md section 9.9 and not yet fixed. (REFERENCE.md 9.9)
+
+## 1.5.1
+
+Every feature and function checked without running PowerShell: a tokenizer and whole-program audit that check
+every call against its function's parameters, every `-f` format string and every regex, plus a review against
+what Windows changed since mid-2026. Fixed the five findings: category names that contain a comma, selectors
+that match nothing (an unmatched `-Exclude` now stops the run before anything happens), the Windows version
+`sto.reserved` starts at, the Secure Boot certificate wording in `-Doctor`, and one unused function.
+(REFERENCE.md 9.8)
+
+## 1.5
+
+Files in use: Fettle names the programs holding a file (Restart Manager), can ask them to close
+(`-CloseLockingApps`) and reopen them afterwards, and can queue what is left for deletion at the next restart
+(`-DeleteAtRestart`) where only administrators can change the file. (REFERENCE.md 9.7)
+
+## 1.4
+
+A security review of every code path that runs with administrator rights, of catalogs loaded with
+`-CatalogPath` and of the undo journal. Its six fixes: deletes checked through handles (SafeFs) instead of by path
+in folders other accounts can write to, a protected copy of an elevated run's journal, event log archives for
+administrators only, limits on what an outside catalog can run and write, a real check for folders other
+accounts can write to, and a run folder that cannot be renamed under Fettle. Also faster file handling, new
+off-by-default items (developer caches, Storage Sense by policy) and `-Doctor` performance checks.
+(REFERENCE.md 9.6)
+
+## 1.3
+
+What you see when something fails: a table of 71 known issues with causes, fixes and sources, matched against
+every failed, partial or skipped item; `-Doctor`; crash logs; and `-BugReport`. (REFERENCE.md 9.5)
+
+## 1.2
+
+Windows 7 SP1 and 8.1 support, item by item, once each item's mechanism was checked there. (REFERENCE.md 9.4)
+
+## Earlier
+
+Two catalog reviews against other cleaners and Microsoft's own guidance, relevance (showing only what applies
+to the PC), and the rename from Scour to Fettle with everything in one file. (REFERENCE.md 9.1 to 9.3)
