@@ -22,6 +22,7 @@ Stdlib only. Runs dev/lint_catalog.py or dev/ps_static_check.py as a subprocess 
 """
 import copy
 import json
+import base64
 import os
 import re
 import subprocess
@@ -219,6 +220,39 @@ def m_app_history_misses_list(d):
     acts[0]['patterns'] = [p for p in acts[0]['patterns'] if p != 'Run History.csv']
 
 
+def m_app_file_closes_app(d):
+    del item(d, 'app.vlc.history')['closePolicy']
+
+
+def m_app_file_wildcard(d):
+    item(d, 'app.notepadpp.history')['actions'][0]['path'] = '%APPDATA%\\Notepad++\\*.xml'
+
+
+def m_app_file_outside_profile(d):
+    item(d, 'app.audacity.history')['actions'][0]['path'] = '%PROGRAMDATA%\\audacity\\audacity.cfg'
+
+
+def m_app_file_select_widened(d):
+    item(d, 'app.notepadpp.history')['actions'][0]['edits'][0]['select'] = '//File'
+
+
+def m_app_file_keepif_without_note(d):
+    del item(d, 'app.libreoffice.history')['actions'][0]['edits'][0]['keepNote']
+
+
+def m_app_file_takes_whole_section(d):
+    item(d, 'app.vlc.history')['actions'][0]['edits'][1]['mode'] = 'removeSection'
+    item(d, 'app.vlc.history')['actions'][0]['edits'][1]['keys'] = []
+
+
+def m_app_file_json_misses_key(d):
+    item(d, 'app.handbrake.history')['actions'][0]['keys'] = ['mruFileScanMru']
+
+
+def m_app_hive_wrong_value(d):
+    item(d, 'app.notepad.recent')['actions'][0]['names'] = ['RecentFilesEnabled']
+
+
 # Catalog mutants: (function that breaks one rule in a copy of the catalog, text the lint
 # must print). Each function's name says what it breaks.
 MUTANTS = [
@@ -259,6 +293,14 @@ MUTANTS = [
     (m_app_history_takes_favorites, 'HKCU\\Software\\7-Zip\\FM|FolderShortcuts is gone, expected kept'),
     (m_app_history_misses_list, 'Run History.csv is kept, expected gone'),
     (m_app_history_shared_group, 'app.mpchc.history: app history items sit in Applications, in a group named after their app'),
+    (m_app_file_closes_app, 'app.vlc.history: an in-place edit needs its app in closeApps with closePolicy skip'),
+    (m_app_file_wildcard, 'app.notepadpp.history: xmlnode path must name one file'),
+    (m_app_file_outside_profile, 'app.audacity.history: inisection edits one file under %APPDATA% or %LOCALAPPDATA%'),
+    (m_app_file_select_widened, "app.notepadpp.history: xmlnode select '//File' is outside the select grammar"),
+    (m_app_file_keepif_without_note, 'app.libreoffice.history: xmlnode keepIf needs a keepNote'),
+    (m_app_file_takes_whole_section, 'appFileCases app.vlc.history: %APPDATA%\\vlc\\vlc-qt-interface.ini does not end as after'),
+    (m_app_file_json_misses_key, 'appFileCases app.handbrake.history: %APPDATA%\\HandBrake\\settings.json does not end as after'),
+    (m_app_hive_wrong_value, 'appFileCases app.notepad.recent: gone must be exactly the values the action names'),
 ]
 
 
@@ -313,7 +355,11 @@ def corpus_failures():
     for key, prefix, fn in (
             ('finalPathCases', 'final', lambda k: ref.final_is_under(k['path'], k['root'], k['allowEqual'])),
             ('aclCases', 'acl', lambda k: ref.acl_writers(k['owner'], k['rules'], k['mask'])),
-            ('journalCases', 'journal', lambda k: ref.journal_entry_problem(k['entry'], k['windir'], k['requireHash'])),
+            ('journalCases', 'journal', lambda k: ref.journal_entry_problem(k['entry'], k['windir'], k['requireHash'], k.get('appFiles'))),
+            ('textCodecCases', 'codec', lambda k: dict(zip(('text', 'encoding', 'refuse'), ref.text_decode(base64.b64decode(k['bytes']))))),
+            ('iniEditCases', 'ini', lambda k: ref.ini_edit(k['text'], k['edits'], k['refuseKeys'])),
+            ('jsonKeyCases', 'json', lambda k: ref.json_empty_strings(k['text'], k['keys'])),
+            ('xmlSelectCases', 'xsel', lambda k: ref.xml_select_problem(k['select'], k['relative'])),
             ('regExportCases', 'regexport', lambda k: ref.reg_export_problem(k['text'], k['key'])),
             ('regDenyCases', 'deny', lambda k: ref.reg_value_denied(k['path'], k['name'], k['kind'], k['value'])),
             ('runFileCases', 'runfile', lambda k: ref.resolve_run_file(k['recorded'], k['folder'])),
@@ -436,6 +482,92 @@ def lm_non_recursive_counts_dirs():
                 return {'state': 'present', 'reason': None}
         return orig(root, action)
     return 'files_probe_fs', mutant
+
+
+def lm_codec_latin1_fallback():
+    orig = ref.text_decode
+
+    def mutant(data):
+        r = orig(data)
+        if r[2] == 'encoding' and not data.startswith((b'\xff\xfe', b'\xfe\xff')):
+            return data.decode('latin-1'), 'utf8', None
+        return r
+    return 'text_decode', mutant
+
+
+def lm_codec_keeps_nul():
+    orig = ref.text_decode
+
+    def mutant(data):
+        r = orig(data)
+        if r[2] == 'binary':
+            return data.decode('utf-8'), 'utf8', None
+        return r
+    return 'text_decode', mutant
+
+
+def lm_ini_ignores_refuse_keys():
+    orig = ref.ini_edit
+
+    def mutant(text, edits, refuse_keys=None):
+        return orig(text, edits, [])
+    return 'ini_edit', mutant
+
+
+def lm_ini_duplicate_sections_ok():
+    orig = ref.ini_edit
+
+    def mutant(text, edits, refuse_keys=None):
+        r = orig(text, edits, refuse_keys)
+        return {'text': text, 'count': 0, 'refuse': None} if r['refuse'] == 'duplicate-section' else r
+    return 'ini_edit', mutant
+
+
+def lm_json_non_string_ok():
+    orig = ref.json_empty_strings
+
+    def mutant(text, keys):
+        r = orig(text, keys)
+        return {'text': text, 'count': 0, 'refuse': None} if r['refuse'] == 'not-string' else r
+    return 'json_empty_strings', mutant
+
+
+def lm_json_trailing_comma_ok():
+    orig = ref.json_empty_strings
+
+    def mutant(text, keys):
+        return orig(re.sub(r',(\s*[}\]])', r'\1', text), keys)
+    return 'json_empty_strings', mutant
+
+
+def lm_xml_select_descendant_ok():
+    orig = ref.xml_select_problem
+
+    def mutant(select, relative=False):
+        return orig('/' + select[2:] if select.startswith('//') else select, relative)
+    return 'xml_select_problem', mutant
+
+
+def lm_journal_appfile_any_item():
+    orig = ref.journal_entry_problem
+
+    def mutant(e, windir, require_hash=False, app_files=None):
+        if app_files:
+            every = [p for v in app_files.values() for p in v]
+            app_files = {k: every for k in app_files}
+        return orig(e, windir, require_hash, app_files)
+    return 'journal_entry_problem', mutant
+
+
+def lm_journal_appfile_item_unchecked():
+    orig = ref.journal_entry_problem
+
+    def mutant(e, windir, require_hash=False, app_files=None):
+        r = orig(e, windir, require_hash, app_files)
+        if r == 'bad-item' and isinstance(e.get('item'), str):
+            return orig(dict(e, item=e['item'].strip().lstrip('./')), windir, require_hash, app_files)
+        return r
+    return 'journal_entry_problem', mutant
 
 
 def lm_literal_case_sensitive():
@@ -1224,6 +1356,15 @@ def lm_like_case_sensitive():
 # one plausible bug), id of the corpus case that must fail).
 LOGIC_MUTANTS = [
     (lm_process_counts_as_work, 'process-alone-is-not-work'),
+    (lm_codec_latin1_fallback, 'codec:ansi-refused'),
+    (lm_codec_keeps_nul, 'codec:nul-refused'),
+    (lm_ini_ignores_refuse_keys, 'ini:refuse-key-in-target'),
+    (lm_ini_duplicate_sections_ok, 'ini:duplicate-target'),
+    (lm_json_non_string_ok, 'json:number-refused'),
+    (lm_json_trailing_comma_ok, 'json:trailing-comma'),
+    (lm_xml_select_descendant_ok, 'xsel:descendant-axis'),
+    (lm_journal_appfile_any_item, 'journal:appfile-other-items-file'),
+    (lm_journal_appfile_item_unchecked, 'journal:appfile-bad-item'),
     (lm_ignore_default_user, 'hkcu-default-user-not-probeable'),
     (lm_unknown_does_not_block_absent, 'unknown-keeps-shown'),
     (lm_set_beats_clean, 'clean-over-set'),
@@ -1421,7 +1562,7 @@ STATIC_MUTANTS = [
      'Clear-DnsClientCache called from invoke-fettlehandler_hostsreset'),
     ('Windows 8 host let through', lambda t: _sub_once(t, 'if ($hostBuild -eq 9200)', 'if ($hostBuild -eq 9201)'),
      'host floor check'),
-    ('stale item count in the help', lambda t: _sub_once(t, '446 items in 14 categories', '441 items in 13 categories'),
+    ('stale item count in the help', lambda t: _sub_once(t, '455 items in 14 categories', '441 items in 13 categories'),
      'help says 441 items in 13 categories'),
     ('-in operator PowerShell 2.0 cannot parse', lambda t: _sub_once(t, "Where-Object { @('failed', 'partial') -contains $_.status }", "Where-Object { $_.status -in @('failed', 'partial') }"),
      '-in/-notin need PowerShell 3.0'),
@@ -1536,6 +1677,19 @@ STATIC_MUTANTS = [
     ('WMI verify run before the analyze check', lambda t: _move_line(t, "    if ($Analyze) { Add-FettleMessage $Stats 'would run winmgmt",
                                                                     "    $text = ($v.StdOut + ' ' + $v.StdErr).Trim()\r\n"),
      'P2: Invoke-FettleHandler_WmiSalvage'),
+    # 1.8.0: the app hive helper, the appfile journal entry and the in-place write.
+    ('app hive helper imports another function', lambda t: _sub_once(t, 'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);',
+                                                                     'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);\r\n        [DllImport("advapi32.dll")] private static extern int RegSaveKeyW(SafeRegistryHandle key, string file, IntPtr sa);'),
+     'may import RegLoadAppKeyW and nothing else'),
+    ('app hive loaded without REG_PROCESS_APPKEY', lambda t: _sub_once(t, 'write ? KeyAllAccess : KeyRead, ProcessAppKey, 0);', 'write ? KeyAllAccess : KeyRead, 0, 0);'),
+     'must load hives with REG_PROCESS_APPKEY'),
+    ('appfile journal entry without its hash', lambda t: _sub_once(t, "original = $Path; backup = $bk.Path; sha256 = $bk.Sha })", "original = $Path; backup = $bk.Path })"),
+     "F2: a 'appfile' journal entry without a SHA-256"),
+    ('in-place edit shares the file while it writes', lambda t: _sub_once(t, "else { $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }",
+                                                                        "else { $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite) }"),
+     'F7: Invoke-FettleAppFile'),
+    ('in-place edit writes before its backup', lambda t: _move_line(t, '        Write-FettleStreamBytes $fs $r.Bytes\r\n', '        if ($Analyze) { $Stats.Changed += $r.Count; Add-FettleMessage $Stats "${leaf}: $what"; return }\r\n'),
+     'F7: Invoke-FettleAppFile'),
 ]
 
 

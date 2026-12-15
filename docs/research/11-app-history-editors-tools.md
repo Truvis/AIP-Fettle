@@ -1,12 +1,16 @@
 # App history: editors, archivers, file transfer, remote access and inbox Store apps
 
-> **Status (Fettle 1.7.0, 2026-12-15).** The owner chose two phases (decision D20 in [00-PLAN.md](00-PLAN.md)).
+> **Status (Fettle 1.8.0, 2026-12-15).** The owner chose two phases (decision D20 in [00-PLAN.md](00-PLAN.md)).
 > Phase 1, in 1.7.0, added `app.7zip.history`, `app.winrar.history`, `app.putty.history`, `app.winscp.history`,
 > `app.filezilla.recent`, `app.everything.history` and `app.jetbrains.recent` from this note. This note's
 > `requireClosed` shipped as the item field `closePolicy` (`skip`), the name the plan gave it (C11). The winapp2 rows
 > of section 5 became `$script:FettleWinapp2DataWarn`: a rule that reaches them is marked high risk and "loses
 > data" rather than refused. The owner kept `sys.temp.appx` and `bloat.ms.windowsnotepad`
-> as they are. Phase 2 is section 4. `Fettle.ps1` line numbers refer to 1.6.0. The sibling note is
+> as they are. Phase 2, in 1.8.0, built section 4's `inisection`, `xmlnode`, `apphive` and `jsonkey` and added
+> `app.notepadpp.history`, `app.totalcmd.history` and `app.notepad.recent`, and WinSCP's INI mode. It writes through
+> the exclusive handle it read with instead of section 4.0's temporary file and `ReplaceFile` (REFERENCE.md 9.13).
+> Paint's list stays out of reach: a copy of `Helium\User.dat` refused every access. `Fettle.ps1` line numbers refer
+> to 1.6.0. The sibling note is
 > [12-app-history-media-docs.md](12-app-history-media-docs.md).
 
 Research note for Fettle 1.6.0. Written 2026-12-15 on the Windows 11 test PC (build 26300). Everything done on the PC was read-only: no app was launched, closed, installed or removed, nothing was written to the registry, and no file outside this folder was changed. Probes printed counts and value, key, section and file names only, never list contents. All paths use environment-variable forms.

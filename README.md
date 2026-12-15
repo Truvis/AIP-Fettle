@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.7.0 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+Version 1.8.0 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
 
 ![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
 
@@ -10,7 +10,7 @@ Version 1.7.0 · Windows PowerShell 5.1 · no installer, no dependencies, nothin
 
 > [!WARNING]
 > **Only `-SelfTest`, `-Analyze`, `-Doctor`, `-List` and `-BugReport` have run on Windows so far**, on one Windows 11
-> PC, under Windows PowerShell 5.1 and PowerShell 7.7 (REFERENCE.md sections 9.10 to 9.12). `-Run` has run only on a
+> PC, under Windows PowerShell 5.1 and PowerShell 7.7 (REFERENCE.md sections 9.10 to 9.13). `-Run` has run only on a
 > throwaway test item; `-Restore` and the window have not. Run `-SelfTest`, then
 > `-Analyze`, before you trust `-Run` on a machine you care about, and try it in a virtual machine first.
 
@@ -33,7 +33,7 @@ Version 1.7.0 · Windows PowerShell 5.1 · no installer, no dependencies, nothin
 ## What it does
 
 Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the privacy, ads
-and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 446 items in 14
+and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 455 items in 14
 categories. Each item records its risk, what it touches, whether it needs elevation, the Windows versions it was
 checked for, and the sources behind it.
 
@@ -44,7 +44,7 @@ checked for, and the sources behind it.
 | Logs, dumps & diagnostics | 13 | Crash data, servicing logs, event logs, execution traces |
 | Privacy: Explorer & shell | 22 | Recent activity, MRU lists, usage tracking, shell layout, session data |
 | Browsers | 52 | Edge, Chrome, Brave, Vivaldi, Opera, Opera GX, Firefox, Internet Explorer / IE mode |
-| Applications | 19 | Teams, OneDrive, Office, developer caches, the history lists of 11 other apps |
+| Applications | 28 | Teams, OneDrive, Office, developer caches, the history lists of 20 other apps |
 | Network | 12 | Caches, stack resets, proxy, name resolution, profiles |
 | Repair & reset | 17 | Shell caches, apps, Search, system settings, system files, app data resets |
 | Storage & optimization | 19 | Disk Cleanup handlers, drivers and devices, restore points, drives, Storage Sense |
@@ -59,11 +59,13 @@ apps the catalog does not describe. With `-Winapp2` it imports the community `wi
 stricter guardrails than its own items. A rule that would also delete unsaved work, bookmarks or an app's library
 is marked high risk and "loses data", so Fettle names it before the run.
 
-**App history.** Eleven items, all off by default, clear the recent-file and history lists that 7-Zip, WinRAR,
-PuTTY, WinSCP, FileZilla, Everything, MPC-HC, MPC-BE, GIMP, the JetBrains IDEs and Adobe Acrobat keep, and leave
+**App history.** Twenty items, all off by default, clear the recent-file and history lists that 7-Zip, WinRAR,
+PuTTY, WinSCP, FileZilla, Everything, MPC-HC, MPC-BE, GIMP, the JetBrains IDEs, Adobe Acrobat, VLC, Notepad++,
+LibreOffice, Audacity, IrfanView, XnView MP, Total Commander, HandBrake and the Windows 11 Notepad keep, and leave
 their settings, favorites and saved sessions alone. Each app has its own group under Applications. Fettle never
-closes these apps: an item waits until you close its app. Apps that keep their history inside a settings file, such as VLC, Notepad++ and LibreOffice, need Fettle
-to edit that file in place and come later. Apps whose history shares a file or database with your work or your
+closes these apps: an item waits until you close its app. Where the history sits inside the app's settings file,
+Fettle edits that file in place: it removes only the history entries, refuses a file it cannot read exactly, keeps
+a backup for `-Restore` and checks the result. Apps whose history shares a file or database with your work or your
 library, such as VS Code, Sublime Text, the Store Media Player and SumatraPDF, are not offered.
 [docs/research](docs/research/README.md) notes 11 and 12 say where 39 apps keep their history.
 
@@ -90,13 +92,13 @@ value is already set. The window says how many items apply and why the rest are 
 - **Honest about risk.** Items are rated safe, low, moderate or high. Items that destroy forensic evidence are
   skipped unless you explicitly acknowledge them, and 38 items are mapped to MITRE ATT&CK so defenders know what
   they overlap with.
-- **Tells you how to fix a failure.** 60 known issues (DISM waiting for a restart, apps Windows refuses to remove,
+- **Tells you how to fix a failure.** 62 known issues (DISM waiting for a restart, apps Windows refuses to remove,
   files in use, access denied and more) are matched against every failed, partial or skipped item, and each match
   prints its fix.
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
-- **Tested against a reference.** A Python reference implementation and a shared corpus of 648 test cases hold the
-  PowerShell engine to the same answers, and a mutation test plants 221 bugs to prove the checks catch them.
+- **Tested against a reference.** A Python reference implementation and a shared corpus of 753 test cases hold the
+  PowerShell engine to the same answers, and a mutation test plants 243 bugs to prove the checks catch them.
 
 ## Screenshots
 
@@ -111,7 +113,7 @@ Typing in **Filter** expands every match. The details pane shows the item's risk
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/catalog-dark.png">
-  <img alt="Horizontal stacked bar chart of the 446 catalog items per category, split by risk. Totals: 39 safe, 252 low, 108 moderate, 47 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
+  <img alt="Horizontal stacked bar chart of the 455 catalog items per category, split by risk. Totals: 39 safe, 261 low, 108 moderate, 47 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
 </picture>
 
 <details>
@@ -123,26 +125,26 @@ Typing in **Filter** expands every match. The details pane shows the item's risk
 | Debloat: Microsoft apps | 0 | 59 | 15 | 3 | 77 |
 | Browsers | 14 | 15 | 16 | 7 | 52 |
 | Debloat: Ads, AI & telemetry | 0 | 47 | 2 | 0 | 49 |
+| Applications | 0 | 25 | 3 | 0 | 28 |
 | Debloat: Optional features | 0 | 21 | 6 | 1 | 28 |
 | System cleanup | 18 | 7 | 1 | 0 | 26 |
 | Privacy: Explorer & shell | 0 | 18 | 3 | 1 | 22 |
-| Applications | 0 | 16 | 3 | 0 | 19 |
 | Storage & optimization | 1 | 5 | 8 | 5 | 19 |
 | Repair & reset | 2 | 9 | 3 | 3 | 17 |
 | Logs, dumps & diagnostics | 0 | 11 | 0 | 2 | 13 |
 | Network | 3 | 1 | 3 | 5 | 12 |
 | Windows Update & servicing | 1 | 4 | 0 | 2 | 7 |
 | Wipe | 0 | 0 | 1 | 2 | 3 |
-| **All** | **39** | **252** | **108** | **47** | **446** |
+| **All** | **39** | **261** | **108** | **47** | **455** |
 
 </details>
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.5.2, on Linux; the results for
-1.7.0, on Windows, are in the table under [Development](#development).
+The four checks in `dev/` run without PowerShell. This is their real output for 1.8.0, in Git Bash on the Windows test
+PC; the table under [Development](#development) says what each one checks.
 
-![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 570 of 570 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 205 of 205 planted bugs caught](docs/images/dev-checks.png)
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 753 of 753 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 242 of 243 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
 ## Quick start
 
@@ -344,7 +346,7 @@ A cleanup tool does several things an intruder also does. Fettle is built so you
 
 ## When something goes wrong
 
-A failed, partial or skipped item that matches one of the 60 known issues gets a `fix:` line in the console, the
+A failed, partial or skipped item that matches one of the 62 known issues gets a `fix:` line in the console, the
 window, `fettle.log` and `report.json`. `-Doctor` checks the PC for those conditions before anything runs. An
 unexpected error writes a crash log to `%LOCALAPPDATA%\Fettle\crash`.
 
@@ -357,7 +359,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.7.0): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.8.0): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -376,12 +378,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.7.0 |
+| Tool | What it does | Result for 1.8.0 |
 |---|---|---|
-| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 648/648 corpus cases pass |
+| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 753/753 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 221 bugs, one at a time, and checks that the right check catches each (a few minutes) | 220/221 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
+| `mutation_lint.py` | Plants 243 bugs, one at a time, and checks that the right check catches each (a few minutes) | 242/243 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
 | `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |

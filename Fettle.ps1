@@ -6,7 +6,7 @@
 .DESCRIPTION
     Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the
     privacy, ads and AI settings. Everything it can do is an item in the catalog embedded near the end of
-    this file: 446 items in 14 categories, each with its risk, what it touches, whether it needs elevation,
+    this file: 455 items in 14 categories, each with its risk, what it touches, whether it needs elevation,
     the Windows versions it is checked for, and its sources and evidence. Three kinds of item are added at
     runtime: your enabled startup apps, enabled scheduled tasks outside \Microsoft\, and installed Store
     apps the catalog does not describe. With -Winapp2, Fettle also imports the community winapp2.ini rules
@@ -479,7 +479,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.7.0'
+$script:FettleVersion = '1.8.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -2439,8 +2439,8 @@ $script:PerUserHandlers = @('Chromium', 'Firefox', 'Clipboard', 'Credentials', '
 
 # Test-FettleItemPerUser: True when an item acts on the profile of the account Fettle runs as.
 #   What:    Looks at the item's flags and actions: per-user path tokens (unless the files action sets allUsers), HKCU
-#            keys and values, Store app resets, the per-user handlers, and the Recycle Bin handler in its current-user
-#            scope.
+#            keys and values, Store app resets, in-place edits of app settings files (always the account's own), the
+#            per-user handlers, and the Recycle Bin handler in its current-user scope.
 #   Why:     elevated with another account's credentials, such an item would clean the admin's profile, not the
 #            signed-in user's; Get-FettlePreflight skips it then.
 #   Out:     [bool].
@@ -2452,6 +2452,10 @@ function Test-FettleItemPerUser($Item) {
             'regkey' { if ($a.path -like 'HKCU\*') { return $true } }
             'regvalue' { if ($a.path -like 'HKCU\*') { return $true } }
             'appxreset' { return $true }
+            'inisection' { return $true }
+            'xmlnode' { return $true }
+            'jsonkey' { return $true }
+            'apphive' { return $true }
             'handler' {
                 if ($script:PerUserHandlers -contains $a.name) { return $true }
                 if ($a.name -eq 'RecycleBin' -and $a.args.scope -eq 'current') { return $true }
@@ -5638,10 +5642,11 @@ function Test-FettleIntValue($Value) {
 # Pure: $null when an undo may replay the journal entry, otherwise a reason code. Every type has fixed
 # targets or a fixed shape: registry values and keys outside HKLM\SYSTEM (except the allowlisted values),
 # service and task names, the three Windows Update folders, the hosts file or a shortcut, and the two Local
-# Group Policy folders. -RequireHash (an elevated undo) also needs a SHA-256 for every backup file. Mirrors
-# journal_entry_problem() in the Python reference.
+# Group Policy folders, and an app settings file that the named catalog item's in-place edits write ($AppFiles,
+# from Get-FettleAppFileAllowList: item id -> normalized paths). -RequireHash (an elevated undo) also needs a SHA-256
+# for every backup file. Mirrors journal_entry_problem() in the Python reference.
 # Corpus journalCases.
-function Test-FettleJournalEntry($Entry, [string]$WinDir, [bool]$RequireHash = $false) {
+function Test-FettleJournalEntry($Entry, [string]$WinDir, [bool]$RequireHash = $false, $AppFiles = $null) {
     if (-not ($Entry -is [System.Management.Automation.PSCustomObject])) { return 'not-an-entry' }
     $w = ConvertTo-FettleNormPath $WinDir
     $hashOk = {
@@ -5738,6 +5743,20 @@ function Test-FettleJournalEntry($Entry, [string]$WinDir, [bool]$RequireHash = $
             }
             return $null
         }
+        'appfile' {
+            $id = $Entry.item
+            if (-not ($id -is [string]) -or $id -cnotmatch '^[a-z0-9][a-z0-9._-]{0,99}\z') { return 'bad-item' }
+            $o = if ($Entry.original -is [string]) { ConvertTo-FettleNormPath $Entry.original } else { $null }
+            if (-not $o) { return 'bad-path' }
+            $ok = $false
+            if ($AppFiles -is [System.Collections.IDictionary] -and $AppFiles.Contains($id)) {
+                foreach ($p in @($AppFiles[$id])) { if (& $same $o (ConvertTo-FettleNormPath ([string]$p))) { $ok = $true } }
+            }
+            if (-not $ok) { return 'not-allowed-path' }
+            if (-not ($Entry.backup -is [string]) -or -not $Entry.backup) { return 'bad-file' }
+            if (-not (& $hashOk $Entry.sha256)) { return 'bad-hash' }
+            return $null
+        }
         'pagefile' { if ($Entry.auto -is [bool]) { return $null }; return 'bad-value' }
         default { return 'unknown-type' }
     }
@@ -5777,6 +5796,9 @@ function Resolve-FettleRunFile([string]$Recorded, [string]$RunFolder) {
 #     service    puts the start type back            task       enables the task again
 #     move       renames the Windows Update folder back, unless a new one exists by now
 #     copyback   writes the Group Policy folder back, file by file from checked bytes, unless it exists again
+#     appfile    writes an app settings file back from its checked backup through an exclusive handle on the same
+#                file (or as a new file when it is gone); only files that the embedded catalog's in-place edits name
+#                for that item qualify, and an app that has the file open leaves it for a later undo
 #     file       overwrites hosts; recreates a shortcut only when nothing is in its place
 #     pagefile   puts automatic page file management back
 #   Notes:   deleted files, uninstalled programs and removed apps have no journal entries and cannot be undone.
@@ -5818,6 +5840,11 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
         $requireHash = $false
     }
     $hosts = if ($Ctx.WinDir) { ConvertTo-FettleNormPath ($Ctx.WinDir + '\System32\drivers\etc\hosts') } else { $null }
+    # In-place edits (1.8.0): the files each catalog item may write, for the account's own profile.
+    $appFiles = $null
+    if (@($entries | Where-Object { $_ -and [string]$_.type -ceq 'appfile' }).Count -gt 0) {
+        $appFiles = Get-FettleAppFileAllowList $Ctx (Import-FettleCatalog -Json $script:FettleCatalogJson).Items
+    }
     $ok = 0; $fail = 0
     $mountedDefault = $false
     try {
@@ -5825,7 +5852,7 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
         for ($i = $entries.Count - 1; $i -ge 0; $i--) {
             $e = $entries[$i]
             try {
-                $why = Test-FettleJournalEntry $e $Ctx.WinDir $requireHash
+                $why = Test-FettleJournalEntry $e $Ctx.WinDir $requireHash $appFiles
                 if ($why) { throw "not replayed: the entry fails the journal check ($why)" }
                 switch -CaseSensitive ([string]$e.type) {
                     'regimport' {
@@ -5898,6 +5925,25 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
                             Write-FettleNewFile $Ctx $orig $data
                         }
                     }
+                    'appfile' {
+                        $orig = Get-FettleLongPath ([string]$e.original)
+                        $bk = Resolve-FettleRunFile ([string]$e.backup) $folder
+                        if (-not $bk) { throw 'its backup is not inside this run folder' }
+                        $data = Read-FettleVerifiedBytes $bk ([string]$e.sha256)
+                        if ([IO.Directory]::Exists($orig)) { throw "$orig is a folder now; restore it manually from $bk" }
+                        if (-not [IO.File]::Exists($orig)) { Write-FettleNewFile $Ctx $orig $data }
+                        else {
+                            if ((New-Object IO.FileInfo $orig).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$orig is a link now; restore it manually from $bk" }
+                            $fs = $null
+                            try {
+                                try { $fs = New-Object IO.FileStream($orig, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+                                catch { if (Test-FettleInUseError $_.Exception) { throw "$orig is in use: close its app and undo again" }; throw }
+                                $why = Test-FettleAppFileHandle $Ctx $fs.SafeFileHandle $orig
+                                if ($why) { throw "$orig leads somewhere else now ($why); restore it manually from $bk" }
+                                Write-FettleStreamBytes $fs $data
+                            } finally { if ($fs) { $fs.Dispose() } }
+                        }
+                    }
                     'pagefile' {
                         $cs = Get-CimInstance -ClassName Win32_ComputerSystem
                         Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = [bool]$e.auto } -ErrorAction Stop
@@ -5919,6 +5965,789 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
     }
     Write-FettleLog $Ctx "undo finished: $ok restored, $fail failed. File deletions and app removals cannot be undone; reinstall apps from the Microsoft Store."
     return [pscustomobject]@{ Restored = $ok; Failed = $fail }
+}
+
+#endregion
+
+#region App files: in-place edits of app settings files (1.8.0) -------------------------------------------------
+# Some apps keep their history inside their own settings file, where deleting the file would lose the settings too.
+# These four action types remove only the history entries: an INI section or key (inisection), XML elements or an
+# attribute value (xmlnode), top-level JSON strings (jsonkey), and values or a key in a packaged app's private
+# registry hive (apphive). Every edit follows the same rules:
+#   - the item names its app in closeApps with closePolicy 'skip', so it never runs while the app does and never
+#     closes it (lint_catalog.py checks this);
+#   - the path is one file in the account's own profile, never a wildcard; a link on the way refuses it;
+#   - the file is parsed strictly; anything unexpected (a parse error, an encoding other than UTF-8 or UTF-16LE with a
+#     byte order mark, a duplicate section, a line that is not a key) refuses the file, and a missing file is nothing
+#     to do: Fettle never creates or deletes the file;
+#   - only the target characters change; the encoding, byte order mark, line endings, comments and every other byte
+#     stay as they were;
+#   - the file is held open exclusively from read to write, so the app cannot write in between, and the write goes
+#     through that same handle, so a link swapped in cannot redirect it;
+#   - the bytes read are backed up into <run folder>\appfiles and journalled ('appfile') before the write; the result
+#     is read back and edited again (which must find nothing), and the original goes back if either check fails;
+#   - Analyze reports counts and never the entries, which are private paths, host names and search terms.
+
+$script:FettleAppFileTypes = @('inisection', 'xmlnode', 'jsonkey', 'apphive')
+# The largest settings file an in-place edit reads (LibreOffice keeps Start Center thumbnails in its XML), and the
+# largest app hive.
+$script:FettleAppFileMaxBytes = 16MB
+$script:FettleAppHiveMaxBytes = 64MB
+# A qualified XML name as the restricted select grammar accepts it (prefix optional).
+$script:FettleXmlName = '(?:[A-Za-z_][A-Za-z0-9._-]*:)?[A-Za-z_][A-Za-z0-9._-]*'
+
+# RegLoadAppKey loads a private hive file (a packaged app's Settings\settings.dat) without administrator rights and
+# outside the global registry; Windows unloads it when the last handle closes. Compiled on first use
+# (Initialize-FettleAppHive). C# 5, like the SafeFs source.
+$script:FettleAppHiveSource = @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Fettle
+{
+    public static class AppHive
+    {
+        // REG_PROCESS_APPKEY: no other caller can load the hive while Fettle holds it.
+        private const int ProcessAppKey = 1;
+        private const int KeyRead = 0x20019;
+        private const int KeyAllAccess = 0xF003F;
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegLoadAppKeyW")]
+        private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);
+
+        // 0 and the hive's root key, or a Win32 error code: 32 (sharing violation) means the app, or Windows for
+        // it, has the hive loaded. The caller checks that the file exists first: RegLoadAppKey creates a missing one.
+        public static int Load(string file, bool write, out SafeRegistryHandle key)
+        {
+            return RegLoadAppKey(file, out key, write ? KeyAllAccess : KeyRead, ProcessAppKey, 0);
+        }
+    }
+}
+'@
+
+# Initialize-FettleAppHive: Compiles Fettle.AppHive once per session. Out: [bool]; the reason is in
+#   $script:FettleAppHiveState when it cannot.
+function Initialize-FettleAppHive {
+    if ($null -eq $script:FettleAppHiveState) {
+        if ($env:OS -ne 'Windows_NT') { $script:FettleAppHiveState = 'it needs Windows' }
+        else {
+            try {
+                if (-not ('Fettle.AppHive' -as [type])) { Add-Type -TypeDefinition $script:FettleAppHiveSource -Language CSharp -ErrorAction Stop }
+                $script:FettleAppHiveState = 'ok'
+            } catch { $script:FettleAppHiveState = $_.Exception.Message }
+        }
+    }
+    return ($script:FettleAppHiveState -eq 'ok')
+}
+
+# Pure: decodes a settings file strictly. A UTF-8 or UTF-16LE byte order mark decides the encoding; without one the
+# bytes must be valid UTF-8 (plain ASCII is). A UTF-16BE or UTF-32 mark, invalid bytes or a NUL character refuse
+# the file rather than have Fettle guess, so what it writes back is always what it read, minus the edit.
+# Out: @{ Text; Encoding = 'utf8' | 'utf8bom' | 'utf16le'; Refuse = $null | 'encoding' | 'binary' }.
+# Mirror: text_decode() in dev/fettle_ref.py; corpus textCodecCases.
+function ConvertFrom-FettleTextBytes([byte[]]$Bytes) {
+    $no = { param($why) [pscustomobject]@{ Text = $null; Encoding = $null; Refuse = $why } }
+    if ($null -eq $Bytes) { $Bytes = [byte[]]@() }
+    $enc = 'utf8'; $start = 0
+    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { $enc = 'utf8bom'; $start = 3 }
+    elseif ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) {
+        if ($Bytes.Length -ge 4 -and $Bytes[2] -eq 0 -and $Bytes[3] -eq 0) { return (& $no 'encoding') }
+        $enc = 'utf16le'; $start = 2
+    } elseif ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) { return (& $no 'encoding') }
+    $codec = if ($enc -eq 'utf16le') { New-Object Text.UnicodeEncoding($false, $false, $true) } else { New-Object Text.UTF8Encoding($false, $true) }
+    try { $text = $codec.GetString($Bytes, $start, $Bytes.Length - $start) } catch { return (& $no 'encoding') }
+    if ($text.IndexOf([char]0) -ge 0) { return (& $no 'binary') }
+    return [pscustomobject]@{ Text = $text; Encoding = $enc; Refuse = $null }
+}
+
+# Pure: the bytes of $Text in the encoding ConvertFrom-FettleTextBytes found, with the same byte order mark.
+# Mirror: text_encode() in dev/fettle_ref.py.
+function ConvertTo-FettleTextBytes([string]$Text, [string]$Encoding) {
+    if ($Encoding -eq 'utf16le') { $pre = [byte[]](0xFF, 0xFE); $body = (New-Object Text.UnicodeEncoding($false, $false)).GetBytes($Text) }
+    elseif ($Encoding -eq 'utf8bom') { $pre = [byte[]](0xEF, 0xBB, 0xBF); $body = (New-Object Text.UTF8Encoding($false)).GetBytes($Text) }
+    else { $pre = [byte[]]@(); $body = (New-Object Text.UTF8Encoding($false)).GetBytes($Text) }
+    $out = New-Object byte[] ($pre.Length + $body.Length)
+    [Array]::Copy($pre, 0, $out, 0, $pre.Length)
+    [Array]::Copy($body, 0, $out, $pre.Length, $body.Length)
+    return ,$out
+}
+
+# Pure: removes history from INI text, line by line, and keeps every other character.
+#   What:    Every line must be blank, a comment (; or #), a [section] header or a key=value line; anything else
+#            refuses the file ('layout'), which keeps files with positional lines (PeaZip's conf.txt) out. Lines
+#            before the first header are the section ''. Each edit names a section, compared case-insensitively as
+#            the Windows profile functions do (a trailing * matches every named section that starts with the rest),
+#            and a mode:
+#              clearSection   removes the section's key lines and keeps its header and comments;
+#              removeSection  removes the header and every line up to the next header;
+#              removeKeys     removes the section's lines whose key is one of keys (case-insensitive).
+#            A target section that appears twice ('duplicate-section'), or that holds a key named in $RefuseKeys
+#            ('refuse-key', such as Total Commander's RedirectSection), refuses the file.
+#   Out:     @{ Text; Count (key lines removed); Refuse }.
+#   Mirror:  ini_edit() in dev/fettle_ref.py; corpus iniEditCases.
+function Edit-FettleIniText([string]$Text, $Edits, $RefuseKeys) {
+    $no = { param($why) [pscustomobject]@{ Text = $Text; Count = 0; Refuse = $why } }
+    $ws = [char[]]" `t`r`n"
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($l in [regex]::Split($Text, '(?<=\n)')) { if ($l -ne '') { $lines.Add($l) } }
+    $n = $lines.Count
+    $kind = New-Object string[] $n; $key = New-Object string[] $n; $owner = New-Object int[] $n
+    $sections = [System.Collections.Generic.List[string]]::new(); $sections.Add('')
+    $cur = 0
+    for ($i = 0; $i -lt $n; $i++) {
+        $s = $lines[$i].Trim($ws)
+        if ($s -eq '') { $kind[$i] = 'blank' }
+        elseif ($s[0] -eq ';' -or $s[0] -eq '#') { $kind[$i] = 'comment' }
+        elseif ($s[0] -eq '[') {
+            if ($s[$s.Length - 1] -ne ']' -or $s.Length -lt 2) { return (& $no 'layout') }
+            $sections.Add($s.Substring(1, $s.Length - 2).Trim([char[]]" `t"))
+            $cur = $sections.Count - 1
+            $kind[$i] = 'header'
+        } elseif ($s.IndexOf([char]'=') -gt 0) { $kind[$i] = 'key'; $key[$i] = $s.Substring(0, $s.IndexOf([char]'=')).TrimEnd([char[]]" `t") }
+        else { return (& $no 'layout') }
+        $owner[$i] = $cur
+    }
+    $refuse = @($RefuseKeys | Where-Object { $_ })
+    $drop = New-Object bool[] $n
+    foreach ($e in @($Edits)) {
+        $want = [string]$e.section
+        $isPrefix = $want.EndsWith('*')
+        $base = if ($isPrefix) { $want.Substring(0, $want.Length - 1) } else { $want }
+        $hits = @(for ($k = 0; $k -lt $sections.Count; $k++) {
+            $nm = $sections[$k]
+            if ($isPrefix) { if ($k -gt 0 -and $nm.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { $k } }
+            elseif ($nm.Equals($want, [StringComparison]::OrdinalIgnoreCase) -and ($k -gt 0 -or $want -eq '')) { $k }
+        })
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($k in $hits) { if (-not $seen.Add($sections[$k])) { return (& $no 'duplicate-section') } }
+        $keys = @($e.keys | ForEach-Object { [string]$_ })
+        for ($i = 0; $i -lt $n; $i++) {
+            if ($hits -notcontains $owner[$i]) { continue }
+            if ($kind[$i] -eq 'key') {
+                foreach ($r in $refuse) { if ($key[$i].Equals([string]$r, [StringComparison]::OrdinalIgnoreCase)) { return (& $no 'refuse-key') } }
+            }
+            switch ([string]$e.mode) {
+                'removeSection' { $drop[$i] = $true }
+                'clearSection' { if ($kind[$i] -eq 'key') { $drop[$i] = $true } }
+                'removeKeys' {
+                    if ($kind[$i] -eq 'key') {
+                        foreach ($kk in $keys) { if ($key[$i].Equals($kk, [StringComparison]::OrdinalIgnoreCase)) { $drop[$i] = $true } }
+                    }
+                }
+                default { return (& $no 'bad-mode') }
+            }
+        }
+    }
+    $count = 0
+    $sb = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($drop[$i]) { if ($kind[$i] -eq 'key') { $count++ } } else { [void]$sb.Append($lines[$i]) }
+    }
+    if ($count -eq 0) { return [pscustomobject]@{ Text = $Text; Count = 0; Refuse = $null } }
+    return [pscustomobject]@{ Text = $sb.ToString(); Count = $count; Refuse = $null }
+}
+
+# Read-FettleJsonValue: Scans one JSON value at $S.I (whitespace first) and returns its kind ('object', 'array',
+#   'string', 'number' or 'literal'), leaving $S.I just after it; throws on anything that is not JSON (RFC 8259) or
+#   nests deeper than 64. $S is @{ T = text; I = position }.
+function Read-FettleJsonValue($S, [int]$Depth) {
+    if ($Depth -gt 64) { throw 'nested too deep' }
+    Skip-FettleJsonSpace $S
+    if ($S.I -ge $S.T.Length) { throw 'value expected' }
+    $c = $S.T[$S.I]
+    if ($c -eq '{' -or $c -eq '[') {
+        $close = if ($c -eq '{') { '}' } else { ']' }
+        $S.I++
+        Skip-FettleJsonSpace $S
+        if ($S.I -lt $S.T.Length -and $S.T[$S.I] -eq $close) { $S.I++; return $(if ($c -eq '{') { 'object' } else { 'array' }) }
+        while ($true) {
+            if ($c -eq '{') {
+                Skip-FettleJsonSpace $S
+                [void](Read-FettleJsonString $S)
+                Skip-FettleJsonSpace $S
+                if ($S.I -ge $S.T.Length -or $S.T[$S.I] -ne ':') { throw 'colon expected' }
+                $S.I++
+            }
+            [void](Read-FettleJsonValue $S ($Depth + 1))
+            Skip-FettleJsonSpace $S
+            if ($S.I -ge $S.T.Length) { throw 'unterminated' }
+            if ($S.T[$S.I] -eq ',') { $S.I++; continue }
+            if ($S.T[$S.I] -eq $close) { $S.I++; return $(if ($c -eq '{') { 'object' } else { 'array' }) }
+            throw 'comma expected'
+        }
+    }
+    if ($c -eq '"') { [void](Read-FettleJsonString $S); return 'string' }
+    $m = $script:FettleJsonNumber.Match($S.T, $S.I)
+    if ($m.Success -and $m.Length -gt 0) { $S.I += $m.Length; return 'number' }
+    foreach ($w in @('true', 'false', 'null')) {
+        if ($S.I + $w.Length -le $S.T.Length -and [string]::CompareOrdinal($S.T, $S.I, $w, 0, $w.Length) -eq 0) { $S.I += $w.Length; return 'literal' }
+    }
+    throw 'not a JSON value'
+}
+$script:FettleJsonNumber = New-Object regex '\G-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?'
+$script:FettleJsonString = New-Object regex '\G"(?:[^"\\\x00-\x1F]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"'
+
+# Skip-FettleJsonSpace: Moves $S.I past JSON whitespace (space, tab, CR, LF only).
+function Skip-FettleJsonSpace($S) {
+    while ($S.I -lt $S.T.Length) {
+        $c = $S.T[$S.I]
+        if ($c -eq ' ' -or $c -eq "`t" -or $c -eq "`r" -or $c -eq "`n") { $S.I++ } else { return }
+    }
+}
+
+# Read-FettleJsonString: Scans the JSON string at $S.I and returns it decoded; throws when it is not a valid string.
+function Read-FettleJsonString($S) {
+    $m = $script:FettleJsonString.Match($S.T, $S.I)
+    if (-not $m.Success) { throw 'string expected' }
+    $S.I += $m.Length
+    $raw = $m.Value.Substring(1, $m.Value.Length - 2)
+    if ($raw.IndexOf([char]'\') -lt 0) { return $raw }
+    $sb = New-Object Text.StringBuilder
+    $i = 0
+    while ($i -lt $raw.Length) {
+        $ch = $raw[$i]
+        if ($ch -ne '\') { [void]$sb.Append($ch); $i++; continue }
+        $x = $raw[$i + 1]
+        switch -CaseSensitive ([string]$x) {
+            'b' { [void]$sb.Append([char]8) }
+            'f' { [void]$sb.Append([char]12) }
+            'n' { [void]$sb.Append("`n") }
+            'r' { [void]$sb.Append("`r") }
+            't' { [void]$sb.Append("`t") }
+            'u' { [void]$sb.Append([char][Convert]::ToInt32($raw.Substring($i + 2, 4), 16)); $i += 4 }
+            default { [void]$sb.Append($x) }
+        }
+        $i += 2
+    }
+    return $sb.ToString()
+}
+
+# Pure: empties top-level string values in a JSON object, as HandBrake does when it forgets its last folders, and
+# keeps every other byte.
+#   What:    Validates the whole document: one value (RFC 8259: objects, arrays, strings with valid escapes and no
+#            raw control characters, numbers, true, false, null), then only whitespace. The top level must be an
+#            object without duplicate keys. Each named key that is present must hold a string ('not-string'
+#            otherwise); a non-empty one becomes "".
+#   Out:     @{ Text; Count; Refuse = $null | 'parse' | 'not-object' | 'duplicate-key' | 'not-string' }.
+#   Mirror:  json_empty_strings() in dev/fettle_ref.py; corpus jsonKeyCases.
+function Edit-FettleJsonText([string]$Text, $Keys) {
+    $no = { param($why) [pscustomobject]@{ Text = $Text; Count = 0; Refuse = $why } }
+    $S = @{ T = $Text; I = 0 }
+    $members = [System.Collections.Generic.List[object]]::new()
+    try {
+        Skip-FettleJsonSpace $S
+        if ($S.I -ge $Text.Length -or $Text[$S.I] -ne '{') {
+            [void](Read-FettleJsonValue $S 0)
+            Skip-FettleJsonSpace $S
+            if ($S.I -ne $Text.Length) { return (& $no 'parse') }
+            return (& $no 'not-object')
+        }
+        $S.I++
+        Skip-FettleJsonSpace $S
+        if ($S.I -lt $Text.Length -and $Text[$S.I] -eq '}') { $S.I++ }
+        else {
+            while ($true) {
+                Skip-FettleJsonSpace $S
+                $name = Read-FettleJsonString $S
+                Skip-FettleJsonSpace $S
+                if ($S.I -ge $Text.Length -or $Text[$S.I] -ne ':') { throw 'colon expected' }
+                $S.I++
+                Skip-FettleJsonSpace $S
+                $vs = $S.I
+                $vk = Read-FettleJsonValue $S 1
+                $members.Add([pscustomobject]@{ Name = $name; Start = $vs; End = $S.I; Kind = $vk })
+                Skip-FettleJsonSpace $S
+                if ($S.I -ge $Text.Length) { throw 'unterminated' }
+                if ($Text[$S.I] -eq ',') { $S.I++; continue }
+                if ($Text[$S.I] -eq '}') { $S.I++; break }
+                throw 'comma expected'
+            }
+        }
+        Skip-FettleJsonSpace $S
+        if ($S.I -ne $Text.Length) { return (& $no 'parse') }
+    } catch { return (& $no 'parse') }
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($m in $members) { if (-not $names.Add($m.Name)) { return (& $no 'duplicate-key') } }
+    $cuts = @()
+    foreach ($m in $members) {
+        if (@($Keys) -cnotcontains $m.Name) { continue }
+        if ($m.Kind -ne 'string') { return (& $no 'not-string') }
+        if ($m.End - $m.Start -gt 2) { $cuts += $m }
+    }
+    if ($cuts.Count -eq 0) { return [pscustomobject]@{ Text = $Text; Count = 0; Refuse = $null } }
+    $sb = New-Object Text.StringBuilder $Text
+    foreach ($m in @($cuts | Sort-Object Start -Descending)) { [void]$sb.Remove($m.Start, $m.End - $m.Start).Insert($m.Start, '""') }
+    return [pscustomobject]@{ Text = $sb.ToString(); Count = $cuts.Count; Refuse = $null }
+}
+
+# Pure: $null when a catalog select path (or, with -Relative, a keepIf path) stays inside the restricted grammar,
+# otherwise 'bad-select'. A path is '/' then steps (absolute) or steps after an optional './/' (relative); a step is
+# a name with at most two predicates, each [@a='x'], [starts-with(@a,'x')], [b/c/@a='x'] or [b/c='x'], quoted with '
+# or ". The grammar is a subset of XPath 1.0, so a path that passes goes to SelectNodes as it is, and a typo can
+# match nothing rather than everything.
+# Mirror: xml_select_problem() in dev/fettle_ref.py; corpus xmlSelectCases.
+function Test-FettleXmlSelect([string]$Select, [bool]$Relative) {
+    $q = $script:FettleXmlName
+    $lit = "(?:'[^']*'|""[^""]*"")"
+    $path = "$q(?:/$q)*"
+    $cond = "(?:@$q=$lit|starts-with\(@$q,$lit\)|$path/@$q=$lit|$path=$lit)"
+    $step = "$q(?:\[$cond\]){0,2}"
+    $re = if ($Relative) { "\A(?:\.//)?$step(?:/$step)*\z" } else { "\A(?:/$step)+\z" }
+    if ($Select -cmatch $re) { return $null }
+    return 'bad-select'
+}
+
+# Get-FettleXmlPrefixes: The namespace prefixes a select path uses (quoted literals left out).
+function Get-FettleXmlPrefixes([string]$Select) {
+    $bare = [regex]::Replace($Select, "'[^']*'|""[^""]*""", "''")
+    return @([regex]::Matches($bare, '(?<![A-Za-z0-9._-])([A-Za-z_][A-Za-z0-9._-]*):(?=[A-Za-z_])') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+}
+
+$script:FettleXmlStartTag = New-Object regex '\G<([^\s/>]+)'
+$script:FettleXmlAttr = New-Object regex '\G\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|''([^'']*)'')'
+$script:FettleXmlTagEnd = New-Object regex '\G\s*(/?)>'
+
+# Get-FettleXmlSpans: Every element of an XML text in document order, with where its markup starts and ends and where
+#   each attribute value lies, so an edit can cut exactly those characters.
+#   In:      text XmlDocument has already accepted (no DTD). Out: [object[]] of @{ Name; Start; End; Attrs (raw
+#            attribute name -> @(start, end) of the value) }, or $null when the text holds something unexpected.
+function Get-FettleXmlSpans([string]$Text) {
+    $list = [System.Collections.Generic.List[object]]::new()
+    $stack = New-Object System.Collections.Generic.Stack[object]
+    $i = 0
+    while ($true) {
+        $j = $Text.IndexOf([char]'<', $i)
+        if ($j -lt 0) { break }
+        $skip = $null
+        foreach ($pair in @(@('<?', '?>'), @('<!--', '-->'), @('<![CDATA[', ']]>'))) {
+            if ([string]::CompareOrdinal($Text, $j, $pair[0], 0, $pair[0].Length) -eq 0) { $skip = $pair; break }
+        }
+        if ($skip) {
+            $k = $Text.IndexOf($skip[1], $j + $skip[0].Length, [StringComparison]::Ordinal)
+            if ($k -lt 0) { return $null }
+            $i = $k + $skip[1].Length
+            continue
+        }
+        if ($j + 1 -lt $Text.Length -and $Text[$j + 1] -eq '!') { return $null }
+        if ($j + 1 -lt $Text.Length -and $Text[$j + 1] -eq '/') {
+            $k = $Text.IndexOf([char]'>', $j)
+            if ($k -lt 0 -or $stack.Count -eq 0) { return $null }
+            $e = $stack.Pop()
+            if ($e.Name -cne $Text.Substring($j + 2, $k - $j - 2).Trim()) { return $null }
+            $e.End = $k + 1
+            $i = $k + 1
+            continue
+        }
+        $m = $script:FettleXmlStartTag.Match($Text, $j)
+        if (-not $m.Success) { return $null }
+        $attrs = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
+        $e = [pscustomobject]@{ Name = $m.Groups[1].Value; Start = $j; End = -1; Attrs = $attrs }
+        $list.Add($e)
+        $p = $j + $m.Length
+        while ($true) {
+            $a = $script:FettleXmlAttr.Match($Text, $p)
+            if (-not $a.Success) { break }
+            $g = if ($a.Groups[2].Success) { $a.Groups[2] } else { $a.Groups[3] }
+            $attrs[$a.Groups[1].Value] = @($g.Index, ($g.Index + $g.Length))
+            $p += $a.Length
+        }
+        $t = $script:FettleXmlTagEnd.Match($Text, $p)
+        if (-not $t.Success) { return $null }
+        $p += $t.Length
+        if ($t.Groups[1].Value -eq '/') { $e.End = $p } else { $stack.Push($e) }
+        $i = $p
+    }
+    if ($stack.Count -gt 0) { return $null }
+    return ,$list.ToArray()
+}
+
+# Get-FettleLineCut: The characters to cut for an element at [$S, $E): its whole lines when only spaces or tabs share
+#   them, so no blank line is left behind, otherwise exactly the element. Out: @(start, end).
+function Get-FettleLineCut([string]$Text, [int]$S, [int]$E) {
+    $a = $S
+    while ($a -gt 0 -and ($Text[$a - 1] -eq ' ' -or $Text[$a - 1] -eq "`t")) { $a-- }
+    $b = $E
+    while ($b -lt $Text.Length -and ($Text[$b] -eq ' ' -or $Text[$b] -eq "`t")) { $b++ }
+    if ($b -lt $Text.Length -and $Text[$b] -eq "`r") { $b++ }
+    if ($b -lt $Text.Length -and $Text[$b] -eq "`n") { $b++ }
+    $atStart = ($a -eq 0 -or $Text[$a - 1] -eq "`n")
+    $atEnd = ($b -eq $Text.Length -or $Text[$b - 1] -eq "`n")
+    if ($atStart -and $atEnd -and $a -gt 0) { return @($a, $b) }
+    return @($S, $E)
+}
+
+# Edit-FettleXmlText: Removes elements or empties an attribute in XML text, cutting only those characters.
+#   What:    Loads the text with no DTD and no resolver ('parse' when that fails); the root element must be $Root, no
+#            element may use a default namespace, and an XML declaration must name the encoding the bytes had. Each
+#            edit's select (and keepIf) must pass Test-FettleXmlSelect and use only prefixes declared on the root
+#            element. The parsed elements are found again in the text by their place in document order
+#            (Get-FettleXmlSpans), checked name by name ('layout' when they differ). Then:
+#              removeElement   cuts each selected element (Get-FettleLineCut);
+#              clearAttribute  empties the value of the named attribute; the attribute stays.
+#            keepIf: when any selected element has a match for it, the whole edit is skipped and its keepNote
+#            returned in Kept, so pinned items are never half removed.
+#   Out:     @{ Text; Count; Refuse; Kept }.
+function Edit-FettleXmlText([string]$Text, [string]$Root, $Edits, [string]$Encoding) {
+    $no = { param($why) [pscustomobject]@{ Text = $Text; Count = 0; Refuse = $why; Kept = @() } }
+    $doc = New-Object Xml.XmlDocument
+    $doc.PreserveWhitespace = $true
+    $doc.XmlResolver = $null
+    $set = New-Object Xml.XmlReaderSettings
+    $set.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $set.XmlResolver = $null
+    try {
+        $rd = [Xml.XmlReader]::Create((New-Object IO.StringReader $Text), $set)
+        try { [void]$doc.Load($rd) } finally { $rd.Close() }
+    } catch { return (& $no 'parse') }
+    # Method calls, not properties: PowerShell's XML adapter would answer $el.Name with a child or attribute 'name'.
+    $top = $doc.get_DocumentElement()
+    if (-not $top -or $top.get_Name() -cne $Root) { return (& $no 'root') }
+    $first = $doc.get_FirstChild()
+    if ($first -is [Xml.XmlDeclaration]) {
+        $de = ([string]$first.get_Encoding()).ToLowerInvariant()
+        $ok = if ($Encoding -eq 'utf16le') { @('', 'utf-16', 'utf-16le') } else { @('', 'utf-8', 'utf8') }
+        if ($ok -notcontains $de) { return (& $no 'encoding') }
+    }
+    $all = @($doc.SelectNodes('//*'))
+    foreach ($el in $all) { if ($el.get_NamespaceURI() -and -not $el.get_Prefix()) { return (& $no 'default-namespace') } }
+    $nsm = New-Object Xml.XmlNamespaceManager($doc.get_NameTable())
+    foreach ($at in @($top.get_Attributes())) { if ($at.get_Prefix() -eq 'xmlns') { [void]$nsm.AddNamespace($at.get_LocalName(), $at.get_Value()) } }
+    $spans = Get-FettleXmlSpans $Text
+    if ($null -eq $spans -or $spans.Count -ne $all.Count) { return (& $no 'layout') }
+    $index = New-Object 'System.Collections.Generic.Dictionary[System.Xml.XmlNode,int]'
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        if ($spans[$i].Name -cne $all[$i].get_Name()) { return (& $no 'layout') }
+        $index[$all[$i]] = $i
+    }
+    $kept = [System.Collections.Generic.List[string]]::new()
+    $cuts = [System.Collections.Generic.List[object]]::new()
+    foreach ($ed in @($Edits)) {
+        $sel = [string]$ed.select; $keepIf = [string]$ed.keepIf
+        if (Test-FettleXmlSelect $sel $false) { return (& $no 'bad-select') }
+        if ($keepIf -and (Test-FettleXmlSelect $keepIf $true)) { return (& $no 'bad-select') }
+        foreach ($pf in @(Get-FettleXmlPrefixes $sel) + @(Get-FettleXmlPrefixes $keepIf)) { if ($pf -and $null -eq $nsm.LookupNamespace($pf)) { return (& $no 'undeclared-prefix') } }
+        try { $nodes = @($doc.SelectNodes($sel, $nsm)) } catch { return (& $no 'bad-select') }
+        if ($keepIf) {
+            $hold = $false
+            try { foreach ($nd in $nodes) { if ($null -ne $nd.SelectSingleNode($keepIf, $nsm)) { $hold = $true; break } } } catch { return (& $no 'bad-select') }
+            if ($hold) { $kept.Add([string]$ed.keepNote); continue }
+        }
+        foreach ($nd in $nodes) {
+            if (-not ($nd -is [Xml.XmlElement])) { return (& $no 'bad-select') }
+            $at = $index[$nd]
+            if ($at -eq 0) { return (& $no 'root') }
+            $sp = $spans[$at]
+            switch ([string]$ed.op) {
+                'removeElement' { $cuts.Add([pscustomobject]@{ Start = $sp.Start; End = $sp.End; With = $null }) }
+                'clearAttribute' {
+                    $an = [string]$ed.attribute
+                    if ($sp.Attrs.ContainsKey($an)) {
+                        $v = $sp.Attrs[$an]
+                        if ($v[1] -gt $v[0]) { $cuts.Add([pscustomobject]@{ Start = $v[0]; End = $v[1]; With = '' }) }
+                    }
+                }
+                default { return (& $no 'bad-op') }
+            }
+        }
+    }
+    # A cut inside another (a selected element within a removed one, or its attribute) is already covered.
+    $keep = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in @($cuts | Sort-Object Start, @{ Expression = { -$_.End } })) {
+        if ($keep.Count -and $c.Start -lt $keep[$keep.Count - 1].End) { continue }
+        $keep.Add($c)
+    }
+    if ($keep.Count -eq 0) { return [pscustomobject]@{ Text = $Text; Count = 0; Refuse = $null; Kept = $kept.ToArray() } }
+    $sb = New-Object Text.StringBuilder $Text
+    for ($i = $keep.Count - 1; $i -ge 0; $i--) {
+        $c = $keep[$i]
+        if ($null -eq $c.With) { $r = Get-FettleLineCut $Text $c.Start $c.End; [void]$sb.Remove($r[0], $r[1] - $r[0]) }
+        else { [void]$sb.Remove($c.Start, $c.End - $c.Start).Insert($c.Start, $c.With) }
+    }
+    return [pscustomobject]@{ Text = $sb.ToString(); Count = $keep.Count; Refuse = $null; Kept = $kept.ToArray() }
+}
+
+# Edit-FettleAppFileBytes: Runs one text edit action (inisection, xmlnode, jsonkey) on a file's bytes: decodes them,
+#   edits the text and encodes the result the way the file was. Out: @{ Bytes ($null when nothing changes); Count;
+#   Refuse; Kept }.
+function Edit-FettleAppFileBytes($A, [byte[]]$Bytes) {
+    $d = ConvertFrom-FettleTextBytes $Bytes
+    if ($d.Refuse) { return [pscustomobject]@{ Bytes = $null; Count = 0; Refuse = $d.Refuse; Kept = @() } }
+    switch ([string]$A.type) {
+        'inisection' { $r = Edit-FettleIniText $d.Text @($A.edits) @($A.refuseKeys) }
+        'xmlnode' { $r = Edit-FettleXmlText $d.Text ([string]$A.root) @($A.edits) $d.Encoding }
+        'jsonkey' { $r = Edit-FettleJsonText $d.Text @($A.keys) }
+        default { throw "not a text edit action: $($A.type)" }
+    }
+    $kept = @(if ($r.PSObject.Properties['Kept']) { @($r.Kept) | Where-Object { $_ } })
+    if ($r.Refuse -or $r.Count -eq 0) { return [pscustomobject]@{ Bytes = $null; Count = 0; Refuse = $r.Refuse; Kept = $kept } }
+    return [pscustomobject]@{ Bytes = (ConvertTo-FettleTextBytes $r.Text $d.Encoding); Count = $r.Count; Refuse = $null; Kept = $kept }
+}
+
+# Test-FettleInUseError: True when an exception (or one it wraps) is a sharing or lock violation (Win32 32 or 33).
+function Test-FettleInUseError($Ex) {
+    while ($Ex) {
+        $code = $Ex.HResult -band 0xFFFF
+        if (($Ex.HResult -band 0xFFFF0000) -eq 0x80070000 -and ($code -eq 32 -or $code -eq 33)) { return $true }
+        $Ex = $Ex.InnerException
+    }
+    return $false
+}
+
+# Read-FettleStreamBytes: All bytes of an open file from the start, or $null when it is larger than $Max.
+function Read-FettleStreamBytes([IO.FileStream]$Fs, [int64]$Max) {
+    if ($Fs.Length -gt $Max) { return $null }
+    $buf = New-Object byte[] ([int]$Fs.Length)
+    $Fs.Position = 0
+    $got = 0
+    while ($got -lt $buf.Length) {
+        $r = $Fs.Read($buf, $got, $buf.Length - $got)
+        if ($r -le 0) { break }
+        $got += $r
+    }
+    if ($got -ne $buf.Length) { return $null }
+    return ,$buf
+}
+
+# Write-FettleStreamBytes: Replaces an open file's content with $Bytes through the same handle and flushes it to disk.
+function Write-FettleStreamBytes([IO.FileStream]$Fs, [byte[]]$Bytes) {
+    $Fs.Position = 0
+    $Fs.Write($Bytes, 0, $Bytes.Length)
+    [void]$Fs.SetLength($Bytes.Length)
+    $Fs.Flush($true)
+}
+
+# Test-FettleSameBytes: True when two byte arrays hold the same bytes.
+function Test-FettleSameBytes([byte[]]$A, [byte[]]$B) {
+    if ($null -eq $A -or $null -eq $B -or $A.Length -ne $B.Length) { return $false }
+    for ($i = 0; $i -lt $A.Length; $i++) { if ($A[$i] -ne $B[$i]) { return $false } }
+    return $true
+}
+
+# Test-FettleAppFileHandle: $null when an open file is the file asked for, 'redirected' when a junction or link on
+#   the way made the handle land somewhere else, or 'no-safe-check' when Fettle cannot ask Windows and is elevated.
+function Test-FettleAppFileHandle($Ctx, $Handle, [string]$Path) {
+    if (-not (Initialize-FettleSafeFs)) { if ($Ctx.IsAdmin) { return 'no-safe-check' }; return $null }
+    $fin = [Fettle.SafeFs]::FinalPathOfHandle($Handle)
+    $want = [Fettle.SafeFs]::NormalizeFinal((Get-FettleLongPath $Path))
+    if ($fin -and $want -and $fin.Equals($want, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+    return 'redirected'
+}
+
+# New-FettleAppFileBackup: Writes the bytes Fettle read from an app file to a new file in <run folder>\appfiles
+#   (NNNN-<path hash>-<name>), checks the copy's SHA-256 and returns @{ Path; Sha }.
+function New-FettleAppFileBackup($Ctx, [string]$Path, [byte[]]$Bytes) {
+    $dir = Join-Path $Ctx.RunDir 'appfiles'
+    [void][IO.Directory]::CreateDirectory($dir)
+    $tag = (Get-FettleBytesHash ([Text.Encoding]::UTF8.GetBytes($Path.ToLowerInvariant()))).Substring(0, 12)
+    $n = @([IO.Directory]::GetFiles($dir)).Count + 1
+    do { $bk = Join-Path $dir ('{0:D4}-{1}-{2}' -f $n, $tag, [IO.Path]::GetFileName($Path)); $n++ } while ([IO.File]::Exists($bk))
+    Write-FettleNewFile $Ctx $bk $Bytes
+    $sha = Get-FettleBackupHash $Ctx $bk
+    if ($sha -ne (Get-FettleBytesHash $Bytes)) { throw "the backup $bk does not hold what was read from $Path" }
+    return [pscustomobject]@{ Path = $bk; Sha = $sha }
+}
+
+# Get-FettleAppFileProfile: The profile in-place edits work in: the account Fettle runs as, or $null when it has no
+#   profile entry. The self-test sets AppFileProfile on its context to a stand-in profile, so its fixtures never
+#   resolve to the real one (the current account's folders come from Windows, and can be redirected).
+function Get-FettleAppFileProfile($Ctx) {
+    if ($Ctx.PSObject.Properties['AppFileProfile'] -and $Ctx.AppFileProfile) { return $Ctx.AppFileProfile }
+    return @($Ctx.Profiles | Where-Object { $_.Sid -eq $Ctx.UserSid } | Select-Object -First 1)[0]
+}
+
+# Invoke-FettleAppFileAction: Runs one in-place edit action (inisection, xmlnode, jsonkey, apphive).
+#   What:    Expands the path for the account's own profile only (an app's settings are per user), refuses a path
+#            outside that profile or with a wildcard, and edits the file with Invoke-FettleAppFile or
+#            Invoke-FettleAppHive. A missing file is nothing to do.
+#   In:      $Ctx; $Item; $A; $Analyze; $Stats. Effects: see Invoke-FettleAppFile.
+function Invoke-FettleAppFileAction($Ctx, $Item, $A, [bool]$Analyze, $Stats) {
+    $prof = Get-FettleAppFileProfile $Ctx
+    if (-not $prof) { $Stats.Errors++; Add-FettleMessage $Stats 'no profile was found for this account'; return }
+    $specs = @()
+    try { $specs = @(Expand-FettlePath $Ctx $A.path $prof) } catch { $Stats.Errors++; Add-FettleMessage $Stats $_.Exception.Message; return }
+    $profRoot = ConvertTo-FettleNormPath $prof.Path
+    foreach ($spec in $specs) {
+        $p = Get-FettleLongPath $spec
+        if (-not $p -or $p.IndexOfAny([char[]]'*?') -ge 0 -or -not (Test-FettleUnder $p $profRoot) -or $p.Equals($profRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            $Stats.Refused++
+            Add-FettleMessage $Stats "refused outside-profile: $spec"
+            continue
+        }
+        if (-not [IO.File]::Exists($p)) { $Stats.Unchanged++; continue }
+        if ([string]$A.type -eq 'apphive') { Invoke-FettleAppHive $Ctx $Item $A $p $Analyze $Stats }
+        else { Invoke-FettleAppFile $Ctx $Item $A $p $Analyze $Stats }
+        if ($Ctx.Cancel) { return }
+    }
+}
+
+# Invoke-FettleAppFile: Edits one settings file in place, following the rules at the top of this region.
+#   Effects: unless analyzing, backs the file up into <run folder>\appfiles, journals it and rewrites it.
+function Invoke-FettleAppFile($Ctx, $Item, $A, [string]$Path, [bool]$Analyze, $Stats) {
+    $leaf = [IO.Path]::GetFileName($Path)
+    $fi = New-Object IO.FileInfo $Path
+    if ($fi.Attributes -band [IO.FileAttributes]::ReparsePoint) { $Stats.Reparse++; $Stats.Refused++; Add-FettleMessage $Stats "refused reparse-point: $Path"; return }
+    if ($fi.IsReadOnly) { $Stats.Refused++; Add-FettleMessage $Stats "refused read-only: $Path"; return }
+    if ($fi.Length -gt $script:FettleAppFileMaxBytes) { $Stats.Refused++; Add-FettleMessage $Stats "refused too-large: $Path"; return }
+    $fs = $null
+    try {
+        try {
+            # Analyze shares the file so it never gets in an app's way; a run holds it alone until it is written.
+            if ($Analyze) { $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite) }
+            else { $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+        } catch {
+            if (Test-FettleInUseError $_.Exception) { $Stats.Locked++; Add-FettleMessage $Stats "in use: $leaf (close the app and run the item again)"; return }
+            throw
+        }
+        $why = Test-FettleAppFileHandle $Ctx $fs.SafeFileHandle $Path
+        if ($why) { $Stats.Reparse++; $Stats.Refused++; Add-FettleMessage $Stats "refused ${why}: $Path"; return }
+        $bytes = Read-FettleStreamBytes $fs $script:FettleAppFileMaxBytes
+        if ($null -eq $bytes) { $Stats.Refused++; Add-FettleMessage $Stats "refused too-large: $Path"; return }
+        $r = Edit-FettleAppFileBytes $A $bytes
+        foreach ($k in @($r.Kept)) { Add-FettleMessage $Stats "kept ($k): $leaf" }
+        if ($r.Refuse) {
+            $Stats.Refused++
+            Add-FettleMessage $Stats "refused $($r.Refuse): $Path"
+            Write-FettleLog $Ctx "in-place edit refused $Path ($($r.Refuse)) for $($Item.id)" 'WARN'
+            return
+        }
+        if ($r.Count -eq 0) { $Stats.Unchanged++; return }
+        $what = Format-FettleCount $r.Count 'entry' 'entries'
+        if ($Analyze) { $Stats.Changed += $r.Count; Add-FettleMessage $Stats "${leaf}: $what"; return }
+        $bk = New-FettleAppFileBackup $Ctx $Path $bytes
+        $Ctx.Journal.Add([pscustomobject]@{ type = 'appfile'; item = [string]$Item.id; original = $Path; backup = $bk.Path; sha256 = $bk.Sha })
+        Write-FettleStreamBytes $fs $r.Bytes
+        $back = Read-FettleStreamBytes $fs $script:FettleAppFileMaxBytes
+        $again = if ($null -ne $back) { Edit-FettleAppFileBytes $A $back } else { $null }
+        if (-not (Test-FettleSameBytes $back $r.Bytes) -or $null -eq $again -or $again.Refuse -or $again.Count -ne 0) {
+            Write-FettleStreamBytes $fs $bytes
+            $Stats.Errors++
+            Add-FettleMessage $Stats "$leaf did not read back as written; Fettle put the original back"
+            Write-FettleLog $Ctx "in-place edit of $Path did not verify; original restored" 'ERROR'
+            return
+        }
+        $Stats.Changed += $r.Count
+        Add-FettleMessage $Stats "${leaf}: $what removed"
+        Write-FettleLog $Ctx "edited $Path for $($Item.id): $what removed; backup $($bk.Path)"
+    } finally { if ($fs) { $fs.Dispose() } }
+}
+
+# Invoke-FettleAppHiveEdit: Loads an app hive and counts (or, with -Write, deletes) what an apphive action names:
+#   the values in names (mode 'values') or the key itself (mode 'delete'). Out: @{ Rc (Win32 code, 0 when loaded);
+#   Count }.
+function Invoke-FettleAppHiveEdit([string]$File, $A, [bool]$Write) {
+    $h = $null
+    $rc = [Fettle.AppHive]::Load($File, $Write, [ref]$h)
+    if ($rc -ne 0) { return [pscustomobject]@{ Rc = $rc; Count = 0 } }
+    $root = [Microsoft.Win32.RegistryKey]::FromHandle($h)
+    $count = 0
+    try {
+        $keyPath = [string]$A.key
+        if ([string]$A.mode -eq 'delete') {
+            $cut = $keyPath.LastIndexOf('\')
+            $parentPath = if ($cut -ge 0) { $keyPath.Substring(0, $cut) } else { '' }
+            $leafKey = $keyPath.Substring($cut + 1)
+            $parent = if ($parentPath) { $root.OpenSubKey($parentPath, $Write) } else { $root }
+            if ($parent) {
+                try {
+                    if (@($parent.GetSubKeyNames()) -contains $leafKey) {
+                        $count = 1
+                        if ($Write) { $parent.DeleteSubKeyTree($leafKey) }
+                    }
+                } finally { if (-not [object]::ReferenceEquals($parent, $root)) { $parent.Close() } }
+            }
+        } else {
+            $k = $root.OpenSubKey($keyPath, $Write)
+            if ($k) {
+                try {
+                    $have = @($k.GetValueNames())
+                    foreach ($nm in @($A.names)) {
+                        if ($have -contains [string]$nm) {
+                            $count++
+                            if ($Write) { $k.DeleteValue([string]$nm, $false) }
+                        }
+                    }
+                } finally { $k.Close() }
+            }
+        }
+    } finally { $root.Close() }
+    return [pscustomobject]@{ Rc = 0; Count = $count }
+}
+
+# Invoke-FettleAppHive: Deletes values or a key inside a packaged app's private hive (apphive).
+#   What:    Reads the hive and its .LOG1 and .LOG2; a hive Windows has loaded for the app cannot be read, which means
+#            it is in use, and the item is left. Counting (and Analyze) loads a private copy in a temp folder, so the
+#            app's own hive is only opened to change it. A run then backs the three files up and journals them, loads
+#            the hive alone (REG_PROCESS_APPKEY), deletes and unloads it. Only deletes: packaged settings values use
+#            types of their own that Fettle never writes.
+function Invoke-FettleAppHive($Ctx, $Item, $A, [string]$Path, [bool]$Analyze, $Stats) {
+    $leaf = [IO.Path]::GetFileName($Path)
+    if (-not (Initialize-FettleAppHive)) { $Stats.Errors++; Add-FettleMessage $Stats "app hives cannot be opened: $script:FettleAppHiveState"; return }
+    $files = @($Path) + @(@("$Path.LOG1", "$Path.LOG2") | Where-Object { [IO.File]::Exists($_) })
+    $data = [ordered]@{}
+    foreach ($f in $files) {
+        $fi = New-Object IO.FileInfo $f
+        if ($fi.Attributes -band [IO.FileAttributes]::ReparsePoint) { $Stats.Reparse++; $Stats.Refused++; Add-FettleMessage $Stats "refused reparse-point: $f"; return }
+        if ($fi.Length -gt $script:FettleAppHiveMaxBytes) { $Stats.Refused++; Add-FettleMessage $Stats "refused too-large: $f"; return }
+        $fs = $null
+        try {
+            $fs = New-Object IO.FileStream($f, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            $why = Test-FettleAppFileHandle $Ctx $fs.SafeFileHandle $f
+            if ($why) { $Stats.Reparse++; $Stats.Refused++; Add-FettleMessage $Stats "refused ${why}: $f"; return }
+            $data[$f] = Read-FettleStreamBytes $fs $script:FettleAppHiveMaxBytes
+            if ($null -eq $data[$f]) { $Stats.Refused++; Add-FettleMessage $Stats "refused too-large: $f"; return }
+        } catch {
+            if (Test-FettleInUseError $_.Exception) { $Stats.Locked++; Add-FettleMessage $Stats "in use: $leaf (close the app and run the item again)"; return }
+            throw
+        } finally { if ($fs) { $fs.Dispose() } }
+    }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('fettle-hive-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($tmp)
+    try {
+        foreach ($f in $files) { [IO.File]::WriteAllBytes((Join-Path $tmp ([IO.Path]::GetFileName($f))), $data[$f]) }
+        $probe = Invoke-FettleAppHiveEdit (Join-Path $tmp $leaf) $A $false
+    } finally {
+        # Windows unloads an app hive when its last handle closes, and may finish that a moment later.
+        for ($try = 0; $try -lt 20; $try++) { try { [IO.Directory]::Delete($tmp, $true); break } catch { Start-Sleep -Milliseconds 100 } }
+    }
+    if ($probe.Rc -ne 0) { $Stats.Refused++; Add-FettleMessage $Stats ('refused cannot-load: {0} (Win32 error {1})' -f $Path, $probe.Rc); return }
+    if ($probe.Count -eq 0) { $Stats.Unchanged++; return }
+    $what = Format-FettleCount $probe.Count 'entry' 'entries'
+    if ($Analyze) { $Stats.Changed += $probe.Count; Add-FettleMessage $Stats "${leaf}: $what"; return }
+    foreach ($f in $files) {
+        $bk = New-FettleAppFileBackup $Ctx $f $data[$f]
+        $Ctx.Journal.Add([pscustomobject]@{ type = 'appfile'; item = [string]$Item.id; original = $f; backup = $bk.Path; sha256 = $bk.Sha })
+    }
+    $done = Invoke-FettleAppHiveEdit $Path $A $true
+    if ($done.Rc -eq 32 -or $done.Rc -eq 33) { $Stats.Locked++; Add-FettleMessage $Stats "in use: $leaf (close the app and run the item again)"; return }
+    if ($done.Rc -ne 0) { $Stats.Errors++; Add-FettleMessage $Stats ('{0}: {1} (Win32 error {2})' -f $leaf, (Get-FettleWin32Text $done.Rc), $done.Rc); return }
+    $Stats.Changed += $done.Count
+    Add-FettleMessage $Stats ("{0}: {1} removed" -f $leaf, (Format-FettleCount $done.Count 'entry' 'entries'))
+    Write-FettleLog $Ctx "edited app hive $Path for $($Item.id): $($done.Count) removed; backed up with its logs"
+}
+
+# Get-FettleAppFileAllowList: Item id -> the files that item's in-place edits may write, expanded for the account's
+#   profile, with each app hive's .LOG1 and .LOG2. An undo writes an 'appfile' journal entry back only to one of
+#   these (Test-FettleJournalEntry), so a crafted journal cannot make it write anywhere else.
+function Get-FettleAppFileAllowList($Ctx, $Items) {
+    $map = @{}
+    $prof = Get-FettleAppFileProfile $Ctx
+    if (-not $prof) { return $map }
+    foreach ($it in @($Items)) {
+        foreach ($a in @($it.actions)) {
+            if ($script:FettleAppFileTypes -notcontains [string]$a.type) { continue }
+            $paths = @()
+            try { $paths = @(Expand-FettlePath $Ctx $a.path $prof) } catch { continue }
+            foreach ($p in $paths) {
+                $p = ConvertTo-FettleNormPath $p
+                if (-not $p) { continue }
+                if (-not $map.ContainsKey([string]$it.id)) { $map[[string]$it.id] = [System.Collections.Generic.List[string]]::new() }
+                $map[[string]$it.id].Add($p)
+                if ([string]$a.type -eq 'apphive') { $map[[string]$it.id].Add("$p.LOG1"); $map[[string]$it.id].Add("$p.LOG2") }
+            }
+        }
+    }
+    return $map
 }
 
 #endregion
@@ -6004,6 +6833,10 @@ function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
                 'handler' { Invoke-FettleHandler $Ctx $Item $a $Analyze $stats }
                 'process' { Invoke-FettleProcessAction $Ctx $Item $a $Analyze $stats }
                 'startup' { Invoke-FettleStartup $Ctx $Item $a $Analyze $stats }
+                'inisection' { Invoke-FettleAppFileAction $Ctx $Item $a $Analyze $stats }
+                'xmlnode' { Invoke-FettleAppFileAction $Ctx $Item $a $Analyze $stats }
+                'jsonkey' { Invoke-FettleAppFileAction $Ctx $Item $a $Analyze $stats }
+                'apphive' { Invoke-FettleAppFileAction $Ctx $Item $a $Analyze $stats }
                 'cleanmgr' { }
                 default { throw "unknown action type '$($a.type)'" }
             }
@@ -8955,6 +9788,32 @@ function Format-FettleActionSummary($A, $Ctx) {
         'handler' { return "Built-in procedure: $($A.name) $(if ($A.args) { ($A.args | ConvertTo-Json -Compress -Depth 3) })" }
         'process' { return "Stop process $($A.name) (Windows restarts it)" }
         'startup' { return "Mark startup entry $($A.name) as disabled ($($A.hive)\$($A.approved))" }
+        'inisection' {
+            $parts = @(foreach ($e in @($A.edits)) {
+                $sn = if ([string]$e.section) { "[$($e.section)]" } else { 'the top of the file' }
+                switch ([string]$e.mode) {
+                    'clearSection' { "the entries of $sn" }
+                    'removeSection' { "section $sn" }
+                    default { "$((@($e.keys)) -join ', ') in $sn" }
+                }
+            })
+            $s = "Remove from $($A.path): " + ($parts -join '; ')
+            if (@($A.refuseKeys).Count) { $s += " (left as it is when a target section holds $((@($A.refuseKeys)) -join ', '))" }
+            return $s
+        }
+        'xmlnode' {
+            $parts = @(foreach ($e in @($A.edits)) {
+                $p = if ([string]$e.op -eq 'clearAttribute') { "the value of $($e.attribute) on $($e.select)" } else { "$($e.select)" }
+                if ($e.keepIf) { $p += " (unless $($e.keepIf): $($e.keepNote))" }
+                $p
+            })
+            return "Remove from $($A.path): " + ($parts -join '; ')
+        }
+        'jsonkey' { return "Empty $((@($A.keys)) -join ', ') in $($A.path)" }
+        'apphive' {
+            if ([string]$A.mode -eq 'delete') { return "Delete key $($A.key) in the app hive $($A.path)" }
+            return "Delete values $((@($A.names)) -join ', ') in $($A.key) of the app hive $($A.path)"
+        }
         default { return $A.type }
     }
 }
@@ -9491,8 +10350,29 @@ function Invoke-FettleSelfTest {
         Assert-That (($got -join ',') -ceq (@($case.expect) -join ',')) "acl $($case.id): got [$($got -join ',')]"
     }
     foreach ($case in $corpus.journalCases) {
-        $got = Test-FettleJournalEntry $case.entry ([string]$case.windir) ([bool]$case.requireHash)
+        $af = $null
+        if ($null -ne $case.appFiles) { $af = @{}; foreach ($pp in $case.appFiles.PSObject.Properties) { $af[$pp.Name] = @($pp.Value) } }
+        $got = Test-FettleJournalEntry $case.entry ([string]$case.windir) ([bool]$case.requireHash) $af
         Assert-That ($got -ceq $case.expect) "journal entry $($case.id): expected '$($case.expect)', got '$got'"
+    }
+    # 1.8.0: the pure parts of the in-place edits.
+    foreach ($case in $corpus.textCodecCases) {
+        $d = ConvertFrom-FettleTextBytes ([Convert]::FromBase64String([string]$case.bytes))
+        $ok = ($d.Text -ceq $case.expect.text) -and ($d.Encoding -ceq $case.expect.encoding) -and ($d.Refuse -ceq $case.expect.refuse)
+        if ($ok -and -not $d.Refuse) { $ok = ([Convert]::ToBase64String((ConvertTo-FettleTextBytes $d.Text $d.Encoding)) -ceq [string]$case.bytes) }
+        Assert-That $ok "text codec $($case.id): got $($d.Encoding)/$($d.Refuse)"
+    }
+    foreach ($case in $corpus.iniEditCases) {
+        $r = Edit-FettleIniText ([string]$case.text) @($case.edits) @($case.refuseKeys)
+        Assert-That (($r.Text -ceq $case.expect.text) -and $r.Count -eq $case.expect.count -and ($r.Refuse -ceq $case.expect.refuse)) "ini edit $($case.id): got $($r.Count)/$($r.Refuse)"
+    }
+    foreach ($case in $corpus.jsonKeyCases) {
+        $r = Edit-FettleJsonText ([string]$case.text) @($case.keys)
+        Assert-That (($r.Text -ceq $case.expect.text) -and $r.Count -eq $case.expect.count -and ($r.Refuse -ceq $case.expect.refuse)) "json edit $($case.id): got $($r.Count)/$($r.Refuse)"
+    }
+    foreach ($case in $corpus.xmlSelectCases) {
+        $got = Test-FettleXmlSelect ([string]$case.select) ([bool]$case.relative)
+        Assert-That ($got -ceq $case.expect) "xml select $($case.id): expected '$($case.expect)', got '$got'"
     }
     foreach ($case in $corpus.regExportCases) {
         $got = Test-FettleRegExportHeaders ([string]$case.text) ([string]$case.key)
@@ -9971,7 +10851,8 @@ function Invoke-FettleSelfTest {
             # what is 'gone' and keeps what is 'kept', and the journal puts the registry part back.
             $ahCat = Import-FettleCatalog -Json $script:FettleCatalogJson
             $ahIds = @($corpus.appHistoryCases | ForEach-Object { $_.id })
-            $ahItems = @($ahCat.Items | Where-Object { ($ahIds -contains $_.id) -or ([string]$_.closePolicy -eq 'skip') })
+            # Items with files or registry actions; 1.8.0 in-place edits have their own fixtures (appFileCases) below.
+            $ahItems = @($ahCat.Items | Where-Object { ($ahIds -contains $_.id) -or ([string]$_.closePolicy -eq 'skip' -and @($_.actions | Where-Object { @('files', 'regkey') -contains $_.type }).Count -gt 0) })
             Assert-That ($ahItems.Count -eq @($corpus.appHistoryCases).Count -and $ahItems.Count -gt 0) "every app history item has fixtures ($($ahItems.Count))"
             foreach ($case in @($corpus.appHistoryCases)) {
                 $it = @($ahItems | Where-Object { $_.id -eq $case.id })[0]
@@ -9986,6 +10867,7 @@ function Invoke-FettleSelfTest {
                     }
                 }
                 $ahActs = @(foreach ($a in @($it.actions)) {
+                    if (@('files', 'regkey') -notcontains $a.type) { continue }
                     $a2 = $a.PSObject.Copy()
                     if ($a.type -eq 'regkey') { $a2.path = Get-AhRegPath $a.path } else { $a2.allUsers = $true }
                     $a2
@@ -10008,6 +10890,141 @@ function Invoke-FettleSelfTest {
             $res = Restore-FettleJournal $ahR $ahRun
             $back = @(foreach ($case in @($corpus.appHistoryCases)) { foreach ($e in @($case.entries)) { if ($e.reg -and $e.expect -eq 'gone' -and -not (Test-AhEntry $e)) { "$($e.reg)|$($e.value)" } } })
             Assert-That ($res.Failed -eq 0 -and $back.Count -eq 0) "undo puts the app history registry entries back ($($res.Failed) failed; missing: $($back -join '; '))"
+
+            # 1.8.0: in-place edits against their fixtures (corpus appFileCases). Each file is written into the stand-in
+            # profile in the case's encoding. Analyze counts and changes nothing; a run leaves exactly 'after', byte for
+            # byte, with a backup and an 'appfile' journal entry; a second run finds nothing; the undo puts 'before'
+            # back. The Notepad fixture is a real app hive, made with RegLoadAppKey.
+            Assert-That (Initialize-FettleAppHive) "app hives can be opened ($script:FettleAppHiveState)"
+            $afEnc = New-Object Text.UTF8Encoding $false
+            function ConvertTo-AfBytes([string]$Text, [string]$Enc) {
+                switch ($Enc) {
+                    'utf16le' { return ,[byte[]]([byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($Text)) }
+                    'utf8bom' { return ,[byte[]]([byte[]](0xEF, 0xBB, 0xBF) + $afEnc.GetBytes($Text)) }
+                    default { return ,[byte[]]$afEnc.GetBytes($Text) }
+                }
+            }
+            # Wait-AfFree: an app hive is unloaded once its last handle closes, which Windows may finish a moment later.
+            function Wait-AfFree([string]$Path) {
+                for ($n = 0; $n -lt 50; $n++) {
+                    try { $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read); $fs.Dispose(); return } catch { Start-Sleep -Milliseconds 100 }
+                }
+            }
+            # Get-AfHiveNames: the value names under a key of an app hive, read from a private copy so the fixture
+            # itself is never held.
+            function Get-AfHiveNames([string]$Path, [string]$Key) {
+                Wait-AfFree $Path
+                $tmpd = Join-Path $scratch ('hivecopy-' + [guid]::NewGuid().ToString('N'))
+                [void][IO.Directory]::CreateDirectory($tmpd)
+                foreach ($f in @($Path, "$Path.LOG1", "$Path.LOG2")) { if ([IO.File]::Exists($f)) { [IO.File]::Copy($f, (Join-Path $tmpd ([IO.Path]::GetFileName($f)))) } }
+                $h = $null
+                $rc = [Fettle.AppHive]::Load((Join-Path $tmpd ([IO.Path]::GetFileName($Path))), $false, [ref]$h)
+                if ($rc -ne 0) { return @("load error $rc") }
+                $root = [Microsoft.Win32.RegistryKey]::FromHandle($h)
+                try { $k = $root.OpenSubKey($Key); if (-not $k) { return @() }; try { return @($k.GetValueNames()) } finally { $k.Close() } } finally { $root.Close() }
+            }
+            $afN = 0
+            foreach ($case in @($corpus.appFileCases)) {
+                $afN++
+                $it = @($ahCat.Items | Where-Object { $_.id -eq $case.id })[0]
+                if (-not $it) { Assert-That $false "app file fixture for an unknown item $($case.id)"; continue }
+                Assert-That (-not (Test-FettleItemMayClosePrograms $it) -and @($it.closeApps).Count -gt 0 -and -not $it.default -and $it.perUser) "$($case.id): off by default, never closes its app, per user"
+                $acts = @($it.actions | Where-Object { $script:FettleAppFileTypes -contains $_.type })
+                $afCtx = $ahCtx.PSObject.Copy()
+                $afCtx | Add-Member -NotePropertyName AppFileProfile -NotePropertyValue $ahProf -Force
+                $afCtx.RunDir = Join-Path $scratch "appfile-run-$afN"; [void][IO.Directory]::CreateDirectory($afCtx.RunDir)
+                $afCtx.RunDirFinal = $null; $afCtx.LogPath = $null
+                $afCtx.Journal = [System.Collections.Generic.List[object]]::new()
+                $files = @(foreach ($f in @($case.files)) {
+                    $p = Get-AhFilePath $f.path
+                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p))
+                    foreach ($old in @($p, "$p.LOG1", "$p.LOG2")) { if ([IO.File]::Exists($old)) { [IO.File]::Delete($old) } }
+                    if ($f.hive) {
+                        $h = $null
+                        $rc = [Fettle.AppHive]::Load($p, $true, [ref]$h)
+                        Assert-That ($rc -eq 0) "$($case.id): test hive created (Win32 $rc)"
+                        if ($rc -eq 0) {
+                            $root = [Microsoft.Win32.RegistryKey]::FromHandle($h)
+                            try { $k = $root.CreateSubKey([string]$f.hive.key); foreach ($pp in $f.hive.values.PSObject.Properties) { $k.SetValue($pp.Name, [string]$pp.Value) }; $k.Close() } finally { $root.Close() }
+                        }
+                        Wait-AfFree $p
+                    } else { [IO.File]::WriteAllBytes($p, (ConvertTo-AfBytes $f.before $f.encoding)) }
+                    [pscustomobject]@{ Spec = $f; Path = $p }
+                })
+                # Test-AfState: whether every file reads as 'before' or 'after'.
+                $state = {
+                    param([string]$Want)
+                    $bad = @(foreach ($x in $files) {
+                        if ($x.Spec.hive) {
+                            $names = @(Get-AfHiveNames $x.Path ([string]$x.Spec.hive.key))
+                            foreach ($nm in @($x.Spec.gone)) { if (($names -contains $nm) -ne ($Want -eq 'before')) { "$($x.Spec.path)|$nm" } }
+                            foreach ($nm in @($x.Spec.kept)) { if ($names -notcontains $nm) { "$($x.Spec.path)|$nm" } }
+                        } else {
+                            $exp = ConvertTo-AfBytes $(if ($Want -eq 'before') { $x.Spec.before } else { $x.Spec.after }) $x.Spec.encoding
+                            if (-not (Test-FettleSameBytes ([IO.File]::ReadAllBytes($x.Path)) $exp)) { $x.Spec.path }
+                        }
+                    })
+                    return $bad
+                }
+                $changes = @($files | Where-Object { $_.Spec.hive -or $_.Spec.before -cne $_.Spec.after }).Count
+                foreach ($pass in @('analyze', 'run', 'again')) {
+                    foreach ($x in $files) { if ($x.Spec.hive) { Wait-AfFree $x.Path } }
+                    $st = New-FettleStats
+                    foreach ($a in $acts) { Invoke-FettleAppFileAction $afCtx $it $a ($pass -eq 'analyze') $st }
+                    Assert-That ($st.Refused -eq 0 -and $st.Errors -eq 0 -and $st.Locked -eq 0) "$($case.id) ${pass}: no refusals, errors or files in use ($($st.Refused)/$($st.Errors)/$($st.Locked): $(@($st.Messages) -join '; '))"
+                    if ($pass -eq 'again') { Assert-That ($st.Changed -eq 0) "$($case.id): a second run finds nothing ($($st.Changed))" }
+                    else { Assert-That (($st.Changed -gt 0) -eq ($changes -gt 0)) "$($case.id) ${pass}: counts what it removes ($($st.Changed))" }
+                    $bad = @(& $state $(if ($pass -eq 'analyze') { 'before' } else { 'after' }))
+                    Assert-That ($bad.Count -eq 0) "$($case.id) ${pass}: files as expected ($($bad -join '; '))"
+                }
+                $want = @($files | ForEach-Object { if ($_.Spec.hive) { 1 } elseif ($_.Spec.before -cne $_.Spec.after) { 1 } }).Count
+                Assert-That (@($afCtx.Journal | Where-Object { $_.type -eq 'appfile' -and $_.item -eq $case.id }).Count -ge $want) "$($case.id): every edited file is journalled with its backup"
+                foreach ($x in $files) { if ($x.Spec.hive) { Wait-AfFree $x.Path } }
+                [IO.File]::WriteAllText((Join-Path $afCtx.RunDir 'journal.json'), (ConvertTo-Json -InputObject @($afCtx.Journal.ToArray()) -Depth 4), $afEnc)
+                $afR = $afCtx.PSObject.Copy(); $afR.IsAdmin = $false
+                $res = Restore-FettleJournal $afR $afCtx.RunDir
+                $bad = @(& $state 'before')
+                Assert-That ($res.Failed -eq 0 -and $bad.Count -eq 0) "$($case.id): undo puts the files back ($($res.Failed) failed; $($bad -join '; '))"
+            }
+            $afItems = @($ahCat.Items | Where-Object { @($_.actions | Where-Object { $script:FettleAppFileTypes -contains $_.type }).Count -gt 0 })
+            $afIds = @($corpus.appFileCases | ForEach-Object { $_.id })
+            Assert-That ($afItems.Count -gt 0 -and @($afItems | Where-Object { $afIds -notcontains $_.id }).Count -eq 0) "every item with an in-place edit has fixtures ($($afItems.Count))"
+
+            # An in-place edit refuses a file it cannot read exactly, a read-only file and a path outside the profile,
+            # and changes nothing. A file another program has open, even only to read it and letting others write, is
+            # left in use: a run holds the file alone.
+            $vlc = @($ahCat.Items | Where-Object { $_.id -eq 'app.vlc.history' })[0]
+            $vAct = @($vlc.actions)[0]
+            $vPath = Get-AhFilePath $vAct.path
+            $afCtx = $ahCtx.PSObject.Copy(); $afCtx | Add-Member -NotePropertyName AppFileProfile -NotePropertyValue $ahProf -Force; $afCtx.RunDir = Join-Path $scratch 'appfile-run-refuse'; $afCtx.RunDirFinal = $null; $afCtx.LogPath = $null
+            $afCtx.Journal = [System.Collections.Generic.List[object]]::new()
+            foreach ($bad in @(@('ansi', [byte[]](0x5B, 0x52, 0x65, 0x63, 0x65, 0x6E, 0x74, 0x73, 0x4D, 0x52, 0x4C, 0x5D, 0x0A, 0x6C, 0x3D, 0xE9, 0x0A), 'encoding'),
+                    @('layout', $afEnc.GetBytes("[RecentsMRL]`nnot a key`n"), 'layout'))) {
+                [IO.File]::WriteAllBytes($vPath, $bad[1])
+                $st = New-FettleStats
+                Invoke-FettleAppFileAction $afCtx $vlc $vAct $false $st
+                Assert-That ($st.Refused -eq 1 -and $st.Changed -eq 0 -and (@($st.Messages) -join '|') -like "*refused $($bad[2]):*" -and (Test-FettleSameBytes ([IO.File]::ReadAllBytes($vPath)) $bad[1])) "in-place edit refuses $($bad[0]) and leaves the file"
+            }
+            [IO.File]::WriteAllBytes($vPath, $afEnc.GetBytes("[RecentsMRL]`nlist=a`n"))
+            [IO.File]::SetAttributes($vPath, [IO.FileAttributes]::ReadOnly)
+            $st = New-FettleStats
+            Invoke-FettleAppFileAction $afCtx $vlc $vAct $false $st
+            Assert-That ($st.Refused -eq 1 -and (@($st.Messages) -join '|') -like '*refused read-only:*') 'in-place edit refuses a read-only file'
+            [IO.File]::SetAttributes($vPath, [IO.FileAttributes]::Normal)
+            $holder = New-Object IO.FileStream($vPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+                $st = New-FettleStats
+                Invoke-FettleAppFileAction $afCtx $vlc $vAct $false $st
+                Assert-That ($st.Locked -eq 1 -and $st.Changed -eq 0 -and (@($st.Messages) -join '|') -like '*in use: vlc-qt-interface.ini (close the app*') 'in-place edit leaves a file an app holds open'
+                $st = New-FettleStats
+                Invoke-FettleAppFileAction $afCtx $vlc $vAct $true $st
+                Assert-That ($st.Locked -eq 0 -and $st.Changed -eq 1) 'in-place edit analyze reads a file an app holds open'
+            } finally { $holder.Dispose() }
+            $out = $vAct.PSObject.Copy(); $out.path = '%APPDATA%\..\..\..\outside.ini'
+            $st = New-FettleStats
+            Invoke-FettleAppFileAction $afCtx $vlc $out $false $st
+            Assert-That ($st.Refused -eq 1 -and (@($st.Messages) -join '|') -like '*refused outside-profile:*') 'in-place edit refuses a path outside the profile'
+            Assert-That ($afCtx.Journal.Count -eq 0) 'refused in-place edits journal nothing'
 
             # A winapp2 rule that can reach unsaved work or bookmarks ($script:FettleWinapp2DataWarn) is imported as high
             # risk with the dataloss flag, so the run confirmation names it; it then runs in full and names what is lost.
@@ -10404,7 +11421,7 @@ function Invoke-FettleSelfTest {
 $script:FettleCatalogJson = @'
 {
  "schema": "fettle.catalog/1",
- "generated": "2026-11-22",
+ "generated": "2026-12-15",
  "categories": ["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization","Wipe","Debloat: Microsoft apps","Debloat: Third-party & OEM","Debloat: Optional features","Debloat: Ads, AI & telemetry"],
  "presets": [
   {"id":"safe","name":"Safe cleanup","description":"Pre-checked cleanup items only: regenerating caches and temp files. No apps removed, no settings changed.","rule":"default","categories":["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization"]},
@@ -10814,14 +11831,23 @@ $script:FettleCatalogJson = @'
   {"id":"app.7zip.history","category":"Applications","group":"7-Zip","name":"7-Zip folder, archive and extraction history","description":"The folder history and copy destinations of the 7-Zip File Manager, the last folder of each of its panels, and the archive names and extraction folders typed in its dialogs. Folder shortcuts (favorites) and settings stay. Older 7-Zip versions kept the archive and extraction lists as subkeys; those go too.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["7zFM","7zG"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\7-Zip"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\7-Zip\\FM","mode":"values","names":["FolderHistory","CopyHistory","PanelPath0","PanelPath1"]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Compression","mode":"values","names":["ArcHistory"]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Extraction","mode":"values","names":["PathHistory"]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Compression\\ArcHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Extraction\\PathHistory","mode":"delete","names":[]}],"sources":["https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ZipRegistry.cpp","https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/ViewSettings.cpp","https://github.com/ip7z/7zip/tree/main/CPP/7zip/UI/FileManager"],"evidence":"verified","notes":"7-Zip has no command that clears these lists; View > Folders History (Alt+F12) deletes folder entries one by one. Locations read in 7-Zip's source; not yet checked against a real 7-Zip install."},
   {"id":"app.winrar.history","category":"Applications","group":"WinRAR","name":"WinRAR archive and dialog history","description":"The recent archives on WinRAR's File menu and the remembered entries of its dialog fields, such as archive names and extraction paths. Settings, themes and the licence stay. WinRAR set to keep its settings in WinRAR.ini is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["WinRAR"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\WinRAR"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\WinRAR\\ArcHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\WinRAR\\DialogEditHistory","mode":"delete","names":[]}],"sources":["https://techshelps.github.io/WinRAR/html/HELPGeneralSettings.htm","https://winreg-kb.readthedocs.io/en/latest/sources/application-keys/WinRAR.html"],"evidence":"community","notes":"To stop WinRAR keeping them: Options > Settings > General > History. WinRAR is closed source; the keys come from a copy of its help and a registry reference, not yet checked against a real WinRAR install."},
   {"id":"app.putty.history","category":"Applications","group":"PuTTY","name":"PuTTY recent sessions","description":"The list of recently launched saved sessions that PuTTY keeps for its taskbar jump list. Saved sessions and known host keys stay. The jump list Windows shows is cleared by the Jump lists item.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["putty"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\SimonTatham\\PuTTY"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\SimonTatham\\PuTTY\\Jumplist","mode":"delete","names":[]}],"sources":["https://sources.debian.org/src/putty/0.83-3/windows/storage.c","https://sources.debian.org/src/putty/0.83-3/windows/jump-list.c"],"evidence":"verified","notes":"Do not use putty -cleanup for this: it also deletes every saved session. Location read in the PuTTY 0.83 source; not yet checked against a real PuTTY install."},
-  {"id":"app.winscp.history","category":"Applications","group":"WinSCP","name":"WinSCP history and remote folder cache","description":"The remembered entries of WinSCP's input boxes (paths, masks, commands), its jump list records and its cache of remote folder listings. Saved sites, host keys and settings stay. WinSCP set to keep its configuration in WinSCP.ini is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["WinSCP"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\History","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\HistoryParams","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\CDCache","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration","mode":"values","names":["JumpList","JumpListWorkspaces"]}],"sources":["https://winscp.net/eng/docs/config","https://winscp.net/eng/docs/ui_cleanup","https://github.com/winscp/winscp/tree/master/source"],"evidence":"verified","notes":"WinSCP's own Tools > Clean Up is not a history clean: it also removes saved sites and host keys. Locations read in WinSCP's source; not yet checked against a real WinSCP install."},
+  {"id":"app.winscp.history","category":"Applications","group":"WinSCP","name":"WinSCP history and remote folder cache","description":"The remembered entries of WinSCP's input boxes (paths, masks, commands), its jump list records and its cache of remote folder listings, in the registry or in %APPDATA%\\WinSCP.ini. Saved sites, host keys and settings stay. A WinSCP.ini kept next to WinSCP.exe is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["WinSCP"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration"},{"type":"path","path":"%APPDATA%\\WinSCP.ini"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\History","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\HistoryParams","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\CDCache","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration","mode":"values","names":["JumpList","JumpListWorkspaces"]},{"type":"inisection","path":"%APPDATA%\\WinSCP.ini","edits":[{"section":"Configuration\\History","mode":"removeSection","keys":[]},{"section":"Configuration\\History\\*","mode":"removeSection","keys":[]},{"section":"Configuration\\HistoryParams","mode":"removeSection","keys":[]},{"section":"Configuration\\HistoryParams\\*","mode":"removeSection","keys":[]},{"section":"Configuration\\CDCache","mode":"removeSection","keys":[]},{"section":"Configuration","mode":"removeKeys","keys":["JumpList","JumpListWorkspaces"]}],"refuseKeys":[]}],"sources":["https://winscp.net/eng/docs/config","https://winscp.net/eng/docs/ui_cleanup","https://github.com/winscp/winscp/tree/master/source"],"evidence":"verified","notes":"WinSCP's own Tools > Clean Up is not a history clean: it also removes saved sites and host keys. Locations read in WinSCP's source; the INI sections follow the registry keys, as WinSCP's documentation describes; not yet checked against a real WinSCP install."},
   {"id":"app.filezilla.recent","category":"Applications","group":"FileZilla","name":"FileZilla Quickconnect history","description":"The servers in the Quickconnect drop-down (recentservers.xml). A password saved only through Quickconnect goes with its entry. Saved sites, bookmarks, the transfer queue and settings stay.","kind":"privacy","risk":"moderate","default":false,"admin":false,"perf":"none","flags":["privacy","dataloss"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["filezilla"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\FileZilla"}],"actions":[{"type":"files","path":"%APPDATA%\\FileZilla","patterns":["recentservers.xml"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://sources.debian.org/src/filezilla/3.72.1-1/src/","https://manpages.debian.org/trixie/filezilla-common/fzdefaults.xml.5.en.html"],"evidence":"verified","notes":"FileZilla's own control: the arrow beside Quickconnect > Clear history. A settings folder moved with fzdefaults.xml is not followed. Location read in the FileZilla 3.72.1 source; not yet checked against a real FileZilla install."},
   {"id":"app.everything.history","category":"Applications","group":"Everything","name":"Everything search and run history","description":"Everything's search history and the run counts it keeps for files opened from it, so sorting by run count starts again. Bookmarks, filters, settings and the index stay. A portable copy that keeps its files beside Everything.exe is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["Everything"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\Everything"}],"actions":[{"type":"files","path":"%APPDATA%\\Everything","patterns":["Search History.csv","Search History-1.5a.csv","Run History.csv","Run History-1.5a.csv"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://www.voidtools.com/support/everything/search_history/","https://www.voidtools.com/support/everything/run_history/","https://www.voidtools.com/support/everything/options/"],"evidence":"verified","notes":"Everything usually runs in the notification area, so this item is skipped until you exit it (File > Exit). Its own control: Tools > Options > History > Clear Now. The 1.5 alpha file names come from voidtools' forum. Not yet checked against a real Everything install."},
   {"id":"app.mpchc.history","category":"Applications","group":"MPC-HC","name":"MPC-HC recent files and resume positions","description":"MPC-HC's recent files and playlists, the position it would resume each one at, and its recent dub (extra audio) files. Clearing them also forgets where you stopped. Favorites, the saved playlist and settings stay. MPC-HC set to keep its settings in an INI file beside the program is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["mpc-hc64","mpc-hc"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC"},{"type":"path","path":"%APPDATA%\\MPC-HC"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\MediaHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\PlaylistHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\Recent Dub List","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\Recent File List","mode":"delete","names":[]},{"type":"files","path":"%APPDATA%\\MPC-HC","patterns":["mpc-hc64.history.ini","mpc-hc.history.ini"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/Profile.cpp","https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/mplayerc.cpp","https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/AppSettings.cpp"],"evidence":"verified","notes":"MPC-HC's own control: File > Recent Files > Clear list. Locations read in the clsid2 MPC-HC source; not yet checked against a real MPC-HC install."},
   {"id":"app.mpcbe.history","category":"Applications","group":"MPC-BE","name":"MPC-BE recent files, resume positions and last folders","description":"MPC-BE's history file, which also holds the position it would resume each file at, and the last folders of its Open and Save dialogs. Clearing them also forgets where you stopped. This is what MPC-BE's own Clear list does. Favorites, playlists, saved logins and settings stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["mpc-be64","mpc-be"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\MPC-BE"},{"type":"path","path":"%APPDATA%\\MPC-BE"}],"actions":[{"type":"files","path":"%APPDATA%\\MPC-BE","patterns":["history.mpc_lst"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false},{"type":"regkey","path":"HKCU\\Software\\MPC-BE\\Settings","mode":"values","names":["LastOpenDir","LastSavedPlaylistDir","LastOpenFilterDir"]}],"sources":["https://github.com/Aleksoid1978/MPC-BE/tree/master/src/apps/mplayerc","https://github.com/Aleksoid1978/MPC-BE/blob/master/src/DSUtil/Profile.cpp","https://github.com/Aleksoid1978/MPC-BE/blob/master/src/apps/mplayerc/MainFrm.cpp"],"evidence":"verified","notes":"A portable MPC-BE that keeps its files beside the program is not covered. Locations read in the MPC-BE source; not yet checked against a real MPC-BE install."},
-  {"id":"app.gimp.history","category":"Applications","group":"GIMP","name":"GIMP action search history","description":"The actions GIMP remembers from its action search, for each GIMP version's profile. Its Document History lives in a file shared with other apps and is not touched. Settings, presets and resources stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["gimp*"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\GIMP"}],"actions":[{"type":"files","path":"%APPDATA%\\GIMP\\*","patterns":["action-history"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/GNOME/gimp/tree/master/app","https://docs.gimp.org/3.0/en/gimp-prefs-help.html"],"evidence":"verified","notes":"GIMP's own control: Edit > Preferences > Help System > Clear Action History. Location read in GIMP's source; not yet checked against a real GIMP install."},
+  {"id":"app.gimp.history","category":"Applications","group":"GIMP","name":"GIMP action search history and recent images","description":"The actions GIMP remembers from its action search, for each GIMP version's profile, and the images in its Document History, removed from the recent files list GIMP shares with other GTK apps. An image that another GTK app also opened leaves that app's list too. Settings, presets and resources stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["gimp*"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\GIMP"}],"actions":[{"type":"files","path":"%APPDATA%\\GIMP\\*","patterns":["action-history"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false},{"type":"xmlnode","path":"%LOCALAPPDATA%\\recently-used.xbel","root":"xbel","edits":[{"select":"/xbel/bookmark[info/metadata/bookmark:applications/bookmark:application/@name='GNU Image Manipulation Program']","op":"removeElement"}]}],"sources":["https://github.com/GNOME/gimp/tree/master/app","https://docs.gimp.org/3.0/en/gimp-prefs-help.html","https://docs.gimp.org/3.0/en/gimp-document-dialog.html","https://github.com/GNOME/gtk"],"evidence":"verified","notes":"GIMP's own controls: Edit > Preferences > Help System > Clear Action History, and File > Open Recent > Document History > Clear. Locations read in GIMP's and GTK's source; not yet checked against a real GIMP install."},
   {"id":"app.jetbrains.recent","category":"Applications","group":"JetBrains","name":"JetBrains IDE recent projects","description":"The recent projects list of IntelliJ IDEA, PyCharm, WebStorm, Rider and the other JetBrains IDEs. Project groups made on the Welcome screen are kept in the same file and go too. Projects, settings and Local History stay.","kind":"privacy","risk":"moderate","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["idea64","pycharm64","webstorm64","rider64","clion64","goland64","phpstorm64","rubymine64","datagrip64","rustrover64"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\JetBrains"}],"actions":[{"type":"files","path":"%APPDATA%\\JetBrains\\*\\options","patterns":["recentProjects.xml","recentSolutions.xml"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/JetBrains/intellij-community/blob/master/platform/platform-impl/src/com/intellij/ide/RecentProjectsManagerBase.kt","https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html"],"evidence":"verified","notes":"Each IDE's own control: right-click a project on the Welcome screen > Remove from Recent Projects. Rider's recentSolutions.xml comes from user reports, and the process names were not checked. Not yet tried against a real JetBrains install."},
   {"id":"app.acrobat.recent","category":"Applications","group":"Adobe Acrobat","name":"Adobe Acrobat and Reader recent files","description":"The recent files and recent folders of Acrobat Reader and Acrobat (Home > Recent and the File menu) and the thumbnails cached for them, for the DC, 2020, 2017, 2015 and 11.0 versions. Settings and the last page remembered for each file stay. Recent files kept in Adobe's cloud are not touched.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["AcroRd32","Acrobat","RdrCEF","AcroCEF"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader"},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2020\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2020\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2020\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2017\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2017\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2017\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2015\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2015\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2015\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\11.0\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\11.0\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\11.0\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2017\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2017\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2017\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2015\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2015\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2015\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\11.0\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\11.0\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\11.0\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"files","path":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons","patterns":["icon-*.bmp"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://www.adobe.com/devnet-docs/acrobatetk/tools/PrefRef/Windows/AVGeneral.html","https://www.adobe.com/devnet-docs/acrobatetk/tools/AdminGuide/preferences.html","https://www.csis.com/csis-tech-blog/acrobat-reader-connector-icons","https://github.com/keydet89/RegRipper3.0/blob/master/plugins/adobe.pl"],"evidence":"community","notes":"Adobe documents the recent files list; the recent folders and thumbnail keys come from community reports. Not yet checked against a real Acrobat install, including whether starred files keep their star."},
+  {"id":"app.vlc.history","category":"Applications","group":"VLC","name":"VLC recent media and last folder","description":"The Media > Open Recent Media list, the last network address typed and the last folder of the file dialog, removed from vlc-qt-interface.ini. Playlists, preferences and the window layout stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["vlc"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\vlc\\vlc-qt-interface.ini"}],"actions":[{"type":"inisection","path":"%APPDATA%\\vlc\\vlc-qt-interface.ini","edits":[{"section":"RecentsMRL","mode":"removeSection","keys":[]},{"section":"OpenDialog","mode":"removeKeys","keys":["netMRL"]},{"section":"General","mode":"removeKeys","keys":["filedialog-path"]}],"refuseKeys":[]}],"sources":["https://github.com/videolan/vlc/tree/3.0.x/modules/gui/qt","https://github.com/videolan/vlc/blob/3.0.x/src/win32/dirs.c"],"evidence":"verified","notes":"VLC's own control: Media > Open Recent Media > Clear, or turn off Tools > Preferences > Interface > Save recently played items. The resume positions kept with the list go with it. Keys read in VLC's source; not yet checked against a real VLC install."},
+  {"id":"app.notepadpp.history","category":"Applications","group":"Notepad++","name":"Notepad++ recent files, search history and last folder","description":"The File > Recent Files list, the remembered Find, Replace, Filter and Directory entries and the last folder of the open dialog, removed from config.xml. Sessions, settings and themes stay. A configuration kept next to notepad++.exe or in a cloud folder is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["notepad++"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\Notepad++\\config.xml"}],"actions":[{"type":"xmlnode","path":"%APPDATA%\\Notepad++\\config.xml","root":"NotepadPlus","edits":[{"select":"/NotepadPlus/History/File","op":"removeElement"},{"select":"/NotepadPlus/FindHistory/Path","op":"removeElement"},{"select":"/NotepadPlus/FindHistory/Filter","op":"removeElement"},{"select":"/NotepadPlus/FindHistory/Find","op":"removeElement"},{"select":"/NotepadPlus/FindHistory/Replace","op":"removeElement"},{"select":"/NotepadPlus/GUIConfigs/GUIConfig[@name='openSaveDir']","op":"clearAttribute","attribute":"lastUsedDirPath"}]}],"sources":["https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/PowerEditor/src/Parameters.cpp","https://npp-user-manual.org/docs/config-files/","https://npp-user-manual.org/docs/preferences/"],"evidence":"verified","notes":"Notepad++ writes config.xml when it exits, so the item waits until it is closed. Notepad++'s own control: File > Recent Files > Empty Recent Files List. Elements read in Notepad++'s source; not yet checked against a real Notepad++ install."},
+  {"id":"app.libreoffice.history","category":"Applications","group":"LibreOffice","name":"LibreOffice recent documents and last folders","description":"The recent documents list (with its Start Center thumbnails), the last folders of the file dialogs and the recent fonts list, removed from the user profile. Pinned recent documents keep the list as it is. Settings, autocorrect and templates stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["soffice","soffice.bin"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\LibreOffice\\4\\user"}],"actions":[{"type":"xmlnode","path":"%APPDATA%\\LibreOffice\\4\\user\\registrymodifications.xcu","root":"oor:items","edits":[{"select":"/oor:items/item[starts-with(@oor:path,\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/\")]","op":"removeElement","keepIf":".//prop[@oor:name='Pinned'][value='true']","keepNote":"pinned documents present: use File > Recent Documents > Clear List"},{"select":"/oor:items/item[starts-with(@oor:path,'/org.openoffice.Office.Common/Misc/FilePickerLastDirectory')]","op":"removeElement"},{"select":"/oor:items/item[@oor:path='/org.openoffice.Office.Common/Misc'][prop/@oor:name='FilePickerLastService']","op":"removeElement"}]},{"type":"files","path":"%APPDATA%\\LibreOffice\\4\\user\\config","patterns":["fontnameboxmruentries"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/LibreOffice/core/tree/master/officecfg/registry","https://github.com/LibreOffice/core","https://help.libreoffice.org/latest/en-US/text/shared/01/01990000.html"],"evidence":"verified","notes":"LibreOffice's own control: File > Recent Documents > Clear List. With a pinned document the item leaves the list (a partial list could point at entries that are gone) and says so. Paths read in LibreOffice's configuration schema and source; not yet checked against a real LibreOffice install."},
+  {"id":"app.audacity.history","category":"Applications","group":"Audacity","name":"Audacity recent files and last folders","description":"The File > Recent Files list and the last folders used to open, save, import and export, removed from audacity.cfg. Preferences and the crash recovery list stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["Audacity"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\audacity\\audacity.cfg"}],"actions":[{"type":"inisection","path":"%APPDATA%\\audacity\\audacity.cfg","edits":[{"section":"RecentFiles","mode":"removeSection","keys":[]},{"section":"Directories/Open","mode":"removeKeys","keys":["LastUsed"]},{"section":"Directories/Save","mode":"removeKeys","keys":["LastUsed"]},{"section":"Directories/Import","mode":"removeKeys","keys":["LastUsed"]},{"section":"Directories/Export","mode":"removeKeys","keys":["LastUsed"]},{"section":"","mode":"removeKeys","keys":["DefaultOpenPath","DefaultExportPath"]}],"refuseKeys":[]}],"sources":["https://github.com/audacity/audacity/tree/release-3.7.9/src","https://github.com/audacity/audacity/tree/release-3.7.9/libraries","https://github.com/audacity/audacity/tree/Audacity-2.4.2/src","https://manual.audacityteam.org/man/file_menu_recent_files.html","https://github.com/wxWidgets/wxWidgets/blob/master/src/common/fileconf.cpp"],"evidence":"verified","notes":"Audacity's own control: File > Recent Files > Clear. The older top-level folder keys are for Audacity 2.x. Keys read in Audacity's source; not yet checked against a real Audacity install."},
+  {"id":"app.irfanview.history","category":"Applications","group":"IrfanView","name":"IrfanView recent files and folders","description":"The recent files and recent folders lists, removed from the IrfanView INI in %APPDATA%\\IrfanView. Settings stay. An INI kept next to i_view64.exe is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["i_view64","i_view32"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\IrfanView"}],"actions":[{"type":"inisection","path":"%APPDATA%\\IrfanView\\i_view64.ini","edits":[{"section":"RecentFiles","mode":"clearSection","keys":[]},{"section":"MRUD","mode":"clearSection","keys":[]}],"refuseKeys":[]},{"type":"inisection","path":"%APPDATA%\\IrfanView\\i_view32.ini","edits":[{"section":"RecentFiles","mode":"clearSection","keys":[]},{"section":"MRUD","mode":"clearSection","keys":[]}],"refuseKeys":[]}],"sources":["https://www.irfanview.com/faq.htm","https://www.irfanview.net/help/guida/hlp_propertiesx_others_3.htm","https://aid.her.jp/uratan/clm/iv-keys.html"],"evidence":"community","notes":"IrfanView's own control: Options > Properties > Miscellaneous, turn off Save recent files. Section names from IrfanView's help and a community key list; not yet checked against a real IrfanView install."},
+  {"id":"app.xnviewmp.history","category":"Applications","group":"XnView MP","name":"XnView MP recent files, folders and searches","description":"The recent files, folder history, last file, recent searches and last save folder, removed from xnview.ini. Settings, the catalog and favorites stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["xnviewmp"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\XnViewMP\\xnview.ini"}],"actions":[{"type":"inisection","path":"%APPDATA%\\XnViewMP\\xnview.ini","edits":[{"section":"Start","mode":"removeKeys","keys":["RecentFiles","History","LastFilename"]},{"section":"toolbarSearch","mode":"removeKeys","keys":["recentSearches"]},{"section":"File","mode":"removeKeys","keys":["History"]},{"section":"Convert","mode":"removeKeys","keys":["History"]},{"section":"Viewer","mode":"removeKeys","keys":["saveFolder"]}],"refuseKeys":[]}],"sources":["https://newsgroup.xnview.com/viewtopic.php?p=181747","https://www.trishtech.com/2022/10/how-to-make-xnview-mp-auto-purge-recent-files-list/"],"evidence":"community","notes":"Key names from the XnView forum and a how-to article; not yet checked against a real XnView MP install."},
+  {"id":"app.totalcmd.history","category":"Applications","group":"Total Commander","name":"Total Commander folder, command and search history","description":"The left and right folder history, command line history and the remembered search names, folders and texts, removed from wincmd.ini. The hotlist, buttons and settings stay. A wincmd.ini kept elsewhere is not covered, nor is one that moves these sections into another file.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["TOTALCMD64","TOTALCMD"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\GHISLER\\wincmd.ini"}],"actions":[{"type":"inisection","path":"%APPDATA%\\GHISLER\\wincmd.ini","edits":[{"section":"LeftHistory","mode":"clearSection","keys":[]},{"section":"RightHistory","mode":"clearSection","keys":[]},{"section":"Command line history","mode":"clearSection","keys":[]},{"section":"SearchName","mode":"clearSection","keys":[]},{"section":"SearchIn","mode":"clearSection","keys":[]},{"section":"SearchText","mode":"clearSection","keys":[]}],"refuseKeys":["RedirectSection"]}],"sources":["https://www.ghisler.ch/board/viewtopic.php?p=353225"],"evidence":"community","notes":"A section that holds RedirectSection is refused, since its entries live in another file. Section names from the Total Commander forum; not yet checked against a real Total Commander install."},
+  {"id":"app.handbrake.history","category":"Applications","group":"HandBrake","name":"HandBrake last source and destination folders","description":"The last folders HandBrake opened a source from and saved to, emptied in settings.json (release and nightly builds). Presets, queue and the default destination stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["HandBrake","HandBrake.Worker"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\HandBrake"}],"actions":[{"type":"jsonkey","path":"%APPDATA%\\HandBrake\\settings.json","op":"emptyString","keys":["mruFileScanMru","mruFileSaveMru"]},{"type":"jsonkey","path":"%APPDATA%\\HandBrake\\Nightly\\settings.json","op":"emptyString","keys":["mruFileScanMru","mruFileSaveMru"]}],"sources":["https://github.com/HandBrake/HandBrake/tree/master/win/CS/HandBrakeWPF"],"evidence":"verified","notes":"The keys are emptied, not removed, so HandBrake reads its defaults. Keys read in HandBrake's source; not yet checked against a real HandBrake install."},
+  {"id":"app.notepad.recent","category":"Applications","group":"Notepad","name":"Notepad recent files","description":"The File > Recent list of the Windows 11 Notepad app, removed from the app's own settings hive. Its tabs, settings and the setting that turns the list on stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":22000,"max":null},"editions":null,"closeApps":["Notepad"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%LOCALAPPDATA%\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat"}],"actions":[{"type":"apphive","path":"%LOCALAPPDATA%\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","key":"LocalState","mode":"values","names":["RecentFiles"]}],"sources":["https://ogmini.github.io/2025/06/10/Windows-Notepad-Recent-Files.html","https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes"],"evidence":"community","notes":"Windows keeps the hive loaded for a while after Notepad closes; until then the item reports it in use. The value name comes from a community write-up; the hive opened on a test PC, where the list was empty."},
   {"id":"net.kerberos","category":"Network","group":"Caches","name":"Purge Kerberos tickets (klist purge)","description":"Destroys the cached Kerberos tickets of the current logon session, a standard fix for stale group membership or access-denied after a permission change. Microsoft warns it can stop you authenticating to resources until you sign out and in.","kind":"reset","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"klist.exe","args":"purge","timeoutMin":2,"okCodes":[0]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/klist"],"evidence":"verified","notes":"An elevated session has its own logon session, so it purges the elevated tickets, not your normal ones."},
   {"id":"rep.diskscan","category":"Repair & reset","group":"System files","name":"Scan drives for file system errors (online)","description":"Repair-Volume -Scan on every fixed NTFS drive: the equivalent of chkdsk /scan. Nothing is repaired; detected corruption is logged in $corrupt for a later spot fix.","kind":"report","risk":"safe","default":false,"admin":true,"perf":"none","flags":["slow"],"attack":[],"os":{"min":9200,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"handler","name":"DiskScan","args":{}}],"sources":["https://learn.microsoft.com/en-us/powershell/module/storage/repair-volume"],"evidence":"verified","notes":null},
   {"id":"rep.appreset.windowsstore","category":"Repair & reset","group":"App data resets","name":"Reset Microsoft Store","description":"Resets the Store app's data (the Reset button in Settings). wsreset only clears its cache. Uses Reset-AppxPackage, which makes the app \"react as a freshly installed app\".","kind":"reset","risk":"low","default":false,"admin":false,"perf":"none","flags":["dataloss"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.WindowsStore"}],"actions":[{"type":"appxreset","name":"Microsoft.WindowsStore"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/reset-appxpackage"],"evidence":"verified","notes":null},
@@ -10871,7 +11897,7 @@ $script:FettleCatalogJson = @'
 # reason code. When a decision changes, change the case here, so both sides are held to it.
 $script:FettleTestCorpusJson = @'
 {
- "description": "Expected decisions shared by the Python reference (dev/fettle_ref.py) and the engine (Invoke-FettleSelfTest). Guardrail cases: null = allowed, otherwise the refusal reason code. Relevance sections (relevanceContexts onward) mirror Update-FettleApplicability, Get-FettleImplicitPlan, Resolve-FettleProbeStates, Get-FettleHideCode, Format-FettleRelevanceSummary, Test-FettleRegValueSame and Test-FettleFilesProbe. fixHintCases mirror Get-FettleFixHint against the embedded known-issues table; redactionFacts and redactionCases mirror New-FettleRedactionRules, ConvertTo-FettleRedacted and ConvertTo-FettleRedactedJson. 1.4 sections: finalPathCases mirror Fettle.SafeFs.IsUnder, aclCases Get-FettleAclWriters, journalCases Test-FettleJournalEntry, regExportCases Test-FettleRegExportHeaders, regDenyCases Test-FettleRegValueDenied and runFileCases Resolve-FettleRunFile; expectations are null or the reason code. 1.5 sections: holderVerdictCases mirror Get-FettleHolderVerdict, holderNameCases Format-FettleHolderName, holderListCases Format-FettleHolderList, writableChainCases Test-FettleWritableChain (acls missing a path mean it cannot be read) and resultLineCases Format-FettleResultLine. 1.5.1 sections: cliListCases mirror Split-FettleCliList; selectorItems and selectorCases mirror Get-FettleUnmatchedSelectors (each result reads \"<Parameter> <pattern> blocking|warning\"). 1.7.0 sections: appHistoryCases are fixtures for the app history items: each entry is a registry key (with an optional value) or a file that the item must remove (gone) or leave (kept); Invoke-FettleSelfTest builds them under a throwaway key and a stand-in profile and runs the item, and lint_catalog.py replays the same expectations against the catalog.",
+ "description": "Expected decisions shared by the Python reference (dev/fettle_ref.py) and the engine (Invoke-FettleSelfTest). Guardrail cases: null = allowed, otherwise the refusal reason code. Relevance sections (relevanceContexts onward) mirror Update-FettleApplicability, Get-FettleImplicitPlan, Resolve-FettleProbeStates, Get-FettleHideCode, Format-FettleRelevanceSummary, Test-FettleRegValueSame and Test-FettleFilesProbe. fixHintCases mirror Get-FettleFixHint against the embedded known-issues table; redactionFacts and redactionCases mirror New-FettleRedactionRules, ConvertTo-FettleRedacted and ConvertTo-FettleRedactedJson. 1.4 sections: finalPathCases mirror Fettle.SafeFs.IsUnder, aclCases Get-FettleAclWriters, journalCases Test-FettleJournalEntry, regExportCases Test-FettleRegExportHeaders, regDenyCases Test-FettleRegValueDenied and runFileCases Resolve-FettleRunFile; expectations are null or the reason code. 1.5 sections: holderVerdictCases mirror Get-FettleHolderVerdict, holderNameCases Format-FettleHolderName, holderListCases Format-FettleHolderList, writableChainCases Test-FettleWritableChain (acls missing a path mean it cannot be read) and resultLineCases Format-FettleResultLine. 1.5.1 sections: cliListCases mirror Split-FettleCliList; selectorItems and selectorCases mirror Get-FettleUnmatchedSelectors (each result reads \"<Parameter> <pattern> blocking|warning\"). 1.7.0 sections: appHistoryCases are fixtures for the app history items: each entry is a registry key (with an optional value) or a file that the item must remove (gone) or leave (kept); Invoke-FettleSelfTest builds them under a throwaway key and a stand-in profile and runs the item, and lint_catalog.py replays the same expectations against the catalog. 1.8.0 sections: textCodecCases mirror ConvertFrom-FettleTextBytes (bytes in base64; the text must encode back to the same bytes), iniEditCases Edit-FettleIniText, jsonKeyCases Edit-FettleJsonText and xmlSelectCases Test-FettleXmlSelect; journalCases with appFiles give the allow list of Test-FettleJournalEntry for appfile entries. appFileCases are fixtures for the in-place edits: each file is written into a stand-in profile in its encoding (or, with hive, made as an app hive) and must read as after once the item has run; lint_catalog.py replays the INI and JSON ones through the Python mirrors.",
  "context": {"windir":"C:\\Windows","systemdrive":"C:","programfiles":"C:\\Program Files","programfilesx86":"C:\\Program Files (x86)","programdata":"C:\\ProgramData","usersroot":"C:\\Users","profiles":["C:\\Users\\bob","C:\\Users\\alice"],"fixedDrives":["C:\\","D:\\"],"oneDriveDirs":[]},
  "cases": [
   {"id":"drive-root-recursive","root":"C:\\","recurse":true,"patterns":["*"],"origin":"catalog","expect":"protected-root-recursive"},
@@ -11214,7 +12240,10 @@ $script:FettleTestCorpusJson = @'
   {"id":"inuse-left-open","input":{"text":"in use by Teams (PID 4321) | left open at your request: Teams (PID 4321)","counters":{"locked":1}},"expect":"files-in-use"},
   {"id":"inuse-in-use-by-only","input":{"text":"in use by Teams (PID 4321)","counters":{"locked":1}},"expect":"files-in-use"},
   {"id":"inuse-closed-and-done","input":{"text":"closed Teams (PID 4321); 4 more file(s) deleted","counters":{"locked":0}},"expect":null},
-  {"id":"winapp2-app-data","input":{"text":"refused winapp2-app-data: C:\\Users\\a\\AppData\\Roaming\\Everything\\Bookmarks.csv","counters":{"refused":1}},"expect":"winapp2-app-data"}
+  {"id":"winapp2-app-data","input":{"text":"refused winapp2-app-data: C:\\Users\\a\\AppData\\Roaming\\Everything\\Bookmarks.csv","counters":{"refused":1}},"expect":"winapp2-app-data"},
+  {"id":"app-file-in-use","input":{"text":"in use: config.xml (close the app and run the item again)","counters":{"locked":1}},"expect":"app-file-in-use"},
+  {"id":"app-file-left","input":{"text":"refused layout: C:\\Users\\a\\AppData\\Roaming\\GHISLER\\wincmd.ini","counters":{"refused":1}},"expect":"app-file-left"},
+  {"id":"app-file-left-encoding","input":{"text":"refused encoding: C:\\Users\\a\\AppData\\Roaming\\IrfanView\\i_view64.ini","counters":{"refused":1}},"expect":"app-file-left"}
  ],
  "redactionFacts": {
   "contoso": {"profiles":[{"path":"C:\\Users\\alice","short":null,"current":true},{"path":"C:\\Users\\alice.smith","short":"C:\\Users\\ALICES~1","current":false},{"path":"D:\\Profiles\\Bob Jones","short":"D:\\Profiles\\BOBJON~1","current":false}],"accounts":["CONTOSO\\alice"],"computers":["PC-0042","PC-0042.corp.contoso.com"],"domains":["CONTOSO","corp.contoso.com"],"oneDrive":["C:\\Users\\alice\\OneDrive - Contoso Ltd"],"usersRoot":"C:\\Users"},
@@ -11361,7 +12390,20 @@ $script:FettleTestCorpusJson = @'
   {"id":"pagefile-string","entry":{"type":"pagefile","auto":"false"},"expect":"bad-value","windir":"C:\\Windows","requireHash":false},
   {"id":"type-case","entry":{"type":"RegValue","hive":"HKCU","sub":"Software\\X","name":"Y","existed":false},"expect":"unknown-type","windir":"C:\\Windows","requireHash":false},
   {"id":"unknown-type","entry":{"type":"exec","file":"cmd.exe"},"expect":"unknown-type","windir":"C:\\Windows","requireHash":false},
-  {"id":"not-an-object","entry":"regvalue","expect":"not-an-entry","windir":"C:\\Windows","requireHash":false}
+  {"id":"not-an-object","entry":"regvalue","expect":"not-an-entry","windir":"C:\\Windows","requireHash":false},
+  {"id":"appfile-ok","entry":{"type":"appfile","item":"app.vlc.history","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":null,"windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-normalized","entry":{"type":"appfile","item":"app.vlc.history","original":"c:\\users\\A\\appdata\\roaming\\VLC\\.\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":null,"windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-hive-log","entry":{"type":"appfile","item":"app.notepad.recent","original":"C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":null,"windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-other-items-file","entry":{"type":"appfile","item":"app.notepad.recent","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"not-allowed-path","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-unknown-item","entry":{"type":"appfile","item":"app.audacity.history","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"not-allowed-path","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-no-allow-list","entry":{"type":"appfile","item":"app.vlc.history","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"not-allowed-path","windir":"C:\\Windows","requireHash":false},
+  {"id":"appfile-traversal","entry":{"type":"appfile","item":"app.vlc.history","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini\\..\\..\\..\\..\\..\\..\\Windows\\win.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"not-allowed-path","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-bad-item","entry":{"type":"appfile","item":"../app.vlc.history","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"bad-item","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-item-not-text","entry":{"type":"appfile","item":5,"original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"bad-item","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-item-newline","entry":{"type":"appfile","item":"app.vlc.history\n","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"bad-item","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-unc","entry":{"type":"appfile","item":"app.vlc.history","original":"\\\\server\\share\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"bad-path","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-no-backup","entry":{"type":"appfile","item":"app.vlc.history","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"expect":"bad-file","windir":"C:\\Windows","requireHash":false,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}},
+  {"id":"appfile-elevated-needs-hash","entry":{"type":"appfile","item":"app.vlc.history","original":"C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini","backup":"C:\\r\\appfiles\\0001-abc-x"},"expect":"bad-hash","windir":"C:\\Windows","requireHash":true,"appFiles":{"app.vlc.history":["C:\\Users\\a\\AppData\\Roaming\\vlc\\vlc-qt-interface.ini"],"app.notepad.recent":["C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG1","C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat.LOG2"]}}
  ],
  "regExportCases": [
   {"id":"one-key","text":"Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\Vendor]\r\n\"a\"=\"b\"\r\n","key":"HKCU\\Software\\Vendor","expect":null},
@@ -11590,7 +12632,103 @@ $script:FettleTestCorpusJson = @'
   {"id":"app.mpcbe.history","entries":[{"file":"%APPDATA%\\MPC-BE\\history.mpc_lst","expect":"gone"},{"file":"%APPDATA%\\MPC-BE\\favorites.mpc_lst","expect":"kept"},{"file":"%APPDATA%\\MPC-BE\\Playlists\\mine.mpcpl","expect":"kept"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"LastOpenDir","expect":"gone"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"LastSavedPlaylistDir","expect":"gone"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"LastOpenFilterDir","expect":"gone"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"KeepHistory","expect":"kept"},{"reg":"HKCU\\Software\\MPC-BE\\Logins","value":"example","expect":"kept"}]},
   {"id":"app.gimp.history","entries":[{"file":"%APPDATA%\\GIMP\\2.10\\action-history","expect":"gone"},{"file":"%APPDATA%\\GIMP\\3.0\\action-history","expect":"gone"},{"file":"%APPDATA%\\GIMP\\3.0\\sessionrc","expect":"kept"},{"file":"%APPDATA%\\GIMP\\3.0\\colorrc","expect":"kept"},{"file":"%APPDATA%\\GIMP\\3.0\\tool-options\\gimp-crop-tool","expect":"kept"}]},
   {"id":"app.jetbrains.recent","entries":[{"file":"%APPDATA%\\JetBrains\\IntelliJIdea2026.3\\options\\recentProjects.xml","expect":"gone"},{"file":"%APPDATA%\\JetBrains\\Rider2026.3\\options\\recentSolutions.xml","expect":"gone"},{"file":"%APPDATA%\\JetBrains\\IntelliJIdea2026.3\\options\\ide.general.xml","expect":"kept"},{"file":"%APPDATA%\\JetBrains\\IntelliJIdea2026.3\\idea64.exe.vmoptions","expect":"kept"},{"file":"%LOCALAPPDATA%\\JetBrains\\IntelliJIdea2026.3\\LocalHistory\\changes.storageData","expect":"kept"}]},
-  {"id":"app.acrobat.recent","entries":[{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral\\cRecentFiles\\c1","value":"tDIText","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVGeneral\\cRecentFolders\\c1","value":"tDIText","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVConnector\\cIconCache\\c1","value":"sFileKey","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral","value":"iMaxMRUCntToBeStored","expect":"kept"},{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\RememberedViews\\cNoCategoryFiles\\c1","value":"tDIText","expect":"kept"},{"file":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons\\icon-1234.bmp","expect":"gone"},{"file":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons\\settings.dat","expect":"kept"}]}
+  {"id":"app.acrobat.recent","entries":[{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral\\cRecentFiles\\c1","value":"tDIText","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVGeneral\\cRecentFolders\\c1","value":"tDIText","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVConnector\\cIconCache\\c1","value":"sFileKey","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral","value":"iMaxMRUCntToBeStored","expect":"kept"},{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\RememberedViews\\cNoCategoryFiles\\c1","value":"tDIText","expect":"kept"},{"file":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons\\icon-1234.bmp","expect":"gone"},{"file":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons\\settings.dat","expect":"kept"}]},
+  {"id":"app.libreoffice.history","entries":[{"file":"%APPDATA%\\LibreOffice\\4\\user\\config\\fontnameboxmruentries","expect":"gone"},{"file":"%APPDATA%\\LibreOffice\\4\\user\\config\\standard.soc","expect":"kept"},{"file":"%APPDATA%\\LibreOffice\\4\\user\\registrymodifications.xcu","expect":"kept"}]}
+ ],
+ "textCodecCases": [
+  {"id":"utf8-plain","bytes":"YT0xDQo=","expect":{"text":"a=1\r\n","encoding":"utf8","refuse":null}},
+  {"id":"utf8-bom","bytes":"77u/W0FdCg==","expect":{"text":"[A]\n","encoding":"utf8bom","refuse":null}},
+  {"id":"utf8-multibyte","bytes":"az1jYWbDqQo=","expect":{"text":"k=caf\u00e9\n","encoding":"utf8","refuse":null}},
+  {"id":"utf16le-bom","bytes":"//5bAEEAXQANAAoAawA9AOkADQAKAA==","expect":{"text":"[A]\r\nk=\u00e9\r\n","encoding":"utf16le","refuse":null}},
+  {"id":"empty","bytes":"","expect":{"text":"","encoding":"utf8","refuse":null}},
+  {"id":"bom-only","bytes":"77u/","expect":{"text":"","encoding":"utf8bom","refuse":null}},
+  {"id":"utf16be-refused","bytes":"/v8AYQ==","expect":{"text":null,"encoding":null,"refuse":"encoding"}},
+  {"id":"utf32le-refused","bytes":"//4AAGEAAAA=","expect":{"text":null,"encoding":null,"refuse":"encoding"}},
+  {"id":"ansi-refused","bytes":"az1jYWbpDQo=","expect":{"text":null,"encoding":null,"refuse":"encoding"}},
+  {"id":"utf16-odd-length-refused","bytes":"//5hAGI=","expect":{"text":null,"encoding":null,"refuse":"encoding"}},
+  {"id":"nul-refused","bytes":"YQBi","expect":{"text":null,"encoding":null,"refuse":"binary"}},
+  {"id":"surrogate-in-utf8-refused","bytes":"az3toIA=","expect":{"text":null,"encoding":null,"refuse":"encoding"}}
+ ],
+ "iniEditCases": [
+  {"id":"qt-three-modes","text":"[General]\r\nfiledialog-path=@Variant(x)\r\nqt-privacy-ask=false\r\n\r\n[RecentsMRL]\r\nlist=a, b\r\ntimes=0, -1\r\n\r\n[OpenDialog]\r\nnetMRL=http://example.invalid/\r\nsize=@Size(1 2)\r\n","edits":[{"section":"RecentsMRL","mode":"removeSection","keys":[]},{"section":"OpenDialog","mode":"removeKeys","keys":["netMRL"]},{"section":"General","mode":"removeKeys","keys":["filedialog-path"]}],"refuseKeys":[],"expect":{"text":"[General]\r\nqt-privacy-ask=false\r\n\r\n[OpenDialog]\r\nsize=@Size(1 2)\r\n","count":4,"refuse":null}},
+  {"id":"clear-keeps-header-and-comments","text":"[LeftHistory]\n; kept\n0=C:\\a\n1=D:\\b\n[Other]\nk=v\n","edits":[{"section":"LeftHistory","mode":"clearSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[LeftHistory]\n; kept\n[Other]\nk=v\n","count":2,"refuse":null}},
+  {"id":"names-case-insensitive","text":"[recentfiles]\nFILE01=x\nfile02=y\n","edits":[{"section":"RecentFiles","mode":"removeKeys","keys":["file01"]}],"refuseKeys":[],"expect":{"text":"[recentfiles]\nfile02=y\n","count":1,"refuse":null}},
+  {"id":"prefix-stops-at-separator","text":"[Configuration\\History\\RemoteTarget]\n0=x\n[Configuration\\HistoryParams\\A]\n0=y\n[Configuration\\Interface]\nk=1\n","edits":[{"section":"Configuration\\History\\*","mode":"removeSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[Configuration\\HistoryParams\\A]\n0=y\n[Configuration\\Interface]\nk=1\n","count":1,"refuse":null}},
+  {"id":"prefix-skips-root","text":"k=1\n[A1]\nk=2\n","edits":[{"section":"A*","mode":"clearSection","keys":[]}],"refuseKeys":[],"expect":{"text":"k=1\n[A1]\n","count":1,"refuse":null}},
+  {"id":"root-keys","text":"DefaultOpenPath=C:\\x\r\nOther=1\r\n[A]\r\nDefaultOpenPath=kept\r\n","edits":[{"section":"","mode":"removeKeys","keys":["DefaultOpenPath"]}],"refuseKeys":[],"expect":{"text":"Other=1\r\n[A]\r\nDefaultOpenPath=kept\r\n","count":1,"refuse":null}},
+  {"id":"named-section-not-root","text":"k=1\n[B]\nk=2\n","edits":[{"section":"B","mode":"removeKeys","keys":["k"]}],"refuseKeys":[],"expect":{"text":"k=1\n[B]\n","count":1,"refuse":null}},
+  {"id":"layout-bare-line","text":"[A]\nthis is not a key\n","edits":[{"section":"Z","mode":"removeSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[A]\nthis is not a key\n","count":0,"refuse":"layout"}},
+  {"id":"layout-open-header","text":"[A\nk=v\n","edits":[{"section":"A","mode":"clearSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[A\nk=v\n","count":0,"refuse":"layout"}},
+  {"id":"layout-empty-key","text":"[A]\n=v\n","edits":[{"section":"A","mode":"clearSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[A]\n=v\n","count":0,"refuse":"layout"}},
+  {"id":"duplicate-target","text":"[A]\nk=1\n[a]\nk=2\n","edits":[{"section":"A","mode":"clearSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[A]\nk=1\n[a]\nk=2\n","count":0,"refuse":"duplicate-section"}},
+  {"id":"duplicate-elsewhere-ok","text":"[A]\nk=1\n[A]\nk=2\n[B]\nx=1\n","edits":[{"section":"B","mode":"clearSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[A]\nk=1\n[A]\nk=2\n[B]\n","count":1,"refuse":null}},
+  {"id":"refuse-key-in-target","text":"[LeftHistory]\nRedirectSection=x.ini\n0=a\n","edits":[{"section":"LeftHistory","mode":"clearSection","keys":[]}],"refuseKeys":["RedirectSection"],"expect":{"text":"[LeftHistory]\nRedirectSection=x.ini\n0=a\n","count":0,"refuse":"refuse-key"}},
+  {"id":"refuse-key-elsewhere-ok","text":"[Other]\nRedirectSection=x\n[LeftHistory]\n0=a\n","edits":[{"section":"LeftHistory","mode":"clearSection","keys":[]}],"refuseKeys":["RedirectSection"],"expect":{"text":"[Other]\nRedirectSection=x\n[LeftHistory]\n","count":1,"refuse":null}},
+  {"id":"nothing-to-do","text":"[A]\nk=1\n","edits":[{"section":"B","mode":"removeSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[A]\nk=1\n","count":0,"refuse":null}},
+  {"id":"last-line-without-newline","text":"[A]\nk=1\nj=2","edits":[{"section":"A","mode":"removeKeys","keys":["j"]}],"refuseKeys":[],"expect":{"text":"[A]\nk=1\n","count":1,"refuse":null}},
+  {"id":"mixed-line-endings-kept","text":"[A]\r\nk=1\nj=2\r\n","edits":[{"section":"A","mode":"removeKeys","keys":["k"]}],"refuseKeys":[],"expect":{"text":"[A]\r\nj=2\r\n","count":1,"refuse":null}},
+  {"id":"spaces-around-key","text":"[ A ]\n  k = 1\n\tj=2\n","edits":[{"section":"A","mode":"removeKeys","keys":["k","J"]}],"refuseKeys":[],"expect":{"text":"[ A ]\n","count":2,"refuse":null}},
+  {"id":"value-with-brackets","text":"[A]\nk=a=b[c]\nj=1\n","edits":[{"section":"A","mode":"removeKeys","keys":["j"]}],"refuseKeys":[],"expect":{"text":"[A]\nk=a=b[c]\n","count":1,"refuse":null}},
+  {"id":"remove-section-with-comments","text":"# top\n\n[A]\n; about A\nk=1\n\n[B]\nx=1\n","edits":[{"section":"A","mode":"removeSection","keys":[]}],"refuseKeys":[],"expect":{"text":"# top\n\n[B]\nx=1\n","count":1,"refuse":null}},
+  {"id":"empty-section-removed-counts-zero","text":"[A]\n[B]\nx=1\n","edits":[{"section":"A","mode":"removeSection","keys":[]}],"refuseKeys":[],"expect":{"text":"[A]\n[B]\nx=1\n","count":0,"refuse":null}}
+ ],
+ "jsonKeyCases": [
+  {"id":"handbrake-flat","text":"{\r\n  \"UpdateStatus\": true,\r\n  \"mruFileScanMru\": \"C:\\\\Videos\",\r\n  \"mruFileSaveMru\": \"\",\r\n  \"list\": [1, {\"c\": null}, -0.5e3]\r\n}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\r\n  \"UpdateStatus\": true,\r\n  \"mruFileScanMru\": \"\",\r\n  \"mruFileSaveMru\": \"\",\r\n  \"list\": [1, {\"c\": null}, -0.5e3]\r\n}","count":1,"refuse":null}},
+  {"id":"escapes-in-value","text":"{\"mruFileScanMru\":\"a\\\"b\\u00e9\\\\\"}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"mruFileScanMru\":\"\"}","count":1,"refuse":null}},
+  {"id":"escaped-key-matches","text":"{\"mru\\u0046ileScanMru\":\"x\"}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"mru\\u0046ileScanMru\":\"\"}","count":1,"refuse":null}},
+  {"id":"number-refused","text":"{\"mruFileScanMru\": 5}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"mruFileScanMru\": 5}","count":0,"refuse":"not-string"}},
+  {"id":"null-refused","text":"{\"mruFileSaveMru\": null}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"mruFileSaveMru\": null}","count":0,"refuse":"not-string"}},
+  {"id":"duplicate-key","text":"{\"a\":1,\"a\":2}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":1,\"a\":2}","count":0,"refuse":"duplicate-key"}},
+  {"id":"nested-not-touched","text":"{\"x\":{\"mruFileScanMru\":\"a\"}}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"x\":{\"mruFileScanMru\":\"a\"}}","count":0,"refuse":null}},
+  {"id":"array-top","text":"[1,2]","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"[1,2]","count":0,"refuse":"not-object"}},
+  {"id":"trailing-comma","text":"{\"a\":1,}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":1,}","count":0,"refuse":"parse"}},
+  {"id":"text-after","text":"{\"a\":1} x","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":1} x","count":0,"refuse":"parse"}},
+  {"id":"leading-zero","text":"{\"a\":01}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":01}","count":0,"refuse":"parse"}},
+  {"id":"raw-tab-in-string","text":"{\"a\":\"x\ty\"}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":\"x\ty\"}","count":0,"refuse":"parse"}},
+  {"id":"bad-escape","text":"{\"a\":\"\\x\"}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":\"\\x\"}","count":0,"refuse":"parse"}},
+  {"id":"literal-run-on","text":"{\"a\":truex}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":truex}","count":0,"refuse":"parse"}},
+  {"id":"empty-object","text":" {} ","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":" {} ","count":0,"refuse":null}},
+  {"id":"empty-text","text":"","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"","count":0,"refuse":"parse"}},
+  {"id":"too-deep","text":"{\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}","keys":["mruFileScanMru","mruFileSaveMru"],"expect":{"text":"{\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}","count":0,"refuse":"parse"}}
+ ],
+ "xmlSelectCases": [
+  {"id":"child-path","select":"/NotepadPlus/History/File","relative":false,"expect":null},
+  {"id":"attribute-predicate","select":"/NotepadPlus/GUIConfigs/GUIConfig[@name='openSaveDir']","relative":false,"expect":null},
+  {"id":"starts-with-double-quoted","select":"/oor:items/item[starts-with(@oor:path,\"/a['PickList']/\")]","relative":false,"expect":null},
+  {"id":"descendant-attribute","select":"/xbel/bookmark[info/metadata/bookmark:applications/bookmark:application/@name='GNU Image Manipulation Program']","relative":false,"expect":null},
+  {"id":"two-predicates","select":"/oor:items/item[@oor:path='/x'][prop/@oor:name='y']","relative":false,"expect":null},
+  {"id":"apostrophe-in-double-quotes","select":"/a/b[@x=\"it's\"]","relative":false,"expect":null},
+  {"id":"descendant-axis","select":"//File","relative":false,"expect":"bad-select"},
+  {"id":"wildcard-step","select":"/a/*","relative":false,"expect":"bad-select"},
+  {"id":"position","select":"/a/b[1]","relative":false,"expect":"bad-select"},
+  {"id":"or-condition","select":"/a/b[@x='1' or @y='2']","relative":false,"expect":"bad-select"},
+  {"id":"three-predicates","select":"/a/b[@x='1'][@y='2'][@z='3']","relative":false,"expect":"bad-select"},
+  {"id":"union","select":"/a/b | /c","relative":false,"expect":"bad-select"},
+  {"id":"contains-function","select":"/a/b[contains(@x,'y')]","relative":false,"expect":"bad-select"},
+  {"id":"relative-where-absolute","select":"a/b","relative":false,"expect":"bad-select"},
+  {"id":"attribute-step","select":"/a/b/@n","relative":false,"expect":"bad-select"},
+  {"id":"text-node","select":"/a/text()","relative":false,"expect":"bad-select"},
+  {"id":"unterminated-literal","select":"/a/b[@x='y]","relative":false,"expect":"bad-select"},
+  {"id":"trailing-slash","select":"/a/","relative":false,"expect":"bad-select"},
+  {"id":"trailing-newline","select":"/a\n","relative":false,"expect":"bad-select"},
+  {"id":"keepif-descendant","select":".//prop[@oor:name='Pinned'][value='true']","relative":true,"expect":null},
+  {"id":"keepif-child-path","select":"node/prop","relative":true,"expect":null},
+  {"id":"keepif-parent-axis","select":"../x","relative":true,"expect":"bad-select"},
+  {"id":"keepif-absolute","select":"/a","relative":true,"expect":"bad-select"}
+ ],
+ "appFileCases": [
+  {"id":"app.vlc.history","files":[{"path":"%APPDATA%\\vlc\\vlc-qt-interface.ini","encoding":"utf8","before":"[General]\r\nfiledialog-path=@Variant(\\0\\0\\0\\x11\\0\\0\\0\\x1b\\x66ile:///C:/Users/a/Videos)\r\nqt-privacy-ask=false\r\n\r\n[MainWindow]\r\nplaylist-visible=false\r\n\r\n[OpenDialog]\r\nnetMRL=http://example.invalid/stream\r\nsize=@Size(500 400)\r\n\r\n[RecentsMRL]\r\nlist=file:///C:/Users/a/Videos/a.mkv, file:///C:/Users/a/Videos/b.mp4\r\ntimes=125, -1\r\n","after":"[General]\r\nqt-privacy-ask=false\r\n\r\n[MainWindow]\r\nplaylist-visible=false\r\n\r\n[OpenDialog]\r\nsize=@Size(500 400)\r\n\r\n"}]},
+  {"id":"app.notepadpp.history","files":[{"path":"%APPDATA%\\Notepad++\\config.xml","encoding":"utf8","before":"<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\r\n<NotepadPlus>\r\n    <FindHistory nbMaxFindHistoryPath=\"10\" nbMaxFindHistoryFilter=\"10\" nbMaxFindHistoryFind=\"10\" nbMaxFindHistoryReplace=\"10\" matchWord=\"no\" matchCase=\"no\" wrap=\"yes\" searchMode=\"0\" transparency=\"150\">\r\n        <Path name=\"C:\\Users\\a\\Projects\" />\r\n        <Filter name=\"*.txt\" />\r\n        <Find name=\"secret &amp; phrase\" />\r\n        <Find name=\"other\" />\r\n        <Replace name=\"new text\" />\r\n    </FindHistory>\r\n    <History nbMaxFile=\"10\" inSubMenu=\"no\" customLength=\"-1\">\r\n        <File filename=\"C:\\Users\\a\\notes.txt\" />\r\n        <File filename=\"C:\\Users\\a\\todo.md\" />\r\n    </History>\r\n    <GUIConfigs>\r\n        <GUIConfig name=\"ToolBar\" visible=\"yes\">standard</GUIConfig>\r\n        <GUIConfig name=\"openSaveDir\" value=\"0\" defaultDirPath=\"\" lastUsedDirPath=\"C:\\Users\\a\\Documents\" />\r\n    </GUIConfigs>\r\n</NotepadPlus>\r\n","after":"<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\r\n<NotepadPlus>\r\n    <FindHistory nbMaxFindHistoryPath=\"10\" nbMaxFindHistoryFilter=\"10\" nbMaxFindHistoryFind=\"10\" nbMaxFindHistoryReplace=\"10\" matchWord=\"no\" matchCase=\"no\" wrap=\"yes\" searchMode=\"0\" transparency=\"150\">\r\n    </FindHistory>\r\n    <History nbMaxFile=\"10\" inSubMenu=\"no\" customLength=\"-1\">\r\n    </History>\r\n    <GUIConfigs>\r\n        <GUIConfig name=\"ToolBar\" visible=\"yes\">standard</GUIConfig>\r\n        <GUIConfig name=\"openSaveDir\" value=\"0\" defaultDirPath=\"\" lastUsedDirPath=\"\" />\r\n    </GUIConfigs>\r\n</NotepadPlus>\r\n"}]},
+  {"id":"app.libreoffice.history","files":[{"path":"%APPDATA%\\LibreOffice\\4\\user\\registrymodifications.xcu","encoding":"utf8","before":"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n<item oor:path=\"/org.openoffice.Office.Common/Misc\"><prop oor:name=\"FirstRun\" oor:op=\"fuse\"><value>false</value></prop></item>\n<item oor:path=\"/org.openoffice.Office.Common/Misc\"><prop oor:name=\"FilePickerLastService\" oor:op=\"fuse\"><value>vnd.sun.star.webdav://example.invalid/</value></prop></item>\n<item oor:path=\"/org.openoffice.Office.Common/Misc/FilePickerLastDirectory\"><node oor:name=\"SfxObjectShell\" oor:op=\"replace\"><prop oor:name=\"LastPath\" oor:op=\"fuse\"><value>file:///C:/Users/a/Documents</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/ItemList\"><node oor:name=\"file:///C:/Users/a/Documents/report.odt\" oor:op=\"replace\"><prop oor:name=\"Filter\" oor:op=\"fuse\"><value>writer8</value></prop><prop oor:name=\"Pinned\" oor:op=\"fuse\"><value>false</value></prop><prop oor:name=\"Thumbnail\" oor:op=\"fuse\"><value>iVBORw0KGgo=</value></prop><prop oor:name=\"Title\" oor:op=\"fuse\"><value>report</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/OrderList\"><node oor:name=\"0\" oor:op=\"replace\"><prop oor:name=\"HistoryItemRef\" oor:op=\"fuse\"><value>file:///C:/Users/a/Documents/report.odt</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['HelpBookmarks']/ItemList\"><node oor:name=\"vnd.sun.star.help://x\" oor:op=\"replace\"><prop oor:name=\"Title\" oor:op=\"fuse\"><value>Help page</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Common/Save/Document\"><prop oor:name=\"AutoSave\" oor:op=\"fuse\"><value>true</value></prop></item>\n</oor:items>\n","after":"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n<item oor:path=\"/org.openoffice.Office.Common/Misc\"><prop oor:name=\"FirstRun\" oor:op=\"fuse\"><value>false</value></prop></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['HelpBookmarks']/ItemList\"><node oor:name=\"vnd.sun.star.help://x\" oor:op=\"replace\"><prop oor:name=\"Title\" oor:op=\"fuse\"><value>Help page</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Common/Save/Document\"><prop oor:name=\"AutoSave\" oor:op=\"fuse\"><value>true</value></prop></item>\n</oor:items>\n"}]},
+  {"id":"app.libreoffice.history","files":[{"path":"%APPDATA%\\LibreOffice\\4\\user\\registrymodifications.xcu","encoding":"utf8","before":"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n<item oor:path=\"/org.openoffice.Office.Common/Misc\"><prop oor:name=\"FirstRun\" oor:op=\"fuse\"><value>false</value></prop></item>\n<item oor:path=\"/org.openoffice.Office.Common/Misc\"><prop oor:name=\"FilePickerLastService\" oor:op=\"fuse\"><value>vnd.sun.star.webdav://example.invalid/</value></prop></item>\n<item oor:path=\"/org.openoffice.Office.Common/Misc/FilePickerLastDirectory\"><node oor:name=\"SfxObjectShell\" oor:op=\"replace\"><prop oor:name=\"LastPath\" oor:op=\"fuse\"><value>file:///C:/Users/a/Documents</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/ItemList\"><node oor:name=\"file:///C:/Users/a/Documents/report.odt\" oor:op=\"replace\"><prop oor:name=\"Filter\" oor:op=\"fuse\"><value>writer8</value></prop><prop oor:name=\"Pinned\" oor:op=\"fuse\"><value>true</value></prop><prop oor:name=\"Thumbnail\" oor:op=\"fuse\"><value>iVBORw0KGgo=</value></prop><prop oor:name=\"Title\" oor:op=\"fuse\"><value>report</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/OrderList\"><node oor:name=\"0\" oor:op=\"replace\"><prop oor:name=\"HistoryItemRef\" oor:op=\"fuse\"><value>file:///C:/Users/a/Documents/report.odt</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['HelpBookmarks']/ItemList\"><node oor:name=\"vnd.sun.star.help://x\" oor:op=\"replace\"><prop oor:name=\"Title\" oor:op=\"fuse\"><value>Help page</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Common/Save/Document\"><prop oor:name=\"AutoSave\" oor:op=\"fuse\"><value>true</value></prop></item>\n</oor:items>\n","after":"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n<item oor:path=\"/org.openoffice.Office.Common/Misc\"><prop oor:name=\"FirstRun\" oor:op=\"fuse\"><value>false</value></prop></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/ItemList\"><node oor:name=\"file:///C:/Users/a/Documents/report.odt\" oor:op=\"replace\"><prop oor:name=\"Filter\" oor:op=\"fuse\"><value>writer8</value></prop><prop oor:name=\"Pinned\" oor:op=\"fuse\"><value>true</value></prop><prop oor:name=\"Thumbnail\" oor:op=\"fuse\"><value>iVBORw0KGgo=</value></prop><prop oor:name=\"Title\" oor:op=\"fuse\"><value>report</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/OrderList\"><node oor:name=\"0\" oor:op=\"replace\"><prop oor:name=\"HistoryItemRef\" oor:op=\"fuse\"><value>file:///C:/Users/a/Documents/report.odt</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['HelpBookmarks']/ItemList\"><node oor:name=\"vnd.sun.star.help://x\" oor:op=\"replace\"><prop oor:name=\"Title\" oor:op=\"fuse\"><value>Help page</value></prop></node></item>\n<item oor:path=\"/org.openoffice.Office.Common/Save/Document\"><prop oor:name=\"AutoSave\" oor:op=\"fuse\"><value>true</value></prop></item>\n</oor:items>\n"}]},
+  {"id":"app.gimp.history","files":[{"path":"%LOCALAPPDATA%\\recently-used.xbel","encoding":"utf8","before":"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\"\n      xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\"\n      xmlns:mime=\"http://www.freedesktop.org/standards/shared-mime-info\"\n>\n  <bookmark href=\"file:///C:/Users/a/Pictures/cat.png\" added=\"2026-01-01T10:00:00.000000Z\" modified=\"2026-01-01T10:00:00.000000Z\" visited=\"2026-01-01T10:00:00.000000Z\">\n    <info>\n      <metadata owner=\"http://freedesktop.org\">\n        <mime:mime-type type=\"image/png\"/>\n        <bookmark:groups>\n          <bookmark:group>Graphics</bookmark:group>\n        </bookmark:groups>\n        <bookmark:applications>\n          <bookmark:application name=\"GNU Image Manipulation Program\" exec=\"&apos;gimp-2.10 %u&apos;\" modified=\"2026-01-01T10:00:00.000000Z\" count=\"1\"/>\n        </bookmark:applications>\n      </metadata>\n    </info>\n  </bookmark>\n  <bookmark href=\"file:///C:/Users/a/Documents/notes.txt\" added=\"2026-01-02T10:00:00.000000Z\" modified=\"2026-01-02T10:00:00.000000Z\" visited=\"2026-01-02T10:00:00.000000Z\">\n    <info>\n      <metadata owner=\"http://freedesktop.org\">\n        <mime:mime-type type=\"text/plain\"/>\n        <bookmark:applications>\n          <bookmark:application name=\"gedit\" exec=\"&apos;gedit %u&apos;\" modified=\"2026-01-02T10:00:00.000000Z\" count=\"2\"/>\n        </bookmark:applications>\n      </metadata>\n    </info>\n  </bookmark>\n</xbel>\n","after":"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\"\n      xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\"\n      xmlns:mime=\"http://www.freedesktop.org/standards/shared-mime-info\"\n>\n  <bookmark href=\"file:///C:/Users/a/Documents/notes.txt\" added=\"2026-01-02T10:00:00.000000Z\" modified=\"2026-01-02T10:00:00.000000Z\" visited=\"2026-01-02T10:00:00.000000Z\">\n    <info>\n      <metadata owner=\"http://freedesktop.org\">\n        <mime:mime-type type=\"text/plain\"/>\n        <bookmark:applications>\n          <bookmark:application name=\"gedit\" exec=\"&apos;gedit %u&apos;\" modified=\"2026-01-02T10:00:00.000000Z\" count=\"2\"/>\n        </bookmark:applications>\n      </metadata>\n    </info>\n  </bookmark>\n</xbel>\n"}]},
+  {"id":"app.audacity.history","files":[{"path":"%APPDATA%\\audacity\\audacity.cfg","encoding":"utf8","before":"DefaultOpenPath=C:\\\\Users\\\\a\\\\Music\r\nPrefsVersion=1.1.1r1\r\n[RecentFiles]\r\nfile01=C:\\\\Users\\\\a\\\\Music\\\\take1.aup3\r\nfile02=C:\\\\Users\\\\a\\\\Music\\\\take2.aup3\r\n[Directories/Open]\r\nDefault=C:\\\\Users\\\\a\\\\Music\r\nLastUsed=C:\\\\Users\\\\a\\\\Music\\\\Imports\r\n[Directories/Export]\r\nLastUsed=C:\\\\Users\\\\a\\\\Music\\\\Out\r\n[ActiveProjects]\r\n1=C:\\\\Users\\\\a\\\\Music\\\\take1.aup3\r\n","after":"PrefsVersion=1.1.1r1\r\n[Directories/Open]\r\nDefault=C:\\\\Users\\\\a\\\\Music\r\n[Directories/Export]\r\n[ActiveProjects]\r\n1=C:\\\\Users\\\\a\\\\Music\\\\take1.aup3\r\n"}]},
+  {"id":"app.irfanview.history","files":[{"path":"%APPDATA%\\IrfanView\\i_view64.ini","encoding":"utf16le","before":"[Others]\r\nINI_Folder=%APPDATA%\\IrfanView\\\r\n[RecentFiles]\r\nFile0=C:\\Users\\a\\Pictures\\cat.png\r\nFile1=C:\\Users\\a\\Pictures\\d\u00e9j\u00e0.jpg\r\n[MRUD]\r\nDir0=C:\\Users\\a\\Pictures\r\n[Registration]\r\nName=a\r\n","after":"[Others]\r\nINI_Folder=%APPDATA%\\IrfanView\\\r\n[RecentFiles]\r\n[MRUD]\r\n[Registration]\r\nName=a\r\n"}]},
+  {"id":"app.xnviewmp.history","files":[{"path":"%APPDATA%\\XnViewMP\\xnview.ini","encoding":"utf8bom","before":"[%General]\r\nmaxRecent=10\r\n\r\n[Start]\r\nRecentFiles=C:/Users/a/Pictures/cat.png, C:/Users/a/Pictures/dog.jpg\r\nHistory=C:/Users/a/Pictures/\r\nLastFilename=C:/Users/a/Pictures/cat.png\r\nPathBrowser=C:/Users/a/Pictures/\r\nsession0=@ByteArray(x)\r\n\r\n[toolbarSearch]\r\nrecentSearches=beach\r\n\r\n[File]\r\nHistory=C:/Users/a/Out\r\n\r\n[Viewer]\r\nsaveFolder=C:/Users/a/Pictures/Out\r\nzoom=1\r\n","after":"[%General]\r\nmaxRecent=10\r\n\r\n[Start]\r\nPathBrowser=C:/Users/a/Pictures/\r\nsession0=@ByteArray(x)\r\n\r\n[toolbarSearch]\r\n\r\n[File]\r\n\r\n[Viewer]\r\nzoom=1\r\n"}]},
+  {"id":"app.totalcmd.history","files":[{"path":"%APPDATA%\\GHISLER\\wincmd.ini","encoding":"utf8","before":"[Configuration]\r\nInstallDir=C:\\Program Files\\totalcmd\r\n[LeftHistory]\r\n0=C:\\Users\\a\\Downloads\\\r\n1=D:\\\r\n[RightHistory]\r\n0=C:\\Users\\a\\\r\n[Command line history]\r\n0=notepad x.txt\r\n[SearchName]\r\n0=*.pdf\r\n[SearchIn]\r\n0=C:\\Users\\a\r\n[SearchText]\r\n0=invoice\r\n[DirMenu]\r\nmenu1=Docs\r\ncmd1=cd C:\\Users\\a\\Documents\r\n","after":"[Configuration]\r\nInstallDir=C:\\Program Files\\totalcmd\r\n[LeftHistory]\r\n[RightHistory]\r\n[Command line history]\r\n[SearchName]\r\n[SearchIn]\r\n[SearchText]\r\n[DirMenu]\r\nmenu1=Docs\r\ncmd1=cd C:\\Users\\a\\Documents\r\n"}]},
+  {"id":"app.winscp.history","files":[{"path":"%APPDATA%\\WinSCP.ini","encoding":"utf8","before":"[Configuration\\Interface]\r\nRandomSeedFile=%APPDATA%\\winscp.rnd\r\n[Configuration]\r\nJumpList=a%20site\r\nJumpListWorkspaces=\r\nConfirmClosing=1\r\n[Configuration\\History\\RemoteTarget]\r\n0=/home/a\r\n[Configuration\\History\\Mask]\r\n0=*.log\r\n[Configuration\\HistoryParams\\RemoteTarget]\r\n0=x\r\n[Configuration\\CDCache]\r\na%20site=0102\r\n[Sessions\\a%20site]\r\nHostName=example.invalid\r\n","after":"[Configuration\\Interface]\r\nRandomSeedFile=%APPDATA%\\winscp.rnd\r\n[Configuration]\r\nConfirmClosing=1\r\n[Sessions\\a%20site]\r\nHostName=example.invalid\r\n"}]},
+  {"id":"app.handbrake.history","files":[{"path":"%APPDATA%\\HandBrake\\settings.json","encoding":"utf8","before":"{\r\n  \"UpdateStatus\": true,\r\n  \"mruFileScanMru\": \"C:\\\\Users\\\\a\\\\Videos\",\r\n  \"autoNamePath\": \"C:\\\\Users\\\\a\\\\Videos\\\\Encoded\",\r\n  \"mruFileSaveMru\": \"C:\\\\Users\\\\a\\\\Videos\\\\Encoded\",\r\n  \"PreviewScanCount\": 10\r\n}","after":"{\r\n  \"UpdateStatus\": true,\r\n  \"mruFileScanMru\": \"\",\r\n  \"autoNamePath\": \"C:\\\\Users\\\\a\\\\Videos\\\\Encoded\",\r\n  \"mruFileSaveMru\": \"\",\r\n  \"PreviewScanCount\": 10\r\n}"},{"path":"%APPDATA%\\HandBrake\\Nightly\\settings.json","encoding":"utf8","before":"{\n  \"mruFileScanMru\": \"\",\n  \"PreviewScanCount\": 10\n}\n","after":"{\n  \"mruFileScanMru\": \"\",\n  \"PreviewScanCount\": 10\n}\n"}]},
+  {"id":"app.notepad.recent","files":[{"path":"%LOCALAPPDATA%\\Packages\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Settings\\settings.dat","hive":{"key":"LocalState","values":{"RecentFiles":"C:\\Users\\a\\notes.txt,C:\\Users\\a\\todo.md","RecentFilesEnabled":"1"}},"gone":["RecentFiles"],"kept":["RecentFilesEnabled"]}]}
  ]
 }
 '@
@@ -11629,6 +12767,7 @@ $script:FettleIssuesJson = @'
   {"id":"locking-app-not-closable","phase":"run","title":"A program holding files is one Fettle does not close","fix":"Fettle never asks services, Explorer, console programs, Windows session processes, programs in other sessions or its own PowerShell to close: Restart Manager ends a service even when the stop fails, and a console program stops whatever it runs. Close the program yourself (run Fettle as administrator if it runs elevated), or restart Windows and run the item first.","match":{"codes":[],"text":["not asked to close \\("],"counters":[]},"note":"Restart Manager reports each program's type (RM_APP_TYPE); type 0 can only be force closed. For a service it requests a stop and then calls TerminateProcess whether or not the stop succeeded (CrowdStrike).","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/ne-restartmanager-rm_app_type","https://www.crowdstrike.com/en-us/blog/windows-restart-manager-part-1/"]},
   {"id":"restart-delete-refused","phase":"run","title":"Files in use were not queued for deletion at restart","fix":"Queuing needs Fettle to run as administrator, and covers only files where nobody but administrators can change the file or a folder above it. Temp folders never qualify, because Windows deletes queued files by path at startup with full rights. Restart Windows, then run the item again before opening anything else.","match":{"codes":[],"text":["not queued for deletion at restart","could not be queued for deletion at restart"],"counters":[]},"note":"MoveFileEx with MOVEFILE_DELAY_UNTIL_REBOOT records the path in PendingFileRenameOperations, for administrators and LocalSystem only; Windows deletes it right after AUTOCHK, by path.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw"]},
   {"id":"restart-manager-failed","phase":"run","title":"Restart Manager could not answer","fix":"Another installer may be using Restart Manager, it may have too many sessions open (Win32 error 353), or Windows may need a restart (Win32 error 121). Let running installs finish or restart Windows, then run the item again.","match":{"codes":[],"text":["Restart Manager could not"],"counters":[]},"note":"A user session can have at most 64 Restart Manager sessions open. ERROR_SEM_TIMEOUT (121) means Restart Manager could not get its registry mutex.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmstartsession"]},
+  {"id":"app-file-in-use","phase":"run","title":"An app's settings file is in use, so its history stayed","fix":"The app, or Windows for it, has the file open. Close the app and run the item again: Fettle never closes it for an app history item. If Notepad is closed and its settings are still in use, sign out and back in, then run the item again.","match":{"codes":[],"text":["in use: .* \\(close the app and run the item again\\)"],"counters":[]},"note":"The file is opened alone (no sharing) to be edited; a sharing violation (32) means another program has it open.","evidence":"fettle","sources":[]},
   {"id":"files-in-use","phase":"run","title":"Files are in use","fix":"Fettle names the programs that hold them. Close those (often a browser, Teams or Office) and run the item again, or tick 'Ask programs holding files to close' (-CloseLockingApps). Where only administrators can change the files, 'Delete files still in use at restart' (-DeleteAtRestart) finishes the job at the next restart. Otherwise restart Windows and run the item before opening anything else.","match":{"codes":["0x80070020","0x80070021"],"text":["being used by another process"],"counters":["locked"]},"note":"32 is ERROR_SHARING_VIOLATION and 33 is ERROR_LOCK_VIOLATION. Fettle asks Restart Manager (RmGetList) which programs hold the files.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-","https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist"]},
   {"id":"log-folder","phase":"startup","title":"Fettle cannot write its run folder","fix":"Pass -LogRoot with a folder you can write to, for example -LogRoot \"$env:TEMP\\Fettle\".","match":{"codes":[],"text":["cannot create the run folder","cannot write to the log folder"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"access-denied","phase":"run","title":"Windows denied access","fix":"Run Fettle as administrator for system items. If it already runs elevated, the files are protected by their owner, by antivirus or by Controlled folder access; Windows Security > Protection history shows blocks.","match":{"codes":["0x80070005"],"text":["access is denied","access to the path .* is denied"],"counters":["denied"]},"note":"5 is ERROR_ACCESS_DENIED.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-","https://learn.microsoft.com/defender-endpoint/controlled-folders"]},
@@ -11645,6 +12784,7 @@ $script:FettleIssuesJson = @'
   {"id":"journal-not-trusted","phase":"run","title":"The protected undo journal can be changed by other accounts","fix":"Something changed the permissions on HKLM\\SOFTWARE\\Fettle. Find out what, reset them (SYSTEM and Administrators full control, Users read), or undo the run by hand from the exports in its registry folder.","match":{"codes":[],"text":["so the undo journal in it is not trusted"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"backup-changed","phase":"run","title":"A backup changed after the run","fix":"Fettle does not restore from a backup whose SHA-256 differs from the one it recorded. Find out what changed it before restoring that file by hand.","match":{"codes":[],"text":["was changed after the run"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"winapp2-app-data","phase":"run","title":"A winapp2 rule reached app data it was not marked for, and Fettle left it","fix":"Nothing to fix: the rest of the rule ran. A winapp2 rule may delete unsaved work, captures, bookmarks or app libraries only when the import marked it 'loses data', so the run confirmation names it first. This rule's paths were not recognized as reaching them; report the rule's name with -BugReport.","match":{"codes":[],"text":["refused winapp2-app-data"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
+  {"id":"app-file-left","phase":"run","title":"An app's settings file was not as expected, and Fettle left it","fix":"Nothing changed in that file: Fettle edits an app's settings file only when it reads exactly as expected. A read-only file stays; clear its read-only attribute to have it edited. For any other reason (the word after 'refused'), report it with .\\Fettle.ps1 -BugReport, which names the reason, not what the file holds.","match":{"codes":[],"text":["refused (?:layout|encoding|binary|parse|root|default-namespace|bad-select|undeclared-prefix|duplicate-section|refuse-key|not-string|not-object|duplicate-key|bad-mode|bad-op|too-large|read-only|reparse-point|redirected|no-safe-check|outside-profile|cannot-load): "],"counters":[]},"note":"The reasons are listed under in-place edits in REFERENCE.md.","evidence":"fettle","sources":[]},
   {"id":"guardrail-refused","phase":"run","title":"Fettle's guardrails refused part of the item","fix":"This is deliberate: Fettle will not touch that location or package. If you think it should be allowed, report it with .\\Fettle.ps1 -BugReport.","match":{"codes":[],"text":["refused by guardrails","protected package","is a system package"],"counters":["refused"]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"explorer-not-restarted","phase":"run","title":"Explorer did not restart","fix":"Press Ctrl+Shift+Esc, choose Run new task, enter explorer.exe and leave 'Create this task with administrative privileges' unticked; or sign out and back in.","match":{"codes":[],"text":["Explorer did not restart"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"journal-missing","phase":"run","title":"That run has no undo journal","fix":"Point -Restore at the folder of a run that changed something (its name contains -run). Analyze runs change nothing, so they have no journal.","match":{"codes":[],"text":["no journal\\.json"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},

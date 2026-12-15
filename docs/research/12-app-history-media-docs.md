@@ -1,10 +1,12 @@
 # App history: media players, image, audio and video tools, and document viewers
 
-> **Status (Fettle 1.7.0, 2026-12-15).** Phase 1 (decision D20 in [00-PLAN.md](00-PLAN.md)) added
+> **Status (Fettle 1.8.0, 2026-12-15).** Phase 1 (decision D20 in [00-PLAN.md](00-PLAN.md)) added
 > `app.mpchc.history`, `app.mpcbe.history`, `app.gimp.history` and `app.acrobat.recent` from this note (section 4.7).
 > `requireClosed` shipped as the item field `closePolicy` (`skip`). The winapp2 findings here joined
 > `$script:FettleWinapp2DataWarn`, which marks such rules high risk and "loses data". Paint.NET waits until its value names are seen on
-> a real install. Phase 2 is section 4. `Fettle.ps1` line numbers refer to 1.6.0. The sibling note is
+> a real install. Phase 2, in 1.8.0, added `app.vlc.history`, `app.libreoffice.history`, `app.audacity.history`,
+> `app.irfanview.history`, `app.xnviewmp.history` and `app.handbrake.history`, and GIMP's Document History, with the
+> in-place edits of section 4 (REFERENCE.md 9.13). `Fettle.ps1` line numbers refer to 1.6.0. The sibling note is
 > [11-app-history-editors-tools.md](11-app-history-editors-tools.md).
 
 Research note for Fettle 1.6.0. Written 2026-12-15 on the Windows 11 test PC (build 26300). Everything done on the PC was read-only. No app was launched, closed, installed or removed. Nothing was written to the registry. No file outside this folder was changed. Probes printed only counts and value, key, section and file names, never list contents. All paths use environment-variable forms.
