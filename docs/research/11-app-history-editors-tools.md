@@ -4,7 +4,8 @@
 > Phase 1, in 1.7.0, added `app.7zip.history`, `app.winrar.history`, `app.putty.history`, `app.winscp.history`,
 > `app.filezilla.recent`, `app.everything.history` and `app.jetbrains.recent` from this note. This note's
 > `requireClosed` shipped as the item field `closePolicy` (`skip`), the name the plan gave it (C11). The winapp2 rows
-> of section 5 became `$script:FettleWinapp2DataDeny`. The owner kept `sys.temp.appx` and `bloat.ms.windowsnotepad`
+> of section 5 became `$script:FettleWinapp2DataWarn`: a rule that reaches them is marked high risk and "loses
+> data" rather than refused. The owner kept `sys.temp.appx` and `bloat.ms.windowsnotepad`
 > as they are. Phase 2 is section 4. `Fettle.ps1` line numbers refer to 1.6.0. The sibling note is
 > [12-app-history-media-docs.md](12-app-history-media-docs.md).
 

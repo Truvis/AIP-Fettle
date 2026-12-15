@@ -210,6 +210,10 @@ def m_app_history_takes_favorites(d):
     first_action(item(d, 'app.7zip.history'), 'regkey')['names'].append('FolderShortcuts')
 
 
+def m_app_history_shared_group(d):
+    item(d, 'app.mpchc.history')['group'] = 'App history'
+
+
 def m_app_history_misses_list(d):
     acts = item(d, 'app.everything.history')['actions']
     acts[0]['patterns'] = [p for p in acts[0]['patterns'] if p != 'Run History.csv']
@@ -254,6 +258,7 @@ MUTANTS = [
     (m_app_history_default_on, 'app.gimp.history: app history items are privacy items, off by default'),
     (m_app_history_takes_favorites, 'HKCU\\Software\\7-Zip\\FM|FolderShortcuts is gone, expected kept'),
     (m_app_history_misses_list, 'Run History.csv is kept, expected gone'),
+    (m_app_history_shared_group, 'app.mpchc.history: app history items sit in Applications, in a group named after their app'),
 ]
 
 

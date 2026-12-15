@@ -56,12 +56,13 @@ checked for, and the sources behind it.
 
 At start-up Fettle also offers your enabled startup apps, enabled scheduled tasks outside `\Microsoft\`, and Store
 apps the catalog does not describe. With `-Winapp2` it imports the community `winapp2.ini` cleaning rules, under
-stricter guardrails than its own items, and never lets them delete unsaved work or bookmarks.
+stricter guardrails than its own items. A rule that would also delete unsaved work, bookmarks or an app's library
+is marked high risk and "loses data", so Fettle names it before the run.
 
 **App history.** Eleven items, all off by default, clear the recent-file and history lists that 7-Zip, WinRAR,
 PuTTY, WinSCP, FileZilla, Everything, MPC-HC, MPC-BE, GIMP, the JetBrains IDEs and Adobe Acrobat keep, and leave
-their settings, favorites and saved sessions alone. Fettle never closes these apps: an item waits until you close
-its app. Apps that keep their history inside a settings file, such as VLC, Notepad++ and LibreOffice, need Fettle
+their settings, favorites and saved sessions alone. Each app has its own group under Applications. Fettle never
+closes these apps: an item waits until you close its app. Apps that keep their history inside a settings file, such as VLC, Notepad++ and LibreOffice, need Fettle
 to edit that file in place and come later. Apps whose history shares a file or database with your work or your
 library, such as VS Code, Sublime Text, the Store Media Player and SumatraPDF, are not offered.
 [docs/research](docs/research/README.md) notes 11 and 12 say where 39 apps keep their history.
@@ -95,7 +96,7 @@ value is already set. The window says how many items apply and why the rest are 
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
 - **Tested against a reference.** A Python reference implementation and a shared corpus of 648 test cases hold the
-  PowerShell engine to the same answers, and a mutation test plants 220 bugs to prove the checks catch them.
+  PowerShell engine to the same answers, and a mutation test plants 221 bugs to prove the checks catch them.
 
 ## Screenshots
 
@@ -380,7 +381,7 @@ python3 -I dev/mutation_lint.py
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 648/648 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 220 bugs, one at a time, and checks that the right check catches each (a few minutes) | 219/220 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
+| `mutation_lint.py` | Plants 221 bugs, one at a time, and checks that the right check catches each (a few minutes) | 220/221 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
 | `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |

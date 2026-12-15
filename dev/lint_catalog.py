@@ -40,8 +40,9 @@ ITEM_KEYS = {'id', 'category', 'group', 'name', 'description', 'kind', 'risk', '
              'attack', 'os', 'editions', 'closeApps', 'services', 'detect', 'actions', 'sources', 'evidence', 'notes'}
 # 1.7.0: keys an item may leave out. closePolicy 'skip' means Fettle never closes the item's closeApps programs.
 OPTIONAL_ITEM_KEYS = {'closePolicy'}
-# 1.7.0: items that clear an app's own history lists; each needs fixtures in the corpus (appHistoryCases).
-APP_HISTORY_GROUP = 'App history'
+# 1.7.0: app history items clear an app's own history lists. They are the items with fixtures in the corpus
+# (appHistoryCases) or with closePolicy skip, and each needs both. Each sits in Applications, in a group named after
+# its app, which starts the item's name.
 HANDLERS = {'DeliveryOptimizationCache', 'RecycleBin', 'WindowsUpdateReset', 'EventLogs', 'Clipboard', 'Credentials',
             'Chromium', 'Firefox', 'OneDriveReset', 'DnsCache', 'HostsReset', 'PagefileAuto', 'LocalGpoReset',
             'WmiSalvage', 'DriverStoreOld', 'GhostDevices', 'ShadowCopies', 'OptimizeDrives', 'WipeFreeSpace',
@@ -341,6 +342,7 @@ def main():
 
     # 1. guardrail corpus against the reference implementation
     corpus = embed.load('corpus', ps1)
+    hist_case_ids = {c['id'] for c in corpus.get('appHistoryCases', [])}
     c = corpus['context']
     cctx = ref.Context(c['windir'], c['systemdrive'], c['programfiles'], c['programfilesx86'], c['programdata'],
                        c['usersroot'], c['profiles'], c['fixedDrives'], c['oneDriveDirs'])
@@ -656,7 +658,9 @@ def main():
                 err(f'{iid}: closePolicy must be skip (leave it out for the default)')
             if not it['closeApps']:
                 err(f'{iid}: closePolicy without closeApps has nothing to apply to')
-        if it['group'] == APP_HISTORY_GROUP:
+        if it.get('closePolicy') == 'skip' or iid in hist_case_ids:
+            if it['category'] != 'Applications' or not it['name'].startswith(it['group'] + ' '):
+                err(f'{iid}: app history items sit in Applications, in a group named after their app that starts the item name')
             if it.get('closePolicy') != 'skip' or not it['closeApps']:
                 err(f'{iid}: app history items list their apps in closeApps with closePolicy skip (never closed)')
             if it['default'] or it['kind'] != 'privacy' or 'privacy' not in it['flags']:
@@ -797,7 +801,7 @@ def main():
 
     # 3f. 1.7.0: app history fixtures. Each entry must be removed (gone) or left (kept) by the item's actions, as the
     # self-test checks on Windows; this replays the same expectations against the catalog.
-    hist_items = {i['id']: i for i in items if i['group'] == APP_HISTORY_GROUP}
+    hist_items = {i['id']: i for i in items if i.get('closePolicy') == 'skip' or i['id'] in hist_case_ids}
     hist_cases = corpus.get('appHistoryCases', [])
     for case in hist_cases:
         it = hist_items.get(case['id'])

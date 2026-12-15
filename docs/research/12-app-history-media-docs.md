@@ -2,7 +2,8 @@
 
 > **Status (Fettle 1.7.0, 2026-12-15).** Phase 1 (decision D20 in [00-PLAN.md](00-PLAN.md)) added
 > `app.mpchc.history`, `app.mpcbe.history`, `app.gimp.history` and `app.acrobat.recent` from this note (section 4.7).
-> `requireClosed` shipped as the item field `closePolicy` (`skip`). Paint.NET waits until its value names are seen on
+> `requireClosed` shipped as the item field `closePolicy` (`skip`). The winapp2 findings here joined
+> `$script:FettleWinapp2DataWarn`, which marks such rules high risk and "loses data". Paint.NET waits until its value names are seen on
 > a real install. Phase 2 is section 4. `Fettle.ps1` line numbers refer to 1.6.0. The sibling note is
 > [11-app-history-editors-tools.md](11-app-history-editors-tools.md).
 

@@ -6,11 +6,14 @@ A short summary of each version. REFERENCE.md section 9 has the full account of 
 
 App history, phase 1. Eleven new items, all off by default, clear the history lists that 7-Zip, WinRAR, PuTTY,
 WinSCP, FileZilla, Everything, MPC-HC, MPC-BE, GIMP, the JetBrains IDEs and Adobe Acrobat keep, and leave their
-settings, favorites and saved sessions alone. A new item field, `closePolicy`, makes Fettle wait until the user
-closes such an app instead of closing it, even with `-CloseApps`. Rules imported with `-Winapp2` can no longer
-delete unsaved work or bookmarks (Notepad tabs, Snipping Tool captures, Notepad++ and Sublime Text sessions and
-backups, Visual Studio AutoRecover, mRemoteNG connection backups, Everything bookmarks, VS Code backups and state);
-the new known issue `winapp2-app-data` explains the refusal. The catalog has 446 items in 14 categories and the
+settings, favorites and saved sessions alone; each app has its own group. A new item field, `closePolicy`, makes
+Fettle wait until the user closes such an app instead of closing it, even with `-CloseApps`. A rule imported with
+`-Winapp2` that would also delete unsaved work, bookmarks or an app's library (Notepad tabs, Snipping Tool captures,
+Notepad++ and Sublime Text sessions and backups, Visual Studio AutoRecover, mRemoteNG connection backups,
+Everything bookmarks, VS Code backups and state, the Media Player and Photos databases, XnView MP's catalog, OBS
+sign-ins, foobar2000's profile, LibreOffice backups) is marked high risk and "loses data", so the run confirmation
+names it; a rule not marked is refused them, and the new known issue `winapp2-app-data` explains that. The
+console's run prompt now also names items that lose data or cannot be undone. The catalog has 446 items in 14 categories and the
 table 60 known issues. The self-test runs every new item against fixtures. Two research notes in `docs/research`
 say where 39 apps keep their history; apps that need in-place file edits, such as VLC and Notepad++, come in phase
 2. (REFERENCE.md 9.12)
