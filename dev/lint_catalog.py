@@ -43,10 +43,9 @@ HANDLERS = {'DeliveryOptimizationCache', 'RecycleBin', 'WindowsUpdateReset', 'Ev
             'WmiSalvage', 'DriverStoreOld', 'GhostDevices', 'ShadowCopies', 'OptimizeDrives', 'WipeFreeSpace',
             'BitLockerWipeFreeSpace', 'ReregisterApps', 'OneDriveUninstall', 'DiskScan', 'BrokenShortcuts'}
 SYSTEM_TOOLS = {'certutil.exe', 'dism.exe', 'netsh.exe', 'nbtstat.exe', 'netcfg.exe', 'powercfg.exe', 'compact.exe',
-                'sfc.exe', 'lodctr.exe', 'wsreset.exe', 'klist.exe', 'auditpol.exe'}
+                'sfc.exe', 'lodctr.exe', 'wsreset.exe', 'klist.exe'}
 # Mirror of $script:FettleSystemValueAllow: the only values allowed under a RegDeny root (with allowSystemKey).
-SYSTEM_VALUE_ALLOW = {('hklm\\system\\currentcontrolset\\control\\session manager\\memory management', 'clearpagefileatshutdown'),
-                      ('hklm\\system\\currentcontrolset\\control\\securityproviders\\wdigest', 'uselogoncredential')}
+SYSTEM_VALUE_ALLOW = {('hklm\\system\\currentcontrolset\\control\\session manager\\memory management', 'clearpagefileatshutdown')}
 # Only SYSTEM and Administrators can write these per-user policy trees.
 HKCU_POLICY_ROOTS = ('HKCU\\Software\\Policies', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies')
 HIVES = ('HKCU\\', 'HKLM\\', 'HKU\\', 'HKCR\\')
@@ -704,8 +703,13 @@ def main():
     sys_allow = ps_list(ps_text, 'FettleSystemValueAllow')
     if sys_allow is None or {tuple(v.lower().split('|', 1)) for v in sys_allow} != SYSTEM_VALUE_ALLOW:
         err('$script:FettleSystemValueAllow and SYSTEM_VALUE_ALLOW differ')
-    elif {tuple(v.lower().split('|', 1)) for v in sys_allow} | {('hklm\\system\\currentcontrolset\\control\\session manager\\memory management', 'pagingfiles')} != ref.SYSTEM_VALUE_RESTORE:
-        err('$script:FettleSystemValueRestore (the allowlist plus PagingFiles) and fettle_ref.SYSTEM_VALUE_RESTORE differ')
+    else:
+        # The restore list is the allowlist plus its own entries: PagingFiles, and WDigest for journals from 1.4 to 1.5.3.
+        restore_extra = ps_list(ps_text, 'FettleSystemValueRestore')
+        if not re.search(r'(?m)^\$script:FettleSystemValueRestore = @\(\$script:FettleSystemValueAllow\) \+ @\(', ps_text) \
+                or restore_extra is None \
+                or {tuple(v.lower().split('|', 1)) for v in sys_allow + restore_extra} != ref.SYSTEM_VALUE_RESTORE:
+            err('$script:FettleSystemValueRestore (the allowlist plus its own entries) and fettle_ref.SYSTEM_VALUE_RESTORE differ')
     kinds = ps_list(ps_text, 'FettleRegKinds')
     if kinds is None or tuple(kinds) != ref.REG_KINDS:
         err('$script:FettleRegKinds and fettle_ref.REG_KINDS differ')

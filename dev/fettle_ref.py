@@ -937,8 +937,9 @@ def acl_writers(owner, rules, mask):
 
 # --- 1.4: undo journal entries an undo may replay (mirror of Test-FettleJournalEntry) ---------------------
 REG_KINDS = ('String', 'ExpandString', 'Binary', 'DWord', 'MultiString', 'QWord')
-# Values under a RegDeny root that a journal may put back: the allowlisted ones, plus PagingFiles, which the
-# page file handler records before switching to automatic management.
+# Values under a RegDeny root that a journal may put back: the allowlisted ones; PagingFiles, which the page
+# file handler records before switching to automatic management; and WDigest's UseLogonCredential, which the
+# hardening item of Fettle 1.4 to 1.5.3 removed, so those journals can still be undone.
 SYSTEM_VALUE_RESTORE = {
     ('hklm\\system\\currentcontrolset\\control\\session manager\\memory management', 'clearpagefileatshutdown'),
     ('hklm\\system\\currentcontrolset\\control\\session manager\\memory management', 'pagingfiles'),

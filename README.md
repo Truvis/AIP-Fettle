@@ -2,15 +2,16 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.5.3 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+Version 1.6.0 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
 
 ![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
 
 <sub>Preview rendered from the XAML layout and the item data in `Fettle.ps1`; see [About the screenshots](#about-the-screenshots).</sub>
 
 > [!WARNING]
-> **Only `-SelfTest` and `-Analyze` have run on Windows so far**, on one Windows 11 PC, under Windows PowerShell 5.1
-> and PowerShell 7.7 (REFERENCE.md section 9.10). `-Run`, `-Restore` and the window have not. Run `-SelfTest`, then
+> **Only `-SelfTest`, `-Analyze`, `-Doctor`, `-List` and `-BugReport` have run on Windows so far**, on one Windows 11
+> PC, under Windows PowerShell 5.1 and PowerShell 7.7 (REFERENCE.md sections 9.10 and 9.11). `-Run`, `-Restore` and the
+> window have not. Run `-SelfTest`, then
 > `-Analyze`, before you trust `-Run` on a machine you care about, and try it in a virtual machine first.
 
 ## Contents
@@ -32,7 +33,7 @@ Version 1.5.3 · Windows PowerShell 5.1 · no installer, no dependencies, nothin
 ## What it does
 
 Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the privacy, ads
-and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 447 items in 15
+and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 435 items in 14
 categories. Each item records its risk, what it touches, whether it needs elevation, the Windows versions it was
 checked for, and the sources behind it.
 
@@ -52,7 +53,6 @@ checked for, and the sources behind it.
 | Debloat: Third-party & OEM | 102 | Sponsored Store apps, Dell, HP, Lenovo, ASUS, Acer, MSI, Samsung and LG apps, trialware |
 | Debloat: Optional features | 28 | Features on Demand, optional features |
 | Debloat: Ads, AI & telemetry | 49 | Suggestions and sponsored apps, Search, AI and widgets, telemetry, browser and Office policies |
-| Security: hardening | 12 | AutoRun, LLMNR, credential theft, logging, remote access, Defender attack surface reduction |
 
 At start-up Fettle also offers your enabled startup apps, enabled scheduled tasks outside `\Microsoft\`, and Store
 apps the catalog does not describe. With `-Winapp2` it imports the community `winapp2.ini` cleaning rules, under
@@ -81,7 +81,7 @@ value is already set. The window says how many items apply and why the rest are 
 - **Honest about risk.** Items are rated safe, low, moderate or high. Items that destroy forensic evidence are
   skipped unless you explicitly acknowledge them, and 38 items are mapped to MITRE ATT&CK so defenders know what
   they overlap with.
-- **Tells you how to fix a failure.** 72 known issues (DISM waiting for a restart, apps Windows refuses to remove,
+- **Tells you how to fix a failure.** 59 known issues (DISM waiting for a restart, apps Windows refuses to remove,
   files in use, access denied and more) are matched against every failed, partial or skipped item, and each match
   prints its fix.
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
@@ -102,7 +102,7 @@ Typing in **Filter** expands every match. The details pane shows the item's risk
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/catalog-dark.png">
-  <img alt="Horizontal stacked bar chart of the 447 catalog items per category, split by risk. Totals: 39 safe, 252 low, 109 moderate, 47 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
+  <img alt="Horizontal stacked bar chart of the 435 catalog items per category, split by risk. Totals: 39 safe, 243 low, 106 moderate, 47 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
 </picture>
 
 <details>
@@ -121,18 +121,17 @@ Typing in **Filter** expands every match. The details pane shows the item's risk
 | Repair & reset | 2 | 9 | 3 | 3 | 17 |
 | Logs, dumps & diagnostics | 0 | 11 | 0 | 2 | 13 |
 | Network | 3 | 1 | 3 | 5 | 12 |
-| Security: hardening | 0 | 9 | 3 | 0 | 12 |
 | Applications | 0 | 7 | 1 | 0 | 8 |
 | Windows Update & servicing | 1 | 4 | 0 | 2 | 7 |
 | Wipe | 0 | 0 | 1 | 2 | 3 |
-| **All** | **39** | **252** | **109** | **47** | **447** |
+| **All** | **39** | **243** | **106** | **47** | **435** |
 
 </details>
 
 ### The development checks
 
 The four checks in `dev/` run without PowerShell. This is their real output for 1.5.2, on Linux; the results for
-1.5.3, on Windows, are in the table under [Development](#development).
+1.6.0, on Windows, are in the table under [Development](#development).
 
 ![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 570 of 570 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 205 of 205 planted bugs caught](docs/images/dev-checks.png)
 
@@ -219,7 +218,7 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 | `-Analyze` | Dry run of the selection: what would be deleted or changed, and how much | No (writes only its own `fettle.log` and `report.json`) |
 | `-Run` | Runs the selection; asks for confirmation unless `-Force` | Yes |
 | `-Restore <run folder>` | Undoes a run from its journal | Yes |
-| `-Doctor` | Checks the PC for the conditions behind known problems, plus security posture, and prints each fix | No |
+| `-Doctor` | Checks the PC for the conditions behind known problems, plus free space, startup apps, uptime and disk health, and prints each fix | No |
 | `-SelfTest` | Runs the built-in tests; parts 1 to 6 also run under `pwsh` on macOS and Linux | No (temporary files and a throwaway HKCU key, both deleted; it creates `...\Fettle\runs` if missing, for the doctor's write check, and its log stays in `...\Fettle\selftest`) |
 | `-BugReport` | Packages the newest run, redacted, with the doctor results and a `BUG.md` | No |
 | `-ExportCatalog <file.csv>` | Writes every item to a CSV file | No |
@@ -242,7 +241,6 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 | `debloat` | Debloat (recommended) | Pre-checked Microsoft consumer, retired and sponsored game apps, plus stopping sponsored reinstalls. |
 | `network` | Network repair | DNS, ARP and NetBIOS caches plus Winsock and TCP/IP resets (reboot needed). |
 | `repair` | System repair | DISM RestoreHealth, SFC, icon and font cache rebuilds, Store cache reset. |
-| `hardening` | Security hardening | AutoRun and LLMNR off, risky leftovers removed, PowerShell and command-line logging on, Remote Assistance off, Defender blocking unwanted apps and vulnerable driver drops. |
 
 ### Run options
 
@@ -334,13 +332,10 @@ A cleanup tool does several things an intruder also does. Fettle is built so you
   T1490 Inhibit System Recovery (2), T1485 Data Destruction (2) and T1562.004 Disable or Modify System Firewall (1).
 - **Archives before clearing.** Event logs are exported to `.evtx` in the run folder before they are cleared (unless
   turned off), and those archives are readable by administrators only.
-- **`-Doctor` posture checks.** Secure Boot certificates, memory integrity, LSA protection, Defender, the firewall,
-  UAC, BitLocker, AlwaysInstallElevated, WDigest, and persistence locations worth a look (Image File Execution
-  Options, Winlogon, AppInit_DLLs, WMI consumers).
 
 ## When something goes wrong
 
-A failed, partial or skipped item that matches one of the 72 known issues gets a `fix:` line in the console, the
+A failed, partial or skipped item that matches one of the 59 known issues gets a `fix:` line in the console, the
 window, `fettle.log` and `report.json`. `-Doctor` checks the PC for those conditions before anything runs. An
 unexpected error writes a crash log to `%LOCALAPPDATA%\Fettle\crash`.
 
@@ -353,7 +348,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.5.3): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.6.0): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -372,7 +367,7 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.5.3 |
+| Tool | What it does | Result for 1.6.0 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 572/572 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |

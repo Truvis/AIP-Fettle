@@ -33,7 +33,7 @@ What the boundary means in practice [INFERENCE: drawn from 06 §1, 07 guard 19, 
 | Name a security suite's own removal tool | Remove security suites or management agents itself |
 | Read logs it needs for a cleaning decision | Monitor the PC in the background |
 
-Where Fettle 1.5.2 already overlaps Palisade's ground (the hardening items and the security rows of `-Doctor`), this plan freezes the overlap and asks the owner (section 9, D10).
+Where Fettle 1.5.2 already overlaps Palisade's ground (the hardening items and the security rows of `-Doctor`), this plan froze the overlap and asked the owner (section 9, D10). The owner decided on 2026-12-15 to remove it, and Fettle 1.6.0 did.
 
 The owner has decided that Fettle offers opt-in settings to remove files that are in use and to remove abandoned registry entries. REFERENCE section 6 refuses both today. This plan does not argue that decision again. It designs the guardrails, the tiers and the defaults so that the risky parts are opt-in, journaled and reversible where possible, and it states the real risks plainly.
 
@@ -599,7 +599,7 @@ Each version ships on its own. Risk grows down the table. "VM" means a run in a 
 | D7 | Registry tier 3 and other users | Read other users' hives? Report the Default user hive? Extended by 08: never read a hive already loaded under `HKU\<SID>`, the signed-in user's included, from an elevated process | Never read other users' hives, loaded or not; report the Default hive only |
 | D8 | Shipping the baseline | Inside `Fettle.ps1`, as a signed side file, or not at all | Decide by measured size after the first capture |
 | D9 | Windows 7 SP1 and 8.1 | Keep full support (needs VMs and media), gate new features to Windows 10 1809 and later, or drop | Gate new features; keep 1.5 behaviour there |
-| D10 | Overlap with Palisade | The 12 "Security: hardening" items and `-Doctor`'s security rows (Secure Boot to persistence review, new in 1.4): keep, freeze, move to Palisade, or remove | Freeze now in 1.5.3; add no new security rows; move or remove by owner decision |
+| D10 | Overlap with Palisade | The 12 "Security: hardening" items and `-Doctor`'s security rows (Secure Boot to persistence review, new in 1.4): keep, freeze, move to Palisade, or remove | Decided 2026-12-15: remove. Fettle 1.6.0 removed the items, the preset and the security rows (REFERENCE.md 9.11) |
 | D11 | Deep preset scope | Let the new NVIDIA and AMD shader paths join Deep through the existing items, or split them out | Join (shader caches only; CUDA stays out) |
 | D12 | Test machines | A Windows 10 22H2 VM; Windows 7 SP1 and 8.1 media; a host with nested virtualization; a clone of the dev VM for destructive runs; optional CI runners | Clone first, then the nested-virtualization host (needed for 6.5 and 6.6), then Windows 10 |
 | D13 | Lasting traces | Should `-Restore` remove the `Fettle` event source when no journal remains? | Owner's call; tests list it as allowed until then |

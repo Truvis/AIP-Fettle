@@ -6,7 +6,7 @@
 .DESCRIPTION
     Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the
     privacy, ads and AI settings. Everything it can do is an item in the catalog embedded near the end of
-    this file: 447 items in 15 categories, each with its risk, what it touches, whether it needs elevation,
+    this file: 435 items in 14 categories, each with its risk, what it touches, whether it needs elevation,
     the Windows versions it is checked for, and its sources and evidence. Three kinds of item are added at
     runtime: your enabled startup apps, enabled scheduled tasks outside \Microsoft\, and installed Store
     apps the catalog does not describe. With -Winapp2, Fettle also imports the community winapp2.ini rules
@@ -125,8 +125,8 @@
     Highest risk to select: safe, low, moderate or high (the default).
 
 .PARAMETER Preset
-    A named selection: safe, deep, privacy, debloat, network, repair or hardening. -Analyze and -Run use
-    safe when nothing else is selected.
+    A named selection: safe, deep, privacy, debloat, network or repair. -Analyze and -Run use safe when
+    nothing else is selected.
 
 .PARAMETER AgeHours
     Keep files newer than this many hours, for items that honour an age. Default 24.
@@ -203,11 +203,8 @@
 .PARAMETER Doctor
     Check this PC for the conditions behind known problems (a pending restart, System Restore turned off,
     Controlled folder access, disabled Windows services, WMI, the Appx module, a log folder Fettle cannot
-    write, no desktop for the window) and print each finding with its fix. It also reports security
-    posture (Secure Boot certificates, memory integrity, LSA protection, Defender, the firewall, UAC,
-    BitLocker, AlwaysInstallElevated, WDigest), places programs start from that deserve a look (Image File
-    Execution Options, Winlogon, AppInit_DLLs, WMI consumers), and free space, startup apps, uptime and disk
-    health. Changes nothing. Exits 1 when a check fails, 0 otherwise.
+    write, no desktop for the window) and print each finding with its fix. It also reports free space,
+    startup apps, uptime and disk health. Changes nothing. Exits 1 when a check fails, 0 otherwise.
 
 .PARAMETER BugReport
     Package a bug report in %LOCALAPPDATA%\Fettle\bugreports\<timestamp> plus a zip next to it (inside it when
@@ -482,7 +479,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.5.3'
+$script:FettleVersion = '1.6.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -3616,11 +3613,14 @@ function Set-FettleRegValueCore($Ctx, [string]$Hive, [string]$Sub, [string]$Name
 # Each entry is "<key>|<value name>"; comparison is case-insensitive.
 $script:FettleSystemValueAllow = @(
     'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management|ClearPageFileAtShutdown'
+)
+# Values under a RegDeny root an undo may put back: the allowlisted ones; PagingFiles, which the page file
+# handler records before it switches to automatic management; and WDigest's UseLogonCredential, which the
+# hardening item of Fettle 1.4 to 1.5.3 removed (1.6.0 dropped hardening), so those journals can still be undone.
+$script:FettleSystemValueRestore = @($script:FettleSystemValueAllow) + @(
+    'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management|PagingFiles'
     'HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest|UseLogonCredential'
 )
-# Values under a RegDeny root an undo may put back: the allowlisted ones, plus PagingFiles, which the page
-# file handler records before it switches to automatic management.
-$script:FettleSystemValueRestore = @($script:FettleSystemValueAllow) + @('HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management|PagingFiles')
 # The value kinds a regvalue action may write (RegistryValueKind names); 'Delete' is the sixth action kind and removes
 # the value. The journal check accepts only these when it validates an undo entry.
 $script:FettleRegKinds = @('String', 'ExpandString', 'Binary', 'DWord', 'MultiString', 'QWord')
@@ -3917,7 +3917,6 @@ $script:FettleCommandAllow = @(
     'dism.exe|/Online /Set-ReservedStorageState /State:Disabled'
     'compact.exe|/CompactOS:always'
     'klist.exe|purge'
-    'auditpol.exe|/set /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030} /success:enable'
 )
 
 # Test-FettleCommandAllowed: True when 'file|arguments' is exactly one of the commands in $script:FettleCommandAllow.
@@ -6532,172 +6531,6 @@ function Test-FettlePendingRestart([switch]$IncludeFileRenames) {
     return ($why -join ', ')
 }
 
-# One registry value, or $null when the key or value is missing or cannot be read. Never throws.
-function Get-FettleRegValueQuick([string]$Hive, [string]$Sub, [string]$Name) {
-    try {
-        $b = Get-FettleRegBase $Hive
-        try {
-            $k = $b.OpenSubKey($Sub, $false)
-            if (-not $k) { return $null }
-            try { return $k.GetValue($Name, $null) } finally { $k.Close() }
-        } finally { $b.Close() }
-    } catch { return $null }
-}
-
-# A registry value as a number, or $null when it is missing or not a number, so odd data never stops a check.
-function ConvertTo-FettleIntOrNull($Value) {
-    if ($null -eq $Value -or $Value -is [array]) { return $null }
-    try { return [int64]$Value } catch { return $null }
-}
-
-# Security posture, read only: nothing here changes a setting. Each finding names a known issue whose fix says
-# where Windows keeps the setting; Fettle's own hardening items are named where one exists.
-function Get-FettleSecurityChecks($Ctx) {
-    $checks = [System.Collections.Generic.List[object]]::new()
-    $build = if ($Ctx) { [int]$Ctx.Build } else { 0 }
-    $admin = [bool]($Ctx -and $Ctx.IsAdmin)
-
-    # Secure Boot and its 2023 certificates. The 2011 certificates expired on June 24 and 27 and October 19, 2026
-    # (KB5062710); the PC still starts, but boot components get no new protections without the 2023 ones (KB5132953).
-    if ($build -ge 10240) {
-        $sb = $null
-        if ($admin -and (Get-Command -Name 'Confirm-SecureBootUEFI' -ErrorAction SilentlyContinue)) {
-            try { $sb = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { $sb = $null }
-        }
-        if ($sb -eq $false) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'Secure Boot is off' -Issue 'secure-boot-off')) }
-        else {
-            $status = Get-FettleRegValueQuick 'HKLM' 'SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing' 'UEFICA2023Status'
-            if ([string]$status -eq 'Updated') { $checks.Add((New-FettleCheck -Status 'ok' -Title 'Secure Boot uses the 2023 certificates')) }
-            elseif ($status) { $checks.Add((New-FettleCheck -Status 'warn' -Title ('Secure Boot certificate update: {0}' -f $status) -Detail 'the 2011 certificates expired in June and October 2026' -Issue 'secure-boot-certificates')) }
-            $task = $null
-            try { $task = Get-FettleTaskState '\Microsoft\Windows\PI\' 'Secure-Boot-Update' } catch { $task = $null }
-            if ($task -eq 'disabled') { $checks.Add((New-FettleCheck -Status 'warn' -Title 'The Secure-Boot-Update task is disabled, so certificate updates cannot apply' -Issue 'secure-boot-certificates')) }
-        }
-    }
-    # Memory integrity (HVCI) and the vulnerable driver blocklist.
-    if ($build -ge 10240) {
-        try {
-            $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop
-            $running = @(@($dg.SecurityServicesRunning) | ForEach-Object { [int]$_ })
-            if ($running -contains 2) { $checks.Add((New-FettleCheck -Status 'ok' -Title 'Memory integrity (HVCI) is running')) }
-            else { $checks.Add((New-FettleCheck -Status 'info' -Title 'Memory integrity (HVCI) is not running' -Detail ('virtualization-based security status {0}' -f [int]$dg.VirtualizationBasedSecurityStatus) -Issue 'memory-integrity-off')) }
-        } catch { }
-        $vdb = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKLM' 'SYSTEM\CurrentControlSet\Control\CI\Config' 'VulnerableDriverBlocklistEnable')
-        if ($null -ne $vdb -and $vdb -eq 0) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'The Microsoft vulnerable driver blocklist is turned off' -Issue 'driver-blocklist-off')) }
-    }
-    if ($build -ge 9600) {
-        # RunAsPPL 1 turns LSA protection on with a UEFI lock, 2 without one; Microsoft enforces 2 only on Windows 11
-        # 22H2 and later, which this check does not tell apart.
-        $ppl = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKLM' 'SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL')
-        if ($null -ne $ppl -and @(1, 2) -contains $ppl) { $checks.Add((New-FettleCheck -Status 'ok' -Title 'LSA protection is configured (RunAsPPL)')) }
-        else { $checks.Add((New-FettleCheck -Status 'info' -Title 'LSA protection is not configured in the registry (RunAsPPL)' -Issue 'lsa-protection')) }
-    }
-    # Microsoft Defender Antivirus, when it is installed.
-    if (Get-Command -Name 'Get-MpComputerStatus' -ErrorAction SilentlyContinue) {
-        try {
-            $mp = Get-MpComputerStatus -ErrorAction Stop
-            $mode = [string]$mp.AMRunningMode
-            if ($mode -and $mode -ne 'Normal') { $checks.Add((New-FettleCheck -Status 'info' -Title ('Microsoft Defender Antivirus runs in {0}' -f $mode) -Detail 'another antivirus is probably the main one')) }
-            elseif (-not $mp.RealTimeProtectionEnabled) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'Microsoft Defender real-time protection is off' -Issue 'defender-off')) }
-            else {
-                $checks.Add((New-FettleCheck -Status 'ok' -Title 'Microsoft Defender real-time protection is on'))
-                if ($null -ne $mp.IsTamperProtected -and -not $mp.IsTamperProtected) { $checks.Add((New-FettleCheck -Status 'info' -Title 'Tamper protection is off' -Issue 'defender-off')) }
-                $age = ConvertTo-FettleIntOrNull $mp.AntivirusSignatureAge
-                if ($null -ne $age -and $age -gt 7) { $checks.Add((New-FettleCheck -Status 'warn' -Title ('Defender signatures are {0} days old' -f $age) -Issue 'defender-off')) }
-            }
-        } catch { }
-        if ($admin) {
-            try {
-                $pref = Get-MpPreference -ErrorAction Stop
-                $n = @(@($pref.ExclusionPath) + @($pref.ExclusionProcess) + @($pref.ExclusionExtension) | Where-Object { $_ }).Count
-                if ($n -gt 0) { $checks.Add((New-FettleCheck -Status 'info' -Title ('Microsoft Defender has {0} exclusion(s)' -f $n) -Issue 'defender-exclusions')) }
-            } catch { }
-        }
-    }
-    # Windows Firewall, in the settings that are in force (local or Group Policy).
-    if (Get-Command -Name 'Get-NetFirewallProfile' -ErrorAction SilentlyContinue) {
-        try {
-            $off = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { [string]$_.Enabled -eq 'False' } | ForEach-Object { [string]$_.Name })
-            if ($off.Count) { $checks.Add((New-FettleCheck -Status 'warn' -Title ('Windows Firewall is off for: {0}' -f ($off -join ', ')) -Issue 'firewall-off')) }
-            else { $checks.Add((New-FettleCheck -Status 'ok' -Title 'Windows Firewall is on for every profile')) }
-        } catch { }
-    }
-    $lua = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKLM' 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA')
-    $cpba = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKLM' 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin')
-    if ($null -ne $lua -and $lua -eq 0) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'User Account Control is off (EnableLUA is 0)' -Issue 'uac-weakened')) }
-    elseif ($null -ne $cpba -and $cpba -eq 0) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'Administrators are elevated without a prompt (ConsentPromptBehaviorAdmin is 0)' -Issue 'uac-weakened')) }
-    if ($admin -and $Ctx.SystemDrive) {
-        try {
-            $vol = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter ("DriveLetter='{0}'" -f $Ctx.SystemDrive) -ErrorAction Stop)
-            if ($vol.Count) {
-                if ([int]$vol[0].ProtectionStatus -eq 1) { $checks.Add((New-FettleCheck -Status 'ok' -Title ('BitLocker protects {0}' -f $Ctx.SystemDrive))) }
-                else { $checks.Add((New-FettleCheck -Status 'info' -Title ('BitLocker does not protect {0}' -f $Ctx.SystemDrive) -Issue 'bitlocker-off')) }
-            }
-        } catch { }
-    }
-    # AlwaysInstallElevated takes effect only for a user who has it in both HKLM and HKCU.
-    $aie = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKLM' 'SOFTWARE\Policies\Microsoft\Windows\Installer' 'AlwaysInstallElevated')
-    $aieUser = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKCU' 'Software\Policies\Microsoft\Windows\Installer' 'AlwaysInstallElevated')
-    if ($null -ne $aie -and $aie -ne 0) {
-        if ($null -ne $aieUser -and $aieUser -ne 0) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'AlwaysInstallElevated is on: Windows Installer packages run with full rights for anyone' -Issue 'always-install-elevated')) }
-        else { $checks.Add((New-FettleCheck -Status 'info' -Title 'AlwaysInstallElevated is set for the computer (it takes effect for a user who also has it)' -Issue 'always-install-elevated')) }
-    }
-    $wd = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKLM' 'SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' 'UseLogonCredential')
-    if ($null -ne $wd -and $wd -eq 1) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'WDigest keeps sign-in passwords in memory (UseLogonCredential is 1)' -Issue 'wdigest-on')) }
-    foreach ($c in @(Get-FettlePersistenceChecks $Ctx)) { $checks.Add($c) }
-    return $checks.ToArray()
-}
-
-# Places Windows reads to start programs that malware likes (ATT&CK T1546.012, T1547.004, T1546.010,
-# T1546.003). Each finding is something to review, not proof of an infection: some tools set these on purpose.
-function Get-FettlePersistenceChecks($Ctx) {
-    $checks = [System.Collections.Generic.List[object]]::new()
-    $found = New-Object System.Collections.Generic.List[string]
-    try {
-        $base = Get-FettleRegBase 'HKLM'
-        try {
-            foreach ($root in @('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options')) {
-                $k = $base.OpenSubKey($root, $false)
-                if (-not $k) { continue }
-                try {
-                    foreach ($n in $k.GetSubKeyNames()) {
-                        $s = $k.OpenSubKey($n, $false)
-                        if (-not $s) { continue }
-                        try {
-                            $dbg = [string]$s.GetValue('Debugger', '')
-                            if ($dbg) { $found.Add(('{0} starts {1} instead (Debugger)' -f $n, $dbg)) }
-                            $gf = $s.GetValue('GlobalFlag', $null)
-                            $gfv = [int64]0
-                            if ($gf -is [string]) { [void][int64]::TryParse(($gf -replace '^0[xX]', ''), [Globalization.NumberStyles]::HexNumber, [Globalization.CultureInfo]::InvariantCulture, [ref]$gfv) }
-                            elseif ($null -ne $gf) { $x = ConvertTo-FettleIntOrNull $gf; if ($null -ne $x) { $gfv = $x } }
-                            if (($gfv -band 0x200) -ne 0) { $found.Add(('{0} is watched for silent exits (GlobalFlag 0x200)' -f $n)) }
-                        } finally { $s.Close() }
-                    }
-                } finally { $k.Close() }
-            }
-        } finally { $base.Close() }
-    } catch { }
-    if ($found.Count) { $checks.Add((New-FettleCheck -Status 'warn' -Title ('Image File Execution Options redirect {0} program(s)' -f $found.Count) -Detail ($found -join '; ') -Issue 'persistence-review')) }
-    $sysDir = [Environment]::GetFolderPath('System')
-    $shell = Get-FettleRegValueQuick 'HKLM' 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'Shell'
-    if ($shell -and ([string]$shell).Trim() -ne 'explorer.exe') { $checks.Add((New-FettleCheck -Status 'warn' -Title 'Winlogon starts a shell other than explorer.exe' -Detail ([string]$shell) -Issue 'persistence-review')) }
-    $ui = Get-FettleRegValueQuick 'HKLM' 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'Userinit'
-    if ($ui -and $sysDir -and ([string]$ui).Trim().TrimEnd(',').Trim() -ne (Join-Path $sysDir 'userinit.exe')) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'Winlogon Userinit runs more than userinit.exe' -Detail ([string]$ui) -Issue 'persistence-review')) }
-    foreach ($view in @('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows')) {
-        $dlls = [string](Get-FettleRegValueQuick 'HKLM' $view 'AppInit_DLLs')
-        $load = ConvertTo-FettleIntOrNull (Get-FettleRegValueQuick 'HKLM' $view 'LoadAppInit_DLLs')
-        if ($dlls.Trim() -and $null -ne $load -and $load -ne 0) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'AppInit_DLLs loads DLLs into every program that uses user32.dll' -Detail $dlls -Issue 'persistence-review')) }
-    }
-    if ($Ctx -and $Ctx.IsAdmin) {
-        try {
-            $cons = @(Get-CimInstance -Namespace 'root\subscription' -ClassName __EventConsumer -ErrorAction Stop | Where-Object { @('CommandLineEventConsumer', 'ActiveScriptEventConsumer') -contains [string]$_.CimClass.CimClassName })
-            if ($cons.Count) { $checks.Add((New-FettleCheck -Status 'warn' -Title ('WMI runs a command or script on an event: {0}' -f ((@($cons | ForEach-Object { [string]$_.Name })) -join ', ')) -Issue 'persistence-review')) }
-            else { $checks.Add((New-FettleCheck -Status 'ok' -Title 'No WMI event consumers run commands or scripts')) }
-        } catch { }
-    }
-    return $checks.ToArray()
-}
-
 # Things Microsoft's own performance tips ask about: free space, startup apps, restarts and disk health.
 # Thresholds: under 10% free on the system drive; 10 or more startup apps (from the startup.* provider
 # items); 7 days or more since the last restart; any physical disk whose health is not Healthy.
@@ -6740,7 +6573,7 @@ function Get-FettlePerformanceChecks($Ctx, $Catalog) {
 # elevation, a different elevated account, Windows 7 or 8.1, a managed PC, the Appx module; a pending
 # restart; System Restore (policy and existing points); Controlled folder access; the services Fettle
 # relies on; WMI; a writable log folder; free space; cleanmgr.exe; whether the window can open; antivirus
-# products; then the security and performance groups. Out: check objects (New-FettleCheck).
+# products; then the performance group. Out: check objects (New-FettleCheck).
 function Get-FettleDoctorChecks($Ctx, $Catalog) {
     $checks = [System.Collections.Generic.List[object]]::new()
     $hash = Get-FettleScriptHash
@@ -6844,11 +6677,10 @@ function Get-FettleDoctorChecks($Ctx, $Catalog) {
         $av = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object { [string]$_.displayName } | Where-Object { $_ } | Sort-Object -Unique)
         if ($av.Count) { $checks.Add((New-FettleCheck -Status 'info' -Title ('Antivirus: {0}' -f ($av -join ', ')) -Detail 'Security tools may alert on items that clear logs or delete shadow copies')) }
     } catch { }
-    # Read-only groups added in 1.4; one that stops on something unexpected becomes a check, not a crash.
-    foreach ($grp in @(@('security', { Get-FettleSecurityChecks $Ctx }), @('performance', { Get-FettlePerformanceChecks $Ctx $Catalog }))) {
-        try { foreach ($c in @(& $grp[1])) { $checks.Add($c) } }
-        catch { $checks.Add((New-FettleCheck -Status 'info' -Title ('The {0} checks stopped early' -f $grp[0]) -Detail $_.Exception.Message)) }
-    }
+    # Read-only group added in 1.4; if it stops on something unexpected, that becomes a check, not a crash.
+    # 1.6.0 removed the security posture and persistence group: Fettle cleans, it does not harden.
+    try { foreach ($c in @(Get-FettlePerformanceChecks $Ctx $Catalog)) { $checks.Add($c) } }
+    catch { $checks.Add((New-FettleCheck -Status 'info' -Title 'The performance checks stopped early' -Detail $_.Exception.Message)) }
     return $checks.ToArray()
 }
 
@@ -9674,15 +9506,15 @@ function Invoke-FettleSelfTest {
     $types = @($catalog.Items | ForEach-Object { @($_.actions) | ForEach-Object { $_.type } } | Sort-Object -Unique)
     foreach ($t in $types) { Assert-That ($dispatch.ContainsKey($t)) "Invoke-FettleItem handles action type '$t'" }
 
-    # 1.4: every command the catalog runs is on the allowlist, no item writes a denied registry value, and
-    # the hardening preset picks security items only.
+    # 1.4: every command the catalog runs is on the allowlist, and no item writes a denied registry value.
+    # 1.6.0: no item may write WDigest any more, but an undo of a 1.4 to 1.5.3 journal may still put it back.
     foreach ($a in @($catalog.Items | ForEach-Object { @($_.actions) } | Where-Object { $_.type -eq 'command' })) {
         Assert-That (Test-FettleCommandAllowed ([string]$a.file) ([string]$a.args)) "command allowlist has $($a.file) $($a.args)"
     }
     $deniedIds = @(foreach ($it in $catalog.Items) { foreach ($a in @($it.actions)) { if ($a.type -eq 'regvalue' -and (Test-FettleRegValueDenied ([string]$a.path) ([string]$a.name) ([string]$a.kind) $a.value)) { $it.id } } })
     Assert-That ($deniedIds.Count -eq 0) "no catalog item writes a denied registry value ($($deniedIds -join ', '))"
-    $hard = Resolve-FettleSelection -Catalog $catalog -Preset 'hardening'
-    Assert-That ($hard.Count -ge 5 -and @($catalog.Items | Where-Object { $hard.Contains($_.id) -and $_.category -ne 'Security: hardening' }).Count -eq 0) "hardening preset selects security items only ($($hard.Count))"
+    $wdKey = 'HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest'
+    Assert-That ((-not (Test-FettleSystemValueAllowed $wdKey 'UseLogonCredential')) -and ($script:FettleSystemValueRestore -contains ('{0}|{1}' -f $wdKey, 'UseLogonCredential'))) 'WDigest: no item may write it, an undo of an older journal may'
     $safe = Resolve-FettleSelection -Catalog $catalog -Preset 'safe'
     $safeCats = @(@($catalog.Presets | Where-Object { $_.id -eq 'safe' })[0].categories)
     Assert-That ($safe.Count -eq @($catalog.Items | Where-Object { $_.default -and $safeCats -contains $_.category }).Count) 'safe preset = default cleanup items'
@@ -10263,15 +10095,14 @@ $script:FettleCatalogJson = @'
 {
  "schema": "fettle.catalog/1",
  "generated": "2026-11-22",
- "categories": ["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization","Wipe","Debloat: Microsoft apps","Debloat: Third-party & OEM","Debloat: Optional features","Debloat: Ads, AI & telemetry","Security: hardening"],
+ "categories": ["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization","Wipe","Debloat: Microsoft apps","Debloat: Third-party & OEM","Debloat: Optional features","Debloat: Ads, AI & telemetry"],
  "presets": [
   {"id":"safe","name":"Safe cleanup","description":"Pre-checked cleanup items only: regenerating caches and temp files. No apps removed, no settings changed.","rule":"default","categories":["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization"]},
   {"id":"deep","name":"Deep cleanup","description":"Safe cleanup plus servicing cleanup, shader caches, logs and Disk Cleanup extras.","rule":"default","categories":["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization"],"add":["wu.download","wu.cleanmgr.update","wu.componentcleanup","sys.d3dscache","sys.gpu.nvidia","sys.gpu.amd","sys.gpu.intel","sys.cleanmgr.syncfiles","sys.cleanmgr.contentindexer","sys.cleanmgr.dpf","log.cbs","log.windowsupdate","sto.cleanmgr.upgradelogs","sto.cleanmgr.upgradediscarded","sto.cleanmgr.resetlogs"]},
   {"id":"privacy","name":"Privacy sweep","description":"Usage traces in Explorer, shell and browsers. Includes items that destroy forensic artifacts.","ids":["exp.recentdocs","exp.jumplists","exp.runmru","exp.typedpaths","exp.search","exp.dialogmru","exp.othermru","exp.userassist","exp.muicache","exp.clipboard","exp.activity","log.psreadline","log.rdp","sys.thumbcache","browser.edge.history","browser.chrome.history","browser.brave.history","browser.vivaldi.history","browser.firefox.formhistory","browser.firefox.sessions"]},
   {"id":"debloat","name":"Debloat (recommended)","description":"Pre-checked Microsoft consumer, retired and sponsored game apps, plus stopping sponsored reinstalls.","rule":"default","categories":["Debloat: Microsoft apps","Debloat: Third-party & OEM"],"add":["ads.silentinstall","ads.suggestions"]},
   {"id":"network","name":"Network repair","description":"DNS, ARP and NetBIOS caches plus Winsock and TCP/IP resets (reboot needed).","ids":["net.dns","net.arp","net.netbios","net.winsock","net.tcpip"]},
-  {"id":"repair","name":"System repair","description":"DISM RestoreHealth, SFC, icon and font cache rebuilds, Store cache reset.","ids":["rep.dism","rep.sfc","rep.iconcache","rep.fontcache","rep.store"]},
-  {"id":"hardening","name":"Security hardening","description":"Low-risk hardening that leaves everyday use alone: AutoRun and LLMNR off, risky leftovers removed, PowerShell and process command-line logging on, Remote Assistance off, and Defender blocking potentially unwanted apps and vulnerable driver drops.","ids":["sec.autorun.off","sec.llmnr.off","sec.alwaysinstallelevated.remove","sec.wdigest.remove","sec.psscriptblocklogging.on","sec.cmdline.audit.on","sec.remoteassistance.off","sec.pua.on","sec.asr.drivers"]}
+  {"id":"repair","name":"System repair","description":"DISM RestoreHealth, SFC, icon and font cache rebuilds, Store cache reset.","ids":["rep.dism","rep.sfc","rep.iconcache","rep.fontcache","rep.store"]}
  ],
  "protectedAppx": ["Microsoft.AAD.BrokerPlugin","Microsoft.AV1VideoExtension","Microsoft.AccountsControl","Microsoft.BioEnrollment","Microsoft.CredDialogHost","Microsoft.DesktopAppInstaller","Microsoft.ECApp","Microsoft.HEIFImageExtension","Microsoft.HEVCVideoExtension","Microsoft.LockApp","Microsoft.MPEG2VideoExtension","Microsoft.MicrosoftEdge","Microsoft.MicrosoftEdge.Stable","Microsoft.MicrosoftEdgeDevToolsClient","Microsoft.NET.Native*","Microsoft.RawImageExtension","Microsoft.SecHealthUI","Microsoft.Services.Store.Engagement","Microsoft.StorePurchaseApp","Microsoft.UI.Xaml*","Microsoft.VCLibs*","Microsoft.VP9VideoExtensions","Microsoft.WebMediaExtensions","Microsoft.WebpImageExtension","Microsoft.WidgetsPlatformRuntime*Dependency*","Microsoft.Win32WebViewHost","Microsoft.Windows.Apprep.ChxApp","Microsoft.Windows.AssignedAccessLockApp","Microsoft.Windows.CapturePicker","Microsoft.Windows.CloudExperienceHost","Microsoft.Windows.ContentDeliveryManager","Microsoft.Windows.NarratorQuickStart","Microsoft.Windows.OOBENetworkCaptivePortal","Microsoft.Windows.OOBENetworkConnectionFlow","Microsoft.Windows.ParentalControls","Microsoft.Windows.PeopleExperienceHost","Microsoft.Windows.PinningConfirmationDialog","Microsoft.Windows.Search","Microsoft.Windows.SecureAssessmentBrowser","Microsoft.Windows.ShellExperienceHost","Microsoft.Windows.StartMenuExperienceHost","Microsoft.Windows.XGpuEjectDialog","Microsoft.WindowsAppRuntime*","Microsoft.WindowsAppRuntime.CBS*","Microsoft.WindowsStore","Microsoft.WindowsTerminal.Preview*","Microsoft.Winget.Platform.Source","Microsoft.Winget.Source","Microsoft.XboxGameCallableUI","MicrosoftWindows.Client.CBS","MicrosoftWindows.Client.Core","MicrosoftWindows.Client.WebExperience*Dependency*","MicrosoftWindows.LKG*","MicrosoftWindows.UndockedDevKit","NcsiUwpApp","WinStore","windows.immersivecontrolpanel"],
  "items": [
@@ -10709,19 +10540,7 @@ $script:FettleCatalogJson = @'
   {"id":"ads.chrome.securedns","category":"Debloat: Ads, AI & telemetry","group":"Google Chrome","name":"Keep Secure DNS on in Chrome (policy)","description":"DnsOverHttpsMode = automatic. Chrome turns Secure DNS off when it finds any enterprise policy, so setting any Chrome policy (such as the on-device AI item) turns it off; this restores the automatic upgrade to DNS-over-HTTPS.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%LOCALAPPDATA%\\Google\\Chrome\\User Data"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Google\\Chrome","name":"DnsOverHttpsMode","kind":"String","value":"automatic","defaultUser":false}],"sources":["https://blog.chromium.org/2020/05/a-safer-and-more-private-browsing-DoH.html","https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/dnsoverhttpsmode"],"evidence":"inference","notes":"Chromium shares the policy name and values with Edge, whose page is cited for them. Leave this off on networks that need plain DNS."},
   {"id":"ads.brave.features","category":"Debloat: Ads, AI & telemetry","group":"Brave","name":"Turn off Brave Rewards, Wallet, VPN, Leo and News (policy)","description":"BraveRewardsDisabled = 1, BraveWalletDisabled = 1, BraveVPNDisabled = 1, BraveAIChatEnabled = 0 (Leo AI chat) and BraveNewsDisabled = 1.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"reduces-background","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"BraveRewardsDisabled","kind":"DWord","value":1,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"BraveWalletDisabled","kind":"DWord","value":1,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"BraveVPNDisabled","kind":"DWord","value":1,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"BraveAIChatEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"BraveNewsDisabled","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://support.brave.app/hc/en-us/articles/360039248271"],"evidence":"inference","notes":"Brave documents the value names, that the registry works on Windows Home, and the Software\\Policies\\BraveSoftware\\Brave key; HKLM is where Chromium reads machine policy. Any Brave policy makes Brave show it is managed by your organization and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Brave\" to keep it."},
   {"id":"ads.brave.statsping","category":"Debloat: Ads, AI & telemetry","group":"Brave","name":"Stop Brave's usage ping (policy)","description":"BraveStatsPingEnabled = 0: Brave stops its lightweight daily heartbeat ping.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"BraveStatsPingEnabled","kind":"DWord","value":0,"defaultUser":false}],"sources":["https://support.brave.app/hc/en-us/articles/360039248271"],"evidence":"inference","notes":"Brave documents the value names, that the registry works on Windows Home, and the Software\\Policies\\BraveSoftware\\Brave key; HKLM is where Chromium reads machine policy. Any Brave policy makes Brave show it is managed by your organization and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Brave\" to keep it."},
-  {"id":"ads.brave.securedns","category":"Debloat: Ads, AI & telemetry","group":"Brave","name":"Keep Secure DNS on in Brave (policy)","description":"DnsOverHttpsMode = automatic, the Chromium policy Brave inherits: restores the automatic upgrade to DNS-over-HTTPS that any Brave policy turns off.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"DnsOverHttpsMode","kind":"String","value":"automatic","defaultUser":false}],"sources":["https://blog.chromium.org/2020/05/a-safer-and-more-private-browsing-DoH.html","https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/dnsoverhttpsmode"],"evidence":"inference","notes":"Leave this off on networks that need plain DNS, such as company DNS filtering or split DNS."},
-  {"id":"sec.autorun.off","category":"Security: hardening","group":"Removable media","name":"Turn off AutoRun on every drive","description":"Sets the AutoRun policy so that Windows runs nothing from an autorun.inf file on any type of drive (NoDriveTypeAutoRun = 0xFF), as the Windows 11 STIG requires. Drives still open normally.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer","name":"NoDriveTypeAutoRun","kind":"DWord","value":255}],"sources":["https://www.stigviewer.com/stigs/microsoft_windows_11/2026-05-19/finding/V-253388","https://support.microsoft.com/kb/2328787"],"evidence":"verified","notes":"Mitigates ATT&CK T1091 (replication through removable media). KB2328787: 0xFF also stops the HotStart buttons some older PCs have. Undo puts the previous value back."},
-  {"id":"sec.llmnr.off","category":"Security: hardening","group":"Network name resolution","name":"Turn off multicast name resolution (LLMNR)","description":"Turns off LLMNR by policy (EnableMulticast = 0). Attackers on the same network answer LLMNR queries to capture password hashes. Names then resolve through DNS; on a network without local DNS names, reach other PCs by their full name or IP address.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient","name":"EnableMulticast","kind":"DWord","value":0}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-dnsclient"],"evidence":"verified","notes":"Mitigates ATT&CK T1557.001. Part of the Windows security baseline and CIS Level 1. NetBIOS over TCP/IP is a separate, per-adapter setting that Fettle does not change."},
-  {"id":"sec.alwaysinstallelevated.remove","category":"Security: hardening","group":"Privilege escalation","name":"Remove the AlwaysInstallElevated policy","description":"Deletes the computer-wide AlwaysInstallElevated value. When it and the per-user value are both 1, every Windows Installer package runs with full rights, which Microsoft says amounts to full administrative rights. Shown only when the value exists.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer","name":"AlwaysInstallElevated","kind":"Delete","value":null}],"sources":["https://learn.microsoft.com/en-us/windows/win32/msi/alwaysinstallelevated"],"evidence":"verified","notes":"Undo puts the value back."},
-  {"id":"sec.wdigest.remove","category":"Security: hardening","group":"Credential theft","name":"Stop WDigest keeping passwords in memory","description":"Deletes UseLogonCredential, so WDigest goes back to the Windows 8.1 and later default of not keeping sign-in passwords in memory. Attackers set it to 1 to read passwords out of LSASS. Shown only when the value exists; takes effect at the next restart.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["reboot"],"attack":[],"os":{"min":9600,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest","name":"UseLogonCredential","kind":"Delete","value":null,"allowSystemKey":true}],"sources":["https://support.microsoft.com/help/2871997"],"evidence":"verified","notes":"Counters ATT&CK T1003.001 after T1112. The only value under HKLM\\SYSTEM besides ClearPageFileAtShutdown that a catalog item may change."},
-  {"id":"sec.psscriptblocklogging.on","category":"Security: hardening","group":"Logging","name":"Log the PowerShell code that runs (script block logging)","description":"Turns on PowerShell script block logging by policy: event 4104 in Microsoft-Windows-PowerShell/Operational records the code Windows PowerShell runs, including code that was obfuscated. Scripts that contain secrets end up in the log, which is why Microsoft recommends Protected Event Logging with it.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging","name":"EnableScriptBlockLogging","kind":"DWord","value":1}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowspowershell","https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_logging_windows"],"evidence":"verified","notes":"Visibility for ATT&CK T1059.001. PowerShell 7 reads its own policy key (PowerShellCore) unless told to use this one."},
-  {"id":"sec.cmdline.audit.on","category":"Security: hardening","group":"Logging","name":"Record process command lines (event 4688)","description":"Turns on the Audit Process Creation subcategory and includes each new process's command line in event 4688 in the Security log. Expect more Security log events, and remember that command lines can contain passwords people type into them.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit","name":"ProcessCreationIncludeCmdLine_Enabled","kind":"DWord","value":1},{"type":"command","file":"auditpol.exe","args":"/set /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030} /success:enable","okCodes":[0],"timeoutMin":2}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-auditsettings","https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/audit-process-creation","https://learn.microsoft.com/en-us/windows/win32/secauthz/auditing-constants"],"evidence":"verified","notes":"auditpol sets the subcategory by its GUID, so it works in every Windows language. Undo takes the command-line value back but leaves the audit subcategory on (auditpol /set /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030} /success:disable turns it off). A domain audit policy overrides the local one."},
-  {"id":"sec.remoteassistance.off","category":"Security: hardening","group":"Remote access","name":"Turn off Solicited Remote Assistance","description":"Turns off Remote Assistance invitations by policy (fAllowToGetHelp = 0), so nobody can be invited to view or control this PC that way. The Windows 11 STIG rates this high.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services","name":"fAllowToGetHelp","kind":"DWord","value":0}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-remoteassistance","https://www.stigviewer.com/stigs/microsoft_windows_11/2026-05-19/finding/V-253382"],"evidence":"verified","notes":null},
-  {"id":"sec.smbguest.off","category":"Security: hardening","group":"Network shares","name":"Refuse insecure guest sign-ins to file shares","description":"Stops the SMB client from signing in as a guest to shares that do not check passwords (AllowInsecureGuestAuth = 0). Some older NAS boxes and routers only offer guest shares; after this they ask for an account, or stop working until you set one up. Windows already refuses guest sign-ins on Enterprise and Education.","kind":"configure","risk":"moderate","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":17134,"max":null},"editions":["Professional","Enterprise","Education","IoTEnterprise"],"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\LanmanWorkstation","name":"AllowInsecureGuestAuth","kind":"DWord","value":0}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-lanmanworkstation","https://learn.microsoft.com/en-us/windows-server/storage/file-server/enable-insecure-guest-logons-smb2-and-smb3","https://techcommunity.microsoft.com/blog/filecab/smb-insecure-guest-auth-now-off-by-default-in-windows-insider-pro-editions/3715014"],"evidence":"verified","notes":"Microsoft documents the policy for Pro, Enterprise, Education and IoT Enterprise, so Fettle hides it on Home."},
-  {"id":"sec.asr.drivers","category":"Security: hardening","group":"Microsoft Defender attack surface reduction","name":"Block apps from saving vulnerable signed drivers (attack surface reduction)","description":"Turns on, in block mode, the ASR rule that stops apps from writing vulnerable signed drivers to disk. It does not stop drivers already on the PC from loading; the vulnerable driver blocklist does that. One of Microsoft's standard protection rules. Needs Microsoft Defender Antivirus as the active antivirus; with another antivirus, or Defender in passive mode, it does nothing.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":16299,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR","name":"ExploitGuard_ASR_Rules","kind":"DWord","value":1},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules","name":"56a863a9-875e-4185-98a7-b882c64b5ce5","kind":"String","value":"1"}],"sources":["https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference","https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-deployment","https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction","https://www.stigviewer.com/stigs/microsoft_defender_antivirus/2026-05-08/finding/V-278655"],"evidence":"verified","notes":"Written the way the Group Policy setting \"Configure Attack Surface Reduction rules\" writes it: the rule GUID set to 1 (block) under ASR\\Rules, and ExploitGuard_ASR_Rules = 1 one key up. Microsoft says not to set the same rule through both Group Policy and Intune."},
-  {"id":"sec.asr.wmi","category":"Security: hardening","group":"Microsoft Defender attack surface reduction","name":"Block persistence through WMI event subscriptions (attack surface reduction)","description":"Turns on, in block mode, the ASR rule that stops WMI event subscriptions from being used to run code at every event. Microsoft: if Configuration Manager manages this PC, do not turn this rule on any other way, because its client relies heavily on WMI. Needs Microsoft Defender Antivirus as the active antivirus; with another antivirus, or Defender in passive mode, it does nothing.","kind":"configure","risk":"moderate","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":18362,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR","name":"ExploitGuard_ASR_Rules","kind":"DWord","value":1},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules","name":"e6db77e5-3df2-4cf1-b95a-636979351e5b","kind":"String","value":"1"}],"sources":["https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference","https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-deployment","https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction","https://www.stigviewer.com/stigs/microsoft_defender_antivirus/2026-05-08/finding/V-278652"],"evidence":"verified","notes":"Written the way the Group Policy setting \"Configure Attack Surface Reduction rules\" writes it: the rule GUID set to 1 (block) under ASR\\Rules, and ExploitGuard_ASR_Rules = 1 one key up. Microsoft says not to set the same rule through both Group Policy and Intune. Counters ATT&CK T1546.003."},
-  {"id":"sec.asr.lsass","category":"Security: hardening","group":"Microsoft Defender attack surface reduction","name":"Block credential stealing from LSASS (attack surface reduction)","description":"Turns on, in block mode, the ASR rule that blocks access to the memory of lsass.exe. Microsoft: not needed when LSA protection is on, it logs many harmless audit events, and Quest Dirsync Password Sync has a known problem with it. Needs Microsoft Defender Antivirus as the active antivirus; with another antivirus, or Defender in passive mode, it does nothing.","kind":"configure","risk":"moderate","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":17134,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR","name":"ExploitGuard_ASR_Rules","kind":"DWord","value":1},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules","name":"9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2","kind":"String","value":"1"}],"sources":["https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference","https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-deployment","https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction","https://www.stigviewer.com/stigs/microsoft_defender_antivirus/2026-05-08/finding/V-278648"],"evidence":"verified","notes":"Written the way the Group Policy setting \"Configure Attack Surface Reduction rules\" writes it: the rule GUID set to 1 (block) under ASR\\Rules, and ExploitGuard_ASR_Rules = 1 one key up. Microsoft says not to set the same rule through both Group Policy and Intune. Counters ATT&CK T1003.001."},
-  {"id":"sec.pua.on","category":"Security: hardening","group":"Microsoft Defender","name":"Block potentially unwanted apps (Defender)","description":"Sets Microsoft Defender Antivirus to block potentially unwanted applications (adware, bundled installers and similar) by policy, as the Defender STIG requires. Needs Microsoft Defender Antivirus as the active antivirus; with another antivirus, or Defender in passive mode, it does nothing.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender","name":"PUAProtection","kind":"DWord","value":1}],"sources":["https://learn.microsoft.com/en-us/defender-endpoint/detect-block-potentially-unwanted-apps-microsoft-defender-antivirus","https://www.stigviewer.com/stigs/microsoft_defender_antivirus/2022-04-08/finding/V-213426"],"evidence":"verified","notes":null}
+  {"id":"ads.brave.securedns","category":"Debloat: Ads, AI & telemetry","group":"Brave","name":"Keep Secure DNS on in Brave (policy)","description":"DnsOverHttpsMode = automatic, the Chromium policy Brave inherits: restores the automatic upgrade to DNS-over-HTTPS that any Brave policy turns off.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave","name":"DnsOverHttpsMode","kind":"String","value":"automatic","defaultUser":false}],"sources":["https://blog.chromium.org/2020/05/a-safer-and-more-private-browsing-DoH.html","https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/dnsoverhttpsmode"],"evidence":"inference","notes":"Leave this off on networks that need plain DNS, such as company DNS filtering or split DNS."}
  ]
 }
 '@
@@ -10998,10 +10817,6 @@ $script:FettleTestCorpusJson = @'
   {"id":"bloat.win32.ms.pchealthcheck","applies":["old-build-no-reset","pwsh7-no-appx","win10-22h2-home","win10-22h2-pro","win10-ltsc-2021","win11-23h2-home","win11-24h2-ent","win11-24h2-home-sl","win11-24h2-iot-ltsc","win11-24h2-pro","win11-24h2-proworkstation","win11-25h2-edu"]},
   {"id":"bloat.ms.bingnews","applies":["old-build-no-reset","win10-22h2-home","win10-22h2-pro","win10-ltsc-2021","win11-23h2-home","win11-24h2-ent","win11-24h2-home-sl","win11-24h2-iot-ltsc","win11-24h2-pro","win11-24h2-proworkstation","win11-25h2-edu"]},
   {"id":"feat.cap.wmic","applies":["old-build-no-reset","pwsh7-no-appx","win10-22h2-home","win10-22h2-pro","win10-ltsc-2021","win11-23h2-home","win11-24h2-ent","win11-24h2-home-sl","win11-24h2-iot-ltsc","win11-24h2-pro","win11-24h2-proworkstation","win11-25h2-edu"]},
-  {"id":"sec.smbguest.off","applies":["old-build-no-reset","pwsh7-no-appx","win10-22h2-pro","win10-ltsc-2021","win11-24h2-ent","win11-24h2-iot-ltsc","win11-24h2-pro","win11-24h2-proworkstation","win11-25h2-edu"]},
-  {"id":"sec.asr.wmi","applies":["old-build-no-reset","pwsh7-no-appx","win10-22h2-home","win10-22h2-pro","win10-ltsc-2021","win11-23h2-home","win11-24h2-ent","win11-24h2-home-sl","win11-24h2-iot-ltsc","win11-24h2-pro","win11-24h2-proworkstation","win11-25h2-edu"]},
-  {"id":"sec.wdigest.remove","applies":["old-build-no-reset","pwsh7-no-appx","win10-22h2-home","win10-22h2-pro","win10-ltsc-2021","win11-23h2-home","win11-24h2-ent","win11-24h2-home-sl","win11-24h2-iot-ltsc","win11-24h2-pro","win11-24h2-proworkstation","win11-25h2-edu","win81-core","win81-pro"]},
-  {"id":"sec.autorun.off","applies":["old-build-no-reset","pwsh7-no-appx","win10-22h2-home","win10-22h2-pro","win10-ltsc-2021","win11-23h2-home","win11-24h2-ent","win11-24h2-home-sl","win11-24h2-iot-ltsc","win11-24h2-pro","win11-24h2-proworkstation","win11-25h2-edu"]},
   {"id":"app.dev.npm","applies":"all"}
  ],
  "fixHintCases": [
@@ -11509,19 +11324,6 @@ $script:FettleIssuesJson = @'
   {"id":"os-out-of-support","phase":"doctor","title":"This Windows version no longer gets security updates","fix":"Fettle runs, but no cleanup makes an unsupported Windows safe to use online. Plan a move to a supported version.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://learn.microsoft.com/en-us/lifecycle/products/windows-7","https://learn.microsoft.com/en-us/lifecycle/products/windows-81"]},
   {"id":"managed-device","phase":"doctor","title":"Your organization manages this PC","fix":"Policy items can be overwritten at the next policy refresh. Check with IT before changing policies here.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"controlled-folder-access","phase":"doctor","title":"Controlled folder access is on","fix":"It does not trust PowerShell, so it can stop Fettle changing files in protected folders such as Documents and the Desktop. Blocks appear in Windows Security > Protection history. The only way through is adding PowerShell as an allowed app, which lets every script through, so decide that with whoever manages the PC.","match":{"codes":[],"text":["controlled folder access"],"counters":[]},"note":null,"evidence":"verified","sources":["https://learn.microsoft.com/defender-endpoint/controlled-folders","https://learn.microsoft.com/en-us/defender-endpoint/enable-controlled-folders","https://learn.microsoft.com/en-us/defender-endpoint/controlled-folder-access-overview"]},
-  {"id":"secure-boot-certificates","phase":"doctor","title":"Secure Boot has not moved to the 2023 certificates yet","fix":"Install the latest Windows updates and your PC maker's firmware updates, and keep the scheduled task \\Microsoft\\Windows\\PI\\Secure-Boot-Update enabled. The PC keeps starting either way, but without the 2023 certificates it gets no new boot-level protections.","match":{"codes":[],"text":[],"counters":[]},"note":"The KEK CA 2011 and UEFI CA 2011 certificates expired on June 24 and June 27, 2026 and the Windows Production PCA 2011 on October 19, 2026; the PC still starts (KB5132953). -Doctor reads UEFICA2023Status under HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\Servicing.","evidence":"verified","sources":["https://support.microsoft.com/help/5062710","https://support.microsoft.com/help/5068202","https://support.microsoft.com/help/5085046","https://support.microsoft.com/help/5132953"]},
-  {"id":"secure-boot-off","phase":"doctor","title":"Secure Boot is off","fix":"Turn Secure Boot on in the PC's UEFI firmware settings (the maker's manual shows how). If BitLocker protects the system drive, suspend it first, or have the recovery key ready.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/powershell/module/secureboot/confirm-securebootuefi"]},
-  {"id":"memory-integrity-off","phase":"doctor","title":"Memory integrity is not running","fix":"Turn it on in Windows Security > Device security > Core isolation if your drivers allow it; Windows lists any driver that stops it. Microsoft notes it can cost some performance in games.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity","https://support.microsoft.com/en-us/topic/a255f612-2949-4373-a566-ff6f3f474613"]},
-  {"id":"driver-blocklist-off","phase":"doctor","title":"The vulnerable driver blocklist is turned off","fix":"Turn the Microsoft Vulnerable Driver Blocklist back on in Windows Security > Device security > Core isolation, then restart.","match":{"codes":[],"text":[],"counters":[]},"note":"Microsoft documents the Windows Security switch; the registry value -Doctor reads (VulnerableDriverBlocklistEnable under CI\\Config) comes from community guides, so only an explicit 0 is reported.","evidence":"inference","sources":["https://support.microsoft.com/help/5020779","https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/microsoft-recommended-driver-block-rules"]},
-  {"id":"lsa-protection","phase":"doctor","title":"LSA protection is not set","fix":"Follow Microsoft's guide to added LSA protection: audit first (unsigned LSA plug-ins stop loading), then turn it on with RunAsPPL or, on Windows 11, in Windows Security. Recent Windows 11 installs may have it on already.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection"]},
-  {"id":"defender-off","phase":"doctor","title":"Microsoft Defender is not fully on","fix":"Unless another antivirus replaces it, turn real-time protection and tamper protection back on in Windows Security > Virus & threat protection > Manage settings, and update the signatures.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/powershell/module/defender/get-mpcomputerstatus","https://learn.microsoft.com/en-us/defender-endpoint/prevent-changes-to-security-settings-with-tamper-protection"]},
-  {"id":"defender-exclusions","phase":"doctor","title":"Microsoft Defender has exclusions","fix":"Review them in Windows Security > Virus & threat protection > Manage settings > Exclusions. Attackers add exclusions to hide malware (ATT&CK T1562.001), so remove any you do not recognise.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://attack.mitre.org/techniques/T1562/001/"]},
-  {"id":"firewall-off","phase":"doctor","title":"Windows Firewall is off for a network profile","fix":"Turn it back on in Windows Security > Firewall & network protection, unless another firewall replaces it.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallprofile"]},
-  {"id":"uac-weakened","phase":"doctor","title":"User Account Control is weakened","fix":"Set it back to the default in Control Panel > User Accounts > Change User Account Control settings. With EnableLUA at 0 UAC is off entirely, and changing it back needs a restart.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/settings-and-configuration"]},
-  {"id":"bitlocker-off","phase":"doctor","title":"BitLocker does not protect the system drive","fix":"Turn on BitLocker (Pro and above) or Device encryption (Home, on supported hardware), and keep the recovery key somewhere other than this PC.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/"]},
-  {"id":"always-install-elevated","phase":"doctor","title":"AlwaysInstallElevated is set","fix":"Select the item that removes the AlwaysInstallElevated policy, or delete the value under HKLM and HKCU\\Software\\Policies\\Microsoft\\Windows\\Installer. Microsoft says it amounts to full administrative rights for anyone who can run an installer.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/msi/alwaysinstallelevated"]},
-  {"id":"wdigest-on","phase":"doctor","title":"WDigest keeps passwords in memory","fix":"Select the WDigest item (or delete UseLogonCredential under HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest), then restart.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://support.microsoft.com/help/2871997"]},
-  {"id":"persistence-review","phase":"doctor","title":"A place Windows starts programs from needs a look","fix":"Check each entry: some tools set these on purpose (Process Explorer replaces Task Manager this way), but malware uses the same places. Sysinternals Autoruns shows them all, with signatures.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns","https://attack.mitre.org/techniques/T1546/012/","https://attack.mitre.org/techniques/T1547/004/"]},
   {"id":"low-disk-space","phase":"doctor","title":"The system drive is almost full","fix":"Free some space: Fettle's cache items, Storage Sense (Settings > System > Storage) or moving files elsewhere. Microsoft notes that low disk space can slow a PC down.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://support.microsoft.com/en-us/help/4002019"]},
   {"id":"startup-apps","phase":"doctor","title":"Many apps start when you sign in","fix":"Turn off the ones you do not need in Task Manager > Startup apps, or select them under Fettle's Startup apps.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://support.microsoft.com/en-us/help/4002019"]},
   {"id":"long-uptime","phase":"doctor","title":"Windows has not restarted for a while","fix":"Restart Windows so updates finish installing; Microsoft lists restarting among its performance tips.","match":{"codes":[],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://support.microsoft.com/en-us/help/4002019"]},
