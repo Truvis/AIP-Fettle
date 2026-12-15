@@ -2,16 +2,16 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.5.2 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+Version 1.5.3 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
 
 ![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
 
 <sub>Preview rendered from the XAML layout and the item data in `Fettle.ps1`; see [About the screenshots](#about-the-screenshots).</sub>
 
 > [!WARNING]
-> **No PowerShell has executed this version yet.** It was written and checked statically where PowerShell could not
-> run (see [Development](#development) for what those checks cover). Run `-SelfTest`, then `-Analyze`, before you
-> trust `-Run` on a machine you care about, and try it in a virtual machine first.
+> **Only `-SelfTest` and `-Analyze` have run on Windows so far**, on one Windows 11 PC, under Windows PowerShell 5.1
+> and PowerShell 7.7 (REFERENCE.md section 9.10). `-Run`, `-Restore` and the window have not. Run `-SelfTest`, then
+> `-Analyze`, before you trust `-Run` on a machine you care about, and try it in a virtual machine first.
 
 ## Contents
 
@@ -70,7 +70,7 @@ value is already set. The window says how many items apply and why the rest are 
   is based on and rates its own evidence (144 verified, 279 community, 24 inference). `REFERENCE.md` holds the
   research behind every item.
 - **Dry run first, by design.** `-Analyze`, or the window's **Analyze (dry run)** button, reports what a run would
-  delete or change, and how much, without touching anything.
+  delete or change, and how much, without changing anything on the PC (it writes only its own log and report).
 - **Undo for what can be undone.** Registry values and keys, service start types, scheduled tasks, the hosts file,
   the page file setting, Local Group Policy and more are journaled during the run; `-Restore` replays the journal in
   reverse. A restore point is made first when a run changes settings or apps.
@@ -81,13 +81,13 @@ value is already set. The window says how many items apply and why the rest are 
 - **Honest about risk.** Items are rated safe, low, moderate or high. Items that destroy forensic evidence are
   skipped unless you explicitly acknowledge them, and 38 items are mapped to MITRE ATT&CK so defenders know what
   they overlap with.
-- **Tells you how to fix a failure.** 71 known issues (DISM waiting for a restart, apps Windows refuses to remove,
+- **Tells you how to fix a failure.** 72 known issues (DISM waiting for a restart, apps Windows refuses to remove,
   files in use, access denied and more) are matched against every failed, partial or skipped item, and each match
   prints its fix.
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
-- **Tested against a reference.** A Python reference implementation and a shared corpus of 570 test cases hold the
-  PowerShell engine to the same answers, and a mutation test plants 205 bugs to prove the checks catch them.
+- **Tested against a reference.** A Python reference implementation and a shared corpus of 572 test cases hold the
+  PowerShell engine to the same answers, and a mutation test plants 215 bugs to prove the checks catch them.
 
 ## Screenshots
 
@@ -131,7 +131,8 @@ Typing in **Filter** expands every match. The details pane shows the item's risk
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for this commit.
+The four checks in `dev/` run without PowerShell. This is their real output for 1.5.2, on Linux; the results for
+1.5.3, on Windows, are in the table under [Development](#development).
 
 ![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 570 of 570 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 205 of 205 planted bugs caught](docs/images/dev-checks.png)
 
@@ -215,11 +216,11 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 |---|---|:---:|
 | *(none)* or `-Gui` | Opens the window with the Safe items pre-selected | When you click Run |
 | `-List` | Lists the items that apply here and why the rest are hidden; add `-All` for every item | No |
-| `-Analyze` | Dry run of the selection: what would be deleted or changed, and how much | No |
+| `-Analyze` | Dry run of the selection: what would be deleted or changed, and how much | No (writes only its own `fettle.log` and `report.json`) |
 | `-Run` | Runs the selection; asks for confirmation unless `-Force` | Yes |
 | `-Restore <run folder>` | Undoes a run from its journal | Yes |
 | `-Doctor` | Checks the PC for the conditions behind known problems, plus security posture, and prints each fix | No |
-| `-SelfTest` | Runs the built-in tests; parts 1 to 6 also run under `pwsh` on macOS and Linux | No (temporary files and a throwaway HKCU key, both deleted) |
+| `-SelfTest` | Runs the built-in tests; parts 1 to 6 also run under `pwsh` on macOS and Linux | No (temporary files and a throwaway HKCU key, both deleted; it creates `...\Fettle\runs` if missing, for the doctor's write check, and its log stays in `...\Fettle\selftest`) |
 | `-BugReport` | Packages the newest run, redacted, with the doctor results and a `BUG.md` | No |
 | `-ExportCatalog <file.csv>` | Writes every item to a CSV file | No |
 
@@ -284,13 +285,17 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 **Exit codes:** 0 success; 1 failed or partial items, a failed self-test, a failed `-Doctor` check or an unexpected
 error; 2 usage or precondition error.
 
-**Files:** every run writes `fettle.log`, `report.json`, `journal.json`, registry exports and event log archives
-under `%LOCALAPPDATA%\Fettle\runs\<timestamp>-<mode>`. Self-test logs go to `...\Fettle\selftest`, crash logs to
-`...\Fettle\crash`, bug reports to `...\Fettle\bugreports`.
+**Files:** every run and analysis writes `fettle.log` and `report.json` under
+`%LOCALAPPDATA%\Fettle\runs\<timestamp>-<mode>`. A run also writes `journal.json` (empty when nothing was
+journaled), the output of each Windows tool it starts (`proc\`) and the backups its items need: registry exports,
+event log archives, the hosts file, Local Group Policy and moved shortcuts. `-Restore` writes `fettle.log` and the
+output of the tools it starts in a `<timestamp>-restore` folder. Self-test logs go to `...\Fettle\selftest`, crash
+logs to `...\Fettle\crash`, bug reports to `...\Fettle\bugreports`.
 
 ## How it keeps you safe
 
-- **Dry run first.** `-Analyze`, or the window's Analyze button, changes nothing and reports counts and sizes.
+- **Dry run first.** `-Analyze`, or the window's Analyze button, changes nothing on the PC and reports counts and
+  sizes; it writes only its own log and report.
 - **Path guardrails.** No recursion at or above drive roots, Windows, Program Files, ProgramData, Users, profile
   roots or the user's document folders; system internals are off limits; links and junctions are never followed,
   and every delete goes through a handle that Windows has confirmed still points inside the folder being cleaned
@@ -335,7 +340,7 @@ A cleanup tool does several things an intruder also does. Fettle is built so you
 
 ## When something goes wrong
 
-A failed, partial or skipped item that matches one of the 71 known issues gets a `fix:` line in the console, the
+A failed, partial or skipped item that matches one of the 72 known issues gets a `fix:` line in the console, the
 window, `fettle.log` and `report.json`. `-Doctor` checks the PC for those conditions before anything runs. An
 unexpected error writes a crash log to `%LOCALAPPDATA%\Fettle\crash`.
 
@@ -348,7 +353,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.5.2): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.5.3): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -367,12 +372,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.5.2 |
+| Tool | What it does | Result for 1.5.3 |
 |---|---|---|
-| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 570/570 corpus cases pass |
+| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 572/572 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 205 bugs, one at a time, and checks that the right check catches each (a few minutes) | 205/205 caught |
+| `mutation_lint.py` | Plants 215 bugs, one at a time, and checks that the right check catches each (a few minutes) | 214/215 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
 | `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |
@@ -393,9 +398,9 @@ Fettle's window is WPF and only runs on Windows, and these images were made on L
 code, filled with the real catalog, for a Windows 11 Pro 24H2 PC run as administrator. Which items apply comes from
 the Python reference (`dev/fettle_ref.py`); detection of installed apps is not simulated, so a real PC will usually
 show fewer items. Fonts and control styling approximate Windows. The catalog chart counts the embedded catalog, and
-the terminal image is the real output of the development checks.
+the terminal image is the real output of the development checks for 1.5.2, on Linux.
 
-Replace the window previews with real captures once Fettle has run on Windows.
+Replace the window previews with real captures once the window has run on Windows.
 
 ## Third-party rules and licence
 
