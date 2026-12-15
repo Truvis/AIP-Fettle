@@ -2,6 +2,14 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.8.1
+
+The window opens. From 1.5.2 to 1.8.0 it stopped with a cast error before it showed, because it stored its state
+in `$script:Gui`, which is the script's `-Gui` switch. Its state now has a name of its own, and a new static rule
+(P3) refuses any assignment to a script parameter through `$script:`. The README's window images are now captures
+on Windows, joined by the app history view, a dry run and the `-Doctor` output, and its warning is gone.
+(REFERENCE.md 9.14)
+
 ## 1.8.0
 
 App history, phase 2. Nine new items, all off by default, clear the history that VLC, Notepad++, LibreOffice,

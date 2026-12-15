@@ -2,17 +2,11 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.8.0 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+Version 1.8.1 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
 
 ![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
 
-<sub>Preview rendered from the XAML layout and the item data in `Fettle.ps1`; see [About the screenshots](#about-the-screenshots).</sub>
-
-> [!WARNING]
-> **Only `-SelfTest`, `-Analyze`, `-Doctor`, `-List` and `-BugReport` have run on Windows so far**, on one Windows 11
-> PC, under Windows PowerShell 5.1 and PowerShell 7.7 (REFERENCE.md sections 9.10 to 9.13). `-Run` has run only on a
-> throwaway test item; `-Restore` and the window have not. Run `-SelfTest`, then
-> `-Analyze`, before you trust `-Run` on a machine you care about, and try it in a virtual machine first.
+<sub>Captured on Windows 11; see [About the screenshots](#about-the-screenshots).</sub>
 
 ## Contents
 
@@ -78,7 +72,7 @@ value is already set. The window says how many items apply and why the rest are 
 - **One file you can read.** No installer, service, driver, updater or account. `Fettle.ps1` is the engine, the
   window, the catalog, the known-issues table and the self-test. Check its SHA-256 and you know exactly what runs.
 - **Every item cites its sources.** Each catalog entry links the Microsoft documentation or community research it
-  is based on and rates its own evidence (144 verified, 279 community, 24 inference). `REFERENCE.md` holds the
+  is based on and rates its own evidence (146 verified, 285 community, 24 inference). `REFERENCE.md` holds the
   research behind every item.
 - **Dry run first, by design.** `-Analyze`, or the window's **Analyze (dry run)** button, reports what a run would
   delete or change, and how much, without changing anything on the PC (it writes only its own log and report).
@@ -98,7 +92,7 @@ value is already set. The window says how many items apply and why the rest are 
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
 - **Tested against a reference.** A Python reference implementation and a shared corpus of 753 test cases hold the
-  PowerShell engine to the same answers, and a mutation test plants 243 bugs to prove the checks catch them.
+  PowerShell engine to the same answers, and a mutation test plants 244 bugs to prove the checks catch them.
 
 ## Screenshots
 
@@ -108,6 +102,29 @@ Typing in **Filter** expands every match. The details pane shows the item's risk
 `irreversible` in red), the ATT&CK technique it overlaps with, what it does, and its sources.
 
 ![The Fettle window filtered on "event log", showing the Clear event logs item marked high risk, admin, irreversible and forensic, mapped to ATT&CK T1070.001](docs/images/window-forensic.png)
+
+### App history: one group per app
+
+With **Show items that do not apply here** ticked, every item appears, and the ones that do not apply are greyed
+with the reason. Each app whose history Fettle clears has its own group under Applications. The VLC item says
+which entries it removes from VLC's settings file and what stays, that it waits while VLC runs, and that it does
+not apply here because VLC is not installed.
+
+![The Fettle window with hidden items shown: Applications lists one group per app, from Microsoft Teams to Notepad++, and the VLC recent media item is selected, greyed as not installed, with its details on the right](docs/images/window-apps.png)
+
+### A dry run
+
+**Analyze (dry run)** walks the selected items and changes nothing. Each item shows what a run would do, here how
+many files and how much space, and the log underneath records every step.
+
+![The Fettle window after Analyze on the Safe cleanup preset: each item shows its result, the current user temp folder 7524 files and 4.14 GB, and the log lists 12 items and 4.38 GB in total](docs/images/window-analyze.png)
+
+### Checking the PC first
+
+`-Doctor` changes nothing. It checks the conditions behind Fettle's known problems and prints a fix for each
+warning or failure. Here it found no restore points, so it says how to turn System Protection on.
+
+![Windows PowerShell running Fettle.ps1 -Doctor: the catalog loads 455 items, Fettle's version and SHA-256, the Windows build, then a list of checks, all OK except a warning that no restore points exist, with its fix](docs/images/doctor.png)
 
 ### What the catalog covers
 
@@ -141,10 +158,10 @@ Typing in **Filter** expands every match. The details pane shows the item's risk
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.8.0, in Git Bash on the Windows test
+The four checks in `dev/` run without PowerShell. This is their real output for 1.8.1, in Git Bash on the Windows test
 PC; the table under [Development](#development) says what each one checks.
 
-![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 753 of 753 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 242 of 243 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 753 of 753 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 243 of 244 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
 ## Quick start
 
@@ -359,7 +376,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.8.0): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.8.1): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -378,12 +395,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.8.0 |
+| Tool | What it does | Result for 1.8.1 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 753/753 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 243 bugs, one at a time, and checks that the right check catches each (a few minutes) | 242/243 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
+| `mutation_lint.py` | Plants 244 bugs, one at a time, and checks that the right check catches each (a few minutes) | 243/244 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
 | `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |
@@ -399,14 +416,11 @@ stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
 
 ## About the screenshots
 
-Fettle's window is WPF and only runs on Windows, and these images were made on Linux, so the two window images are
-**previews, not captures**. They are rendered from the window's XAML layout in `Fettle.ps1` and its tree and details
-code, filled with the real catalog, for a Windows 11 Pro 24H2 PC run as administrator. Which items apply comes from
-the Python reference (`dev/fettle_ref.py`); detection of installed apps is not simulated, so a real PC will usually
-show fewer items. Fonts and control styling approximate Windows. The catalog chart counts the embedded catalog, and
-the terminal image is the real output of the development checks for 1.5.2, on Linux.
-
-Replace the window previews with real captures once the window has run on Windows.
+The window images are captures of Fettle 1.8.1 on the Windows 11 test PC (Enterprise, build 26300), in Windows
+PowerShell 5.1 run as administrator, at 100% display scaling. Each is Fettle's own window only. Its run folders
+were sent outside the user profile with `-LogRoot`, which is the path in the dry-run image. The counts, sizes and
+installed apps are that PC's. The `-Doctor` and development-check images are the real console output of the same
+PC, drawn as images with the colours the console prints. The catalog chart counts the embedded catalog.
 
 ## Third-party rules and licence
 

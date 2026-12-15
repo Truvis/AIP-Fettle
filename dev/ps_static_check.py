@@ -591,6 +591,15 @@ def main():
         a, p = re.search(r'(?i)\$Analyze\b', body), p2_proc.search(body)
         if p and (not a or p.start() < a.start()):
             errors.append(f'line {flat.count(chr(10), 0, start + p.start()) + 1}: P2: {m.group(1)} starts a program before it checks $Analyze; -Analyze must start no program')
+    # P3 (1.8.1): a script parameter is never reassigned through $script:. The parameter's variable lives in script
+    # scope and keeps its type: from 1.5.2 to 1.8.0 the window stored its state in $script:Gui, which is the [switch]
+    # -Gui, so the window failed with a cast error before it ever opened. PowerShell names ignore case.
+    pm = re.search(r'\[CmdletBinding\(\)\]\s*param\((.*?)\n\)', raw, re.S)
+    script_params = sorted(set(re.findall(r'\$(\w+)', pm.group(1)))) if pm else []
+    if script_params:
+        for m in re.finditer(r'(?i)\$script:(' + '|'.join(script_params) + r')\b\s*(?:[-+*/%]?=)(?!=)', flat):
+            errors.append(f'line {flat.count(chr(10), 0, m.start()) + 1}: P3: $script:{m.group(1)} is the script parameter -{m.group(1)}; '
+                          'assigning it something else fails its type, so use another name')
     sm = re.search(r"\$script:FettleSafeFsSource = @'\r?\n(.*?)\r?\n'@", raw, re.S)
     if not sm:
         errors.append('SafeFs C# source here-string not found')
