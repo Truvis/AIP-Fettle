@@ -479,7 +479,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.8.0'
+$script:FettleVersion = '1.8.1'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -9442,7 +9442,7 @@ function Import-FettleWinapp2($Catalog, [string]$Path) {
 #region Window -----------------------------------------------------------------------------------------------
 # WPF front end. Runs on the UI thread and keeps the window responsive by pumping the dispatcher
 # from inside the engine (Ctx.Pump), so no runspaces are needed. Selection state lives in
-# $script:Gui.Sel; the tree is a view of it and is rebuilt when filters change.
+# $script:FettleGui.Sel; the tree is a view of it and is rebuilt when filters change.
 
 $script:FettleXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -9624,14 +9624,14 @@ function Test-FettleVisible($It, [string]$Filter, [int]$MaxRank, [bool]$ShowAll)
 
 # Update-FettleSelCount: Shows how many items are selected.
 function Update-FettleSelCount {
-    $g = $script:Gui
+    $g = $script:FettleGui
     $g.Ui.TxtSelCount.Text = ('{0} selected' -f $g.Sel.Count)
 }
 
 # Update-FettleGroupChecks: Sets every category and group checkbox from the selection.
 #   What:    Checked when every enabled item under it is selected, clear when none is, indeterminate in between.
 function Update-FettleGroupChecks {
-    $g = $script:Gui
+    $g = $script:FettleGui
     foreach ($cb in $g.GroupChecks) {
         $ids = @($cb.Tag)
         $on = 0; $n = 0
@@ -9644,7 +9644,7 @@ function Update-FettleGroupChecks {
 #   count.
 #   Why:     one function for item clicks and for group clicks (a group selects its enabled items only).
 function Set-FettleSelectedMany([string[]]$Ids, [bool]$On) {
-    $g = $script:Gui
+    $g = $script:FettleGui
     foreach ($id in $Ids) {
         if ($On) { [void]$g.Sel.Add($id) } else { [void]$g.Sel.Remove($id) }
         $cb = $g.ItemChecks[$id]
@@ -9657,7 +9657,7 @@ function Set-FettleSelectedMany([string[]]$Ids, [bool]$On) {
 # New-FettleGroupHeader: A category or group header for the tree: a checkbox for the enabled items under it, and the
 #   title with a count.
 function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold) {
-    $g = $script:Gui
+    $g = $script:FettleGui
     $sp = New-Object Windows.Controls.StackPanel
     $sp.Orientation = 'Horizontal'
     $cb = New-Object Windows.Controls.CheckBox
@@ -9677,7 +9677,7 @@ function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold) {
 #            irreversible, forensic, reboot, sign-out) and a status column: why it is hidden, "needs administrator",
 #            "checked when you analyze", and later the result of the run (OnItemStatus).
 function New-FettleItemNode($It) {
-    $g = $script:Gui
+    $g = $script:FettleGui
     $dp = New-Object Windows.Controls.DockPanel
     $dp.LastChildFill = $true
     $cb = New-Object Windows.Controls.CheckBox
@@ -9721,7 +9721,7 @@ function New-FettleItemNode($It) {
 #   What:    Checkbox states come from the selection, which survives the rebuild. Every node is expanded while a
 #            filter is typed. Also refreshes the relevance summary.
 function Update-FettleTree {
-    $g = $script:Gui
+    $g = $script:FettleGui
     $tree = $g.Ui.Tree
     $tree.Items.Clear(); $g.ItemChecks.Clear(); $g.ItemStatus.Clear(); $g.GroupChecks.Clear()
     $filter = $g.Ui.TxtFilter.Text.Trim()
@@ -9837,7 +9837,7 @@ function Add-FettleLink($Panel, [string]$Url, [string]$Text) {
 #            managed-PC warning for policy items; ATT&CK techniques linked to attack.mitre.org; what it does, action
 #            by action; its sources.
 function Show-FettleDetails([string]$Id) {
-    $g = $script:Gui
+    $g = $script:FettleGui
     $it = $null
     foreach ($x in $g.Catalog.Items) { if ($x.id -eq $Id) { $it = $x; break } }
     $p = $g.Ui.Details
@@ -9894,7 +9894,7 @@ function Show-FettleDetails([string]$Id) {
 
 # Set-FettleBusy: Disables the controls that start or change work while something runs, and enables Cancel.
 function Set-FettleBusy([bool]$Busy) {
-    $g = $script:Gui
+    $g = $script:FettleGui
     $g.Busy = $Busy
     foreach ($n in @('BtnAnalyze', 'BtnRun', 'BtnApplyPreset', 'BtnSelectNone', 'BtnRestore', 'BtnBugReport', 'BtnRecheck', 'CmbPreset', 'CmbRisk', 'TxtFilter', 'ChkShowAll', 'Tree')) { $g.Ui[$n].IsEnabled = -not $Busy }
     $g.Ui.BtnCancel.IsEnabled = $Busy
@@ -9905,7 +9905,7 @@ function Set-FettleBusy([bool]$Busy) {
 #            delete at restart (elevated only), the file age (anything but a whole number of hours, 0 or more, is put
 #            back to the current value) and the app removal scope.
 function Sync-FettleOptions {
-    $g = $script:Gui; $c = $g.Ctx
+    $g = $script:FettleGui; $c = $g.Ctx
     $c.RestorePoint = [bool]$g.Ui.ChkRestorePoint.IsChecked
     $c.RegistryBackup = [bool]$g.Ui.ChkRegBackup.IsChecked
     $c.EventLogArchive = [bool]$g.Ui.ChkEvtArchive.IsChecked
@@ -9920,7 +9920,7 @@ function Sync-FettleOptions {
 
 # Show-FettleMessage: A message box owned by the window; returns the button pressed.
 function Show-FettleMessage([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') {
-    return [Windows.MessageBox]::Show($script:Gui.Win, $Text, 'Fettle', $Buttons, $Icon)
+    return [Windows.MessageBox]::Show($script:FettleGui.Win, $Text, 'Fettle', $Buttons, $Icon)
 }
 
 # Invoke-FettleGuiRun: The Analyze and Run buttons.
@@ -9933,7 +9933,7 @@ function Show-FettleMessage([string]$Text, [string]$Buttons = 'OK', [string]$Ico
 #        reopen and files queued for the next restart.
 #   Errors are shown in a message box, with the known fix when there is one.
 function Invoke-FettleGuiRun([bool]$Analyze) {
-    $g = $script:Gui
+    $g = $script:FettleGui
     if ($g.Busy) { return }
     $items = @(Get-FettleOrderedItems $g.Catalog $g.Sel)
     if ($items.Count -eq 0) { [void](Show-FettleMessage 'Select at least one item first.'); return }
@@ -9993,7 +9993,7 @@ function Invoke-FettleGuiRun([bool]$Analyze) {
 # Invoke-FettleGuiRestore: The "Undo a previous run..." button: picks a journal.json, confirms, and runs
 #   Restore-FettleJournal in a new restore run folder.
 function Invoke-FettleGuiRestore {
-    $g = $script:Gui
+    $g = $script:FettleGui
     if ($g.Busy) { return }
     $dlg = New-Object Microsoft.Win32.OpenFileDialog
     $dlg.Title = 'Choose the journal.json of the run to undo'
@@ -10014,7 +10014,7 @@ function Invoke-FettleGuiRestore {
 # Invoke-FettleGuiBugReport: The "Report a bug..." button: builds a bug report that includes the window's log, then
 #   selects BUG.md in Explorer.
 function Invoke-FettleGuiBugReport {
-    $g = $script:Gui
+    $g = $script:FettleGui
     if ($g.Busy) { return }
     Set-FettleBusy $true
     try {
@@ -10050,34 +10050,34 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         $ui[$n] = $win.FindName($n)
         if ($null -eq $ui[$n]) { throw "GUI element '$n' missing from XAML" }
     }
-    $script:Gui = [pscustomobject]@{
+    $script:FettleGui = [pscustomobject]@{
         Win = $win; Ui = $ui; Catalog = $Catalog; Ctx = $Ctx; ScriptPath = $ScriptPath; Busy = $false; LastReport = $null
         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
         ItemChecks = @{}; ItemStatus = @{}; GroupChecks = ([System.Collections.Generic.List[object]]::new())
         LockApproved = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
     }
-    $Ctx.Pump = { $script:Gui.Win.Dispatcher.Invoke([Action] {}, [Windows.Threading.DispatcherPriority]::Background) }
+    $Ctx.Pump = { $script:FettleGui.Win.Dispatcher.Invoke([Action] {}, [Windows.Threading.DispatcherPriority]::Background) }
     $Ctx.OnLog = {
         param($line, $level)
-        $tb = $script:Gui.Ui.TxtLog
+        $tb = $script:FettleGui.Ui.TxtLog
         if ($tb.Text.Length -gt 400000) { $tb.Text = $tb.Text.Substring(200000) }
         $tb.AppendText($line + [Environment]::NewLine)
         $tb.ScrollToEnd()
     }
     $Ctx.OnItemStatus = {
         param($id, $text, $state)
-        $t = $script:Gui.ItemStatus[$id]
+        $t = $script:FettleGui.ItemStatus[$id]
         if (-not $t) { return }
         $t.Text = $text
         $t.ToolTip = $text
         $t.Foreground = switch ($state) { 'failed' { '#C62828' } 'partial' { '#B26A00' } 'done' { '#2E7D32' } 'running' { '#1565C0' } default { '#666666' } }
     }
-    $Ctx.OnProgress = { param($pct, $label) $script:Gui.Ui.Progress.Value = $pct; $script:Gui.Ui.TxtStatus.Text = $label }
+    $Ctx.OnProgress = { param($pct, $label) $script:FettleGui.Ui.Progress.Value = $pct; $script:FettleGui.Ui.TxtStatus.Text = $label }
     # Before programs holding files are asked to close. A program you agreed to close once in this run is not asked
     # about again (by image path).
     $Ctx.OnConfirmClose = {
         param($item, $holders, $count)
-        $g = $script:Gui
+        $g = $script:FettleGui
         $new = @(@($holders) | Where-Object { -not ($_.ImagePath -and $g.LockApproved.Contains([string]$_.ImagePath)) })
         if ($new.Count -eq 0) { return $true }
         if ((Show-FettleMessage (Format-FettleCloseQuestion $g.Ctx $item $holders $count) 'YesNo' 'Question') -ne 'Yes') { return $false }
@@ -10117,11 +10117,11 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
 
     $ui.Tree.Add_SelectedItemChanged({ param($s, $e) $node = $e.NewValue; if ($node -and $node.Tag -is [string]) { Show-FettleDetails $node.Tag } })
     $ui.TxtFilter.Add_TextChanged({ Update-FettleTree })
-    $ui.CmbRisk.Add_SelectionChanged({ if ($script:Gui.Ui.Tree) { Update-FettleTree } })
+    $ui.CmbRisk.Add_SelectionChanged({ if ($script:FettleGui.Ui.Tree) { Update-FettleTree } })
     $ui.ChkShowAll.Add_Click({ Update-FettleTree })
-    $ui.BtnSelectNone.Add_Click({ $script:Gui.Sel.Clear(); Update-FettleTree })
+    $ui.BtnSelectNone.Add_Click({ $script:FettleGui.Sel.Clear(); Update-FettleTree })
     $ui.BtnRecheck.Add_Click({
-        $g = $script:Gui
+        $g = $script:FettleGui
         if ($g.Busy) { return }
         Set-FettleBusy $true
         try {
@@ -10135,7 +10135,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         finally { Set-FettleBusy $false }
     })
     $ui.BtnApplyPreset.Add_Click({
-        $g = $script:Gui
+        $g = $script:FettleGui
         $pr = @($g.Catalog.Presets)[$g.Ui.CmbPreset.SelectedIndex]
         if (-not $pr) { return }
         $ids = Resolve-FettleSelection -Catalog $g.Catalog -Preset $pr.id -MaxRisk ([string]$g.Ui.CmbRisk.SelectedItem)
@@ -10146,16 +10146,16 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     })
     $ui.BtnAnalyze.Add_Click({ Invoke-FettleGuiRun $true })
     $ui.BtnRun.Add_Click({ Invoke-FettleGuiRun $false })
-    $ui.BtnCancel.Add_Click({ $script:Gui.Ctx.Cancel = $true; $script:Gui.Ui.TxtStatus.Text = 'Cancelling after the current step...' })
+    $ui.BtnCancel.Add_Click({ $script:FettleGui.Ctx.Cancel = $true; $script:FettleGui.Ui.TxtStatus.Text = 'Cancelling after the current step...' })
     $ui.BtnRestore.Add_Click({ Invoke-FettleGuiRestore })
     $ui.BtnBugReport.Add_Click({ Invoke-FettleGuiBugReport })
     $ui.BtnOpenRuns.Add_Click({
-        $root = $script:Gui.Ctx.LogRoot
+        $root = $script:FettleGui.Ctx.LogRoot
         [void][IO.Directory]::CreateDirectory($root)
-        Start-Process -FilePath (Join-Path $script:Gui.Ctx.WinDir 'explorer.exe') -ArgumentList (ConvertTo-FettleArg $root)
+        Start-Process -FilePath (Join-Path $script:FettleGui.Ctx.WinDir 'explorer.exe') -ArgumentList (ConvertTo-FettleArg $root)
     })
     $ui.BtnElevate.Add_Click({
-        $g = $script:Gui
+        $g = $script:FettleGui
         $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         # Catalog, winapp2 and log folder go along, as absolute paths: an elevated process starts in System32.
         $argLine = ('-NoProfile -ExecutionPolicy {0} -File {1} -Gui {2}' -f (Get-ExecutionPolicy), (ConvertTo-FettleArg $g.ScriptPath), $script:FettleGuiRelaunchArgs).TrimEnd()
@@ -10163,10 +10163,10 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     })
     $win.Add_Closing({
         param($s, $e)
-        if ($script:Gui.Busy) { $e.Cancel = $true; $script:Gui.Ctx.Cancel = $true; $script:Gui.Ui.TxtStatus.Text = 'Cancelling; the window closes when the current step ends.' }
+        if ($script:FettleGui.Busy) { $e.Cancel = $true; $script:FettleGui.Ctx.Cancel = $true; $script:FettleGui.Ui.TxtStatus.Text = 'Cancelling; the window closes when the current step ends.' }
     })
     $win.Add_ContentRendered({
-        $g = $script:Gui
+        $g = $script:FettleGui
         Set-FettleBusy $true
         try {
             $g.Ui.TxtStatus.Text = 'Checking what is installed...'

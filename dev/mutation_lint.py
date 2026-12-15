@@ -1677,6 +1677,9 @@ STATIC_MUTANTS = [
     ('WMI verify run before the analyze check', lambda t: _move_line(t, "    if ($Analyze) { Add-FettleMessage $Stats 'would run winmgmt",
                                                                     "    $text = ($v.StdOut + ' ' + $v.StdErr).Trim()\r\n"),
      'P2: Invoke-FettleHandler_WmiSalvage'),
+    # P3 (1.8.1): the window's state stored in the -Gui parameter's variable again.
+    ('window state in the -Gui parameter', lambda t: _sub_once(t, '    $script:FettleGui = [pscustomobject]@{', '    $script:Gui = [pscustomobject]@{'),
+     'P3: $script:Gui is the script parameter -Gui'),
     # 1.8.0: the app hive helper, the appfile journal entry and the in-place write.
     ('app hive helper imports another function', lambda t: _sub_once(t, 'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);',
                                                                      'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);\r\n        [DllImport("advapi32.dll")] private static extern int RegSaveKeyW(SafeRegistryHandle key, string file, IntPtr sa);'),
