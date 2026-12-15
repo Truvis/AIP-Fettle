@@ -6,7 +6,7 @@
 .DESCRIPTION
     Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the
     privacy, ads and AI settings. Everything it can do is an item in the catalog embedded near the end of
-    this file: 435 items in 14 categories, each with its risk, what it touches, whether it needs elevation,
+    this file: 446 items in 14 categories, each with its risk, what it touches, whether it needs elevation,
     the Windows versions it is checked for, and its sources and evidence. Three kinds of item are added at
     runtime: your enabled startup apps, enabled scheduled tasks outside \Microsoft\, and installed Store
     apps the catalog does not describe. With -Winapp2, Fettle also imports the community winapp2.ini rules
@@ -479,7 +479,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.6.0'
+$script:FettleVersion = '1.7.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -2727,11 +2727,22 @@ function Test-FettleExcluded([string]$FullName, [string]$Name, [string]$Dir, $Ex
     return $false
 }
 
+# Get-FettleWildcardBase: The part of a folder path before its first segment with * or ?, or the whole path when
+#   there is none. Tells quickly whether an exclusion can matter below a root.
+function Get-FettleWildcardBase([string]$Path) {
+    $i = $Path.IndexOfAny([char[]]'*?')
+    if ($i -lt 0) { return $Path }
+    $cut = $Path.LastIndexOf('\', $i)
+    if ($cut -lt 0) { return '' }
+    return $Path.Substring(0, $cut)
+}
+
 # ConvertTo-FettleExcludes: Prepares an action's exclude list for one profile.
-#   What:    A plain string is a name pattern. An object ({ kind; dir; pattern }) has its folder expanded for the
-#            profile (both Program Files variants, as winapp2 needs) and becomes wildcard matchers for the folder, for
-#            paths below it and for the file name.
-#   In:      $Ctx; $Action; $ProfileEntry. Out: [pscustomobject[]] @{ Kind; Pattern; Dir; DirPrefix }.
+#   What:    A plain string is a name pattern. An object ({ kind; dir; pattern; refuse }) has its folder expanded for
+#            the profile (both Program Files variants, as winapp2 needs) and becomes wildcard matchers for the folder,
+#            for paths below it and for the file name. With refuse (1.7.0), a match is a refusal, counted and named,
+#            instead of a quiet skip.
+#   In:      $Ctx; $Action; $ProfileEntry. Out: [pscustomobject[]] @{ Kind; Pattern; Dir; DirPrefix; Refuse; Base }.
 function ConvertTo-FettleExcludes($Ctx, $Action, $ProfileEntry) {
     $list = [System.Collections.Generic.List[object]]::new()
     foreach ($e in @($Action.exclude)) {
@@ -2745,6 +2756,7 @@ function ConvertTo-FettleExcludes($Ctx, $Action, $ProfileEntry) {
             $list.Add([pscustomobject]@{
                 Kind = $e.kind; Pattern = (New-FettleWildcard ($(if ($e.pattern) { $e.pattern } else { '*' })))
                 Dir = (New-FettleWildcard $dd); DirPrefix = (New-FettleWildcard ($dd + '\*'))
+                Refuse = [bool]$e.refuse; Base = (Get-FettleWildcardBase $dd)
             })
         }
     }
@@ -2755,7 +2767,8 @@ function ConvertTo-FettleExcludes($Ctx, $Action, $ProfileEntry) {
 #   What:    Picks the profiles (every profile when the action sets allUsers, else only the current account), expands
 #            the path for each, resolves wildcard folders, and for each root folder found once: asks the guard
 #            (Test-FettleRootAllowed), logging and counting a refusal, then cleans it with Invoke-FettleFilesInRoot.
-#            Catalog permissions to touch protected or system folders never apply to winapp2 rules.
+#            Catalog permissions to touch protected or system folders never apply to winapp2 rules, and winapp2 rules
+#            get $script:FettleWinapp2DataDeny as exclusions that refuse.
 #   In:      $Ctx; $Item (for origin and logging); $Action; $Analyze; $Stats.
 #   Effects: deletes files (unless analyzing); updates $Stats; stops early when the run is cancelled.
 function Invoke-FettleFiles($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
@@ -2767,6 +2780,8 @@ function Invoke-FettleFiles($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
         $specs = @()
         try { $specs = @(Expand-FettlePath $Ctx $Action.path $prof $dual) } catch { $Stats.Errors++; Add-FettleMessage $Stats $_.Exception.Message; continue }
         $excludes = @(ConvertTo-FettleExcludes $Ctx $Action $prof)
+        # winapp2 rules never reach the unsaved work and bookmarks in $script:FettleWinapp2DataDeny (1.7.0).
+        if ($origin -eq 'winapp2') { $excludes += @(Get-FettleWinapp2DenyExcludes $Ctx $prof) }
         foreach ($spec in $specs) {
             foreach ($root in @(Resolve-FettleDirs $spec $Stats)) {
                 $root = Get-FettleLongPath $root
@@ -2824,7 +2839,12 @@ function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, 
     foreach ($p in @($guard.Protected) + @($guard.UserData)) { if (Test-FettleStrictAncestor $Root $p) { $checkProt = $true; break } }
     if (-not $checkProt) { foreach ($p in @($guard.Profiles)) { if (Test-FettleUnder $p $Root) { $checkProt = $true; break } } }
     $checkKeep = ($keep.Count -gt 0)
-    $checkExcl = (@($Excludes).Count -gt 0)
+    # Exclusions that refuse (winapp2 rules near unsaved work, Get-FettleWinapp2DenyExcludes) are counted and named;
+    # the others skip quietly. Only refusing ones whose folder can be at or below this root are kept for the walk.
+    $skipEx = @(@($Excludes) | Where-Object { $_ -and -not $_.Refuse })
+    $refuseEx = @(@($Excludes) | Where-Object { $_ -and $_.Refuse -and ((Test-FettleUnder $_.Base $Root) -or (Test-FettleUnder $Root $_.Base)) })
+    $checkExcl = ($skipEx.Count -gt 0)
+    $checkRefuse = ($refuseEx.Count -gt 0)
     # Local copies of the pump switch and stopwatch: checking them inline is much cheaper than calling
     # Invoke-FettlePump for every file.
     $pumpOn = [bool]$Ctx.Pump
@@ -2889,7 +2909,10 @@ function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, 
             $match = $false
             foreach ($wp in $patterns) { if ($wp.IsMatch($name)) { $match = $true; break } }
             if (-not $match) { continue }
-            if ($checkExcl -and (Test-FettleExcluded $full $name $dir $Excludes)) { $Stats.Skipped++; continue }
+            if ($checkExcl -and (Test-FettleExcluded $full $name $dir $skipEx)) { $Stats.Skipped++; continue }
+            if ($checkRefuse -and (Test-FettleExcluded $full $name $dir $refuseEx)) {
+                $Stats.Refused++; Add-FettleMessage $Stats "refused winapp2-app-data: $full"; continue
+            }
             # Too new for the age filter: a temp file written in the last day is likely still in use by a running
             # program.
             if ($cutoff -and $fsi.LastWriteTimeUtc -gt $cutoff) { $Stats.Skipped++; continue }
@@ -3384,7 +3407,10 @@ function Invoke-FettleLockedFiles($Ctx, $Item, $Stats) {
         } else { $holders = @(@($q.Holders) | Where-Object { $_ }) }
         if ($holders.Count -gt 0) { Add-FettleMessage $Stats ('in use by ' + (Format-FettleHolderList $holders 5)) }
         $stopped = @()
-        if ($Ctx.CloseLockingApps -and $holders.Count -gt 0) { $stopped = @(Close-FettleLockHolders $Ctx $Item $Stats $holders) }
+        if ($Ctx.CloseLockingApps -and $holders.Count -gt 0) {
+            if (Test-FettleItemMayClosePrograms $Item) { $stopped = @(Close-FettleLockHolders $Ctx $Item $Stats $holders) }
+            else { Add-FettleMessage $Stats 'not closed: Fettle never closes programs for this item (closePolicy skip)' }
+        }
         foreach ($h in $holders) {
             if (@($stopped | Where-Object { $_.ProcessId -eq $h.ProcessId -and $_.StartTime -eq $h.StartTime }).Count -eq 0) { $Stats.LockedBy.Add((Format-FettleHolderName $h)) }
         }
@@ -4180,6 +4206,25 @@ function Invoke-FettleTask($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
 #   In:      $Ctx (SessionId is the session of the Fettle process); $Name, a process name without .exe.
 function Get-FettleSessionProcesses($Ctx, [string]$Name) {
     return @(Get-Process -Name $Name -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Ctx.SessionId })
+}
+
+# Test-FettleItemMayClosePrograms: False for an item whose closePolicy is 'skip' (1.7.0). Fettle then never closes a
+#   program for it: neither the ones in its closeApps nor the ones holding its files (-CloseLockingApps).
+#   Why:     the app history items clear lists that their apps write back when they exit, and those apps can hold
+#            unsaved work; asking them to close and ending them 2 seconds later is not safe there.
+function Test-FettleItemMayClosePrograms($Item) {
+    return (-not ($Item -and [string]$Item.closePolicy -eq 'skip'))
+}
+
+# Get-FettleCloseStep: What Invoke-FettleItem does about a running program that the item lists in closeApps.
+#   Out:     'note' in Analyze (only reported); 'wait' for an item that may not close programs
+#            (Test-FettleItemMayClosePrograms): it is skipped until the user closes the program, whatever the options
+#            say; 'skip' when close-apps is off; otherwise 'close'.
+function Get-FettleCloseStep($Item, [bool]$Analyze, [bool]$CloseApps) {
+    if ($Analyze) { return 'note' }
+    if (-not (Test-FettleItemMayClosePrograms $Item)) { return 'wait' }
+    if (-not $CloseApps) { return 'skip' }
+    return 'close'
 }
 
 # Invoke-FettleProcessAction: Applies one 'process' action: ends the named process in this session so Windows starts a
@@ -5895,9 +5940,10 @@ function Set-FettleItemStatus($Ctx, $Item, [string]$Text, [string]$State) {
 
 # Invoke-FettleItem: Runs one item and returns its result.
 #   Steps:
-#     1. closeApps: for each listed program running in this session, Analyze only notes it; without close-apps
-#        (-CloseApps, or the window's option) the item is skipped; otherwise asks it to close, waits 2 s, ends what
-#        is left and waits another 0.5 s.
+#     1. closeApps: for each listed program running in this session, Analyze only notes it; an item whose
+#        closePolicy is 'skip' is skipped and nothing is closed (1.7.0); without close-apps (-CloseApps, or the
+#        window's option) the item is skipped; otherwise asks it to close, waits 2 s, ends what is left and waits
+#        another 0.5 s (Get-FettleCloseStep).
 #     2. Stops the item's services (Stop-FettleItemServices).
 #     3. Runs each action by type, pumping the window between them; a cancel stops after the current action.
 #     4. Files in use: Invoke-FettleLockedFiles names the programs holding them, then closes them or queues the
@@ -5915,8 +5961,16 @@ function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
         foreach ($app in @($Item.closeApps)) {
             $running = Get-FettleSessionProcesses $Ctx $app
             if ($running.Count -eq 0) { continue }
-            if ($Analyze) { Add-FettleMessage $stats "$app is running"; continue }
-            if (-not $Ctx.CloseApps) { throw [Management.Automation.RuntimeException]::new("skip:$app is running (enable 'Close running apps' or close it)") }
+            # if, not switch: 'continue' inside a switch would only leave the switch and fall through to the close.
+            $step = Get-FettleCloseStep $Item $Analyze ([bool]$Ctx.CloseApps)
+            $pn = $running[0].ProcessName
+            if ($step -eq 'note') {
+                if (Test-FettleItemMayClosePrograms $Item) { Add-FettleMessage $stats "$app is running" }
+                else { Add-FettleMessage $stats "$pn is running; a run skips this item until you close it" }
+                continue
+            }
+            if ($step -eq 'wait') { throw [Management.Automation.RuntimeException]::new("skip:$pn is running (close it first; Fettle never closes it for this item)") }
+            if ($step -eq 'skip') { throw [Management.Automation.RuntimeException]::new("skip:$app is running (enable 'Close running apps' or close it)") }
             foreach ($p in $running) { try { $p.CloseMainWindow() | Out-Null } catch { } }
             Start-Sleep -Seconds 2
             foreach ($p in (Get-FettleSessionProcesses $Ctx $app)) { try { $p.Kill() } catch { } }
@@ -8269,6 +8323,48 @@ function Get-FettleAppxOtherItems($Ctx, $Catalog) {
 $script:Winapp2Groups = @{ '3021' = 'Applications'; '3022' = 'Internet'; '3023' = 'Multimedia'; '3024' = 'Utilities'; '3025' = 'Windows' }
 $script:Winapp2Category = 'winapp2 (community rules)'
 
+# Unsaved work, captures, bookmarks and backups that some winapp2.ini entries delete. Fettle 1.7.0's app history
+# research found ten: Windows Notepad, Windows Snipping Tool, Notepad++ backups and session, Sublime Text session and
+# backups, Microsoft Visual Studio backups, mRemoteNG, Everything and Microsoft VS Code. Invoke-FettleFiles gives every
+# winapp2 files rule these as exclusions that refuse, so a rule reaches none of them whatever its entry is called;
+# catalog items are not affected. Each entry is kind|folder|file pattern, kinds as in exclusions: 'path' covers the
+# folder and everything below it, 'file' that folder only.
+$script:FettleWinapp2DataDeny = @(
+    'path|%LOCALAPPDATA%\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\TabState|*'
+    'path|%LOCALAPPDATA%\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\WindowState|*'
+    'path|%LOCALAPPDATA%\Packages\Microsoft.ScreenSketch_8wekyb3d8bbwe\TempState\Snips|*'
+    'path|%LOCALAPPDATA%\Packages\Microsoft.ScreenSketch_8wekyb3d8bbwe\TempState\Recordings|*'
+    'path|%APPDATA%\Notepad++\backup|*'
+    'file|%APPDATA%\Notepad++|session.xml'
+    'path|%PROGRAMFILES%\Notepad++\backup|*'
+    'file|%PROGRAMFILES%\Notepad++|session.xml'
+    'file|%APPDATA%\Sublime Text*\Local|*.sublime_session'
+    'path|%APPDATA%\Sublime Text*\Backup|*'
+    'path|%DOCUMENTS%\Visual Studio *\Backup Files|*'
+    'file|%APPDATA%\mRemoteNG|confCons.xml*'
+    'file|%PROGRAMFILES%\mRemoteNG|confCons.xml*'
+    'file|%APPDATA%\Everything|Bookmarks*.csv'
+    'file|%APPDATA%\Everything|Filters*.csv'
+    'file|%PROGRAMFILES%\Everything|Bookmarks*.csv'
+    'file|%PROGRAMFILES%\Everything|Filters*.csv'
+    'path|%APPDATA%\Code*\Backups|*'
+    'path|%APPDATA%\Code*\User\History|*'
+    'path|%APPDATA%\Code*\User\workspaceStorage|*'
+    'file|%APPDATA%\Code*\User\globalStorage|state.vscdb*'
+    'file|%APPDATA%\Code*\User\globalStorage|storage.json'
+    'path|%USERPROFILE%\.vscode-shared|*'
+)
+
+# Get-FettleWinapp2DenyExcludes: $script:FettleWinapp2DataDeny as exclusions that refuse, for one profile.
+#   Out:     the prepared exclusions (ConvertTo-FettleExcludes), each with Refuse set.
+function Get-FettleWinapp2DenyExcludes($Ctx, $ProfileEntry) {
+    $ex = foreach ($d in $script:FettleWinapp2DataDeny) {
+        $p = $d.Split('|')
+        [pscustomobject]@{ kind = $p[0]; dir = $p[1]; pattern = $p[2]; refuse = $true }
+    }
+    return @(ConvertTo-FettleExcludes $Ctx ([pscustomobject]@{ exclude = @($ex) }) $ProfileEntry)
+}
+
 # Read-FettleWinapp2: Parses a winapp2.ini (read as UTF-8) into entries, in file order.
 #   Out:     @{ Name; Keys }, Keys being @{ K; V } pairs in order. Blank lines and ; comments are skipped, as are keys
 #            before the first [section] and lines with no '=' after the first character.
@@ -8839,7 +8935,10 @@ function Show-FettleDetails([string]$Id) {
     }
     [void]$p.Children.Add((New-FettleText 'What it does' 12 'SemiBold' '#222222' '0,8,0,2'))
     if (@($it.services).Count) { [void]$p.Children.Add((New-FettleText ('Stops and restarts: ' + (@($it.services) -join ', ')) 11)) }
-    if (@($it.closeApps).Count) { [void]$p.Children.Add((New-FettleText ('Needs closed: ' + (@($it.closeApps) -join ', ')) 11)) }
+    if (@($it.closeApps).Count) {
+        $closeText = if (Test-FettleItemMayClosePrograms $it) { 'Needs closed: ' } else { 'Skipped while running (Fettle never closes them): ' }
+        [void]$p.Children.Add((New-FettleText ($closeText + (@($it.closeApps) -join ', ')) 11))
+    }
     foreach ($a in @($it.actions)) { [void]$p.Children.Add((New-FettleText ('- ' + (Format-FettleActionSummary $a $g.Ctx)) 11 'Normal' '#333333' '0,0,0,3')) }
     if (@($it.sources).Count) {
         [void]$p.Children.Add((New-FettleText 'Sources' 12 'SemiBold' '#222222' '0,8,0,2'))
@@ -9488,6 +9587,14 @@ function Invoke-FettleSelfTest {
     try { $null = Expand-FettlePath $pctx '%NOPE%\x' $bob } catch { $threw = $true }
     Assert-That $threw 'unknown token throws'
 
+    # 1.7.0: closePolicy 'skip' means Fettle never closes the program, whatever the options say.
+    $hold = [pscustomobject]@{ closeApps = @('x'); closePolicy = 'skip' }
+    $plain = [pscustomobject]@{ closeApps = @('x') }
+    Assert-That ((Get-FettleCloseStep $hold $false $true) -ceq 'wait' -and (Get-FettleCloseStep $hold $false $false) -ceq 'wait' -and (Get-FettleCloseStep $hold $true $true) -ceq 'note') 'closePolicy skip: the item waits and nothing is closed'
+    Assert-That ((Get-FettleCloseStep $plain $false $true) -ceq 'close' -and (Get-FettleCloseStep $plain $false $false) -ceq 'skip' -and (Get-FettleCloseStep $null $false $true) -ceq 'close') 'without closePolicy, close-apps decides as before'
+    Assert-That ((-not (Test-FettleItemMayClosePrograms $hold)) -and (Test-FettleItemMayClosePrograms $plain)) 'closePolicy skip also stops closing the programs that hold its files'
+    Assert-That ((Get-FettleWildcardBase 'C:\Users\a\AppData\Roaming\Code*\User\History') -ceq 'C:\Users\a\AppData\Roaming' -and (Get-FettleWildcardBase 'C:\x\y') -ceq 'C:\x\y') 'wildcard base of a folder path'
+
     # --- 3. Catalog import, selection, applicability and summaries ---------------------------------------
     $catalog = Import-FettleCatalog -Json $script:FettleCatalogJson
     $ids = @($catalog.Items | ForEach-Object { $_.id })
@@ -9731,6 +9838,86 @@ function Invoke-FettleSelfTest {
             $s3 = New-FettleStats
             Invoke-FettleFiles $ctx $w2item (New-FettleFilesAction -Path '%USERPROFILE%' -Patterns @('leftover.exe')) $true $s3
             Assert-That ($s3.Refused -eq 1) 'winapp2 rule on the profile root refused'
+
+            # 1.7.0: a stand-in profile (not the current account, so its folders follow the standard layout) for the
+            # app history fixtures and the winapp2 block below; actions run with allUsers so they reach it.
+            $ahProf = [pscustomobject]@{ Sid = 'S-1-5-21-0-0-0-4242'; Path = (Join-Path $scratch 'apphist-profile') }
+            $ahCtx = $ctx.PSObject.Copy(); $ahCtx.Profiles = @($ahProf)
+            $ahRun = Join-Path $scratch 'apphist-run'; [void][IO.Directory]::CreateDirectory($ahRun)
+            $ahR = [pscustomobject]@{ Guard = $ctx.Guard; RegistryBackup = $true; RunDir = $ahRun; Quiet = $true; LogPath = $null; OnLog = $null; Cancel = $false; Pump = $null
+                Journal = ([System.Collections.Generic.List[object]]::new()) }
+            $ahKey = "$regRoot\apphist"
+            # Get-AhRegPath: an item's HKCU\Software path, moved under the throwaway key.
+            function Get-AhRegPath([string]$Path) { if ($Path -like 'HKCU\Software\*') { return "HKCU\$ahKey\" + $Path.Substring(5) }; return $Path }
+            function Get-AhFilePath([string]$Path) { return @(Expand-FettlePath $ahCtx $Path $ahProf)[0] }
+            # Test-AhEntry: whether one fixture entry is still there.
+            function Test-AhEntry($E) {
+                if ($E.file) { return [IO.File]::Exists((Get-AhFilePath $E.file)) }
+                $sub = (Get-AhRegPath $E.reg).Substring(5)
+                $kk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($sub)
+                if (-not $kk) { return $false }
+                try { if ($E.value) { return (@($kk.GetValueNames()) -contains $E.value) }; return $true } finally { $kk.Close() }
+            }
+
+            # App history items against their fixtures (corpus appHistoryCases): Analyze changes nothing, a run removes
+            # what is 'gone' and keeps what is 'kept', and the journal puts the registry part back.
+            $ahCat = Import-FettleCatalog -Json $script:FettleCatalogJson
+            $ahItems = @($ahCat.Items | Where-Object { $_.group -eq 'App history' })
+            Assert-That ($ahItems.Count -eq @($corpus.appHistoryCases).Count -and $ahItems.Count -gt 0) "every app history item has fixtures ($($ahItems.Count))"
+            foreach ($case in @($corpus.appHistoryCases)) {
+                $it = @($ahItems | Where-Object { $_.id -eq $case.id })[0]
+                if (-not $it) { Assert-That $false "app history fixture for an unknown item $($case.id)"; continue }
+                Assert-That (-not (Test-FettleItemMayClosePrograms $it) -and @($it.closeApps).Count -gt 0 -and -not $it.default) "$($case.id): off by default, never closes its app"
+                foreach ($e in @($case.entries)) {
+                    if ($e.file) { New-TestFile (Get-AhFilePath $e.file) }
+                    else {
+                        $kk = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey((Get-AhRegPath $e.reg).Substring(5))
+                        $kk.SetValue($(if ($e.value) { $e.value } else { '0' }), 'fettle test'); $kk.Close()
+                    }
+                }
+                $ahActs = @(foreach ($a in @($it.actions)) {
+                    $a2 = $a.PSObject.Copy()
+                    if ($a.type -eq 'regkey') { $a2.path = Get-AhRegPath $a.path } else { $a2.allUsers = $true }
+                    $a2
+                })
+                foreach ($analyze in @($true, $false)) {
+                    $st = New-FettleStats
+                    foreach ($a in $ahActs) {
+                        if ($a.type -eq 'regkey') { Invoke-FettleRegKey $ahR $it $a $analyze $st } else { Invoke-FettleFiles $ahCtx $it $a $analyze $st }
+                    }
+                    Assert-That ($st.Refused -eq 0 -and $st.Errors -eq 0 -and $st.Denied -eq 0) "$($case.id): no refusals or errors (analyze $analyze; $($st.Refused)/$($st.Errors)/$($st.Denied))"
+                    $bad = @(foreach ($e in @($case.entries)) {
+                        $there = Test-AhEntry $e
+                        $want = $analyze -or $e.expect -eq 'kept'
+                        if ($there -ne $want) { $(if ($e.file) { $e.file } else { "$($e.reg)|$($e.value)" }) }
+                    })
+                    Assert-That ($bad.Count -eq 0) "$($case.id): analyze $analyze leaves the fixtures as expected ($($bad -join '; '))"
+                }
+            }
+            [IO.File]::WriteAllText((Join-Path $ahRun 'journal.json'), (ConvertTo-Json -InputObject @($ahR.Journal.ToArray()) -Depth 4), (New-Object Text.UTF8Encoding $false))
+            $res = Restore-FettleJournal $ahR $ahRun
+            $back = @(foreach ($case in @($corpus.appHistoryCases)) { foreach ($e in @($case.entries)) { if ($e.reg -and $e.expect -eq 'gone' -and -not (Test-AhEntry $e)) { "$($e.reg)|$($e.value)" } } })
+            Assert-That ($res.Failed -eq 0 -and $back.Count -eq 0) "undo puts the app history registry entries back ($($res.Failed) failed; missing: $($back -join '; '))"
+
+            # winapp2 rules never delete unsaved work or bookmarks ($script:FettleWinapp2DataDeny); the rest of the rule
+            # still runs.
+            $w2ini = Join-Path $scratch 'deny-test.ini'
+            [IO.File]::WriteAllText($w2ini, (@('[Fettle Test Notepad *]', 'LangSecRef=3021',
+                'FileKey1=%LocalAppData%\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState|*.*|RECURSE',
+                '[Fettle Test Everything *]', 'LangSecRef=3024', 'FileKey1=%AppData%\Everything|*.csv;*.txt') -join "`r`n"), [Text.Encoding]::UTF8)
+            $w2used = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $w2items = @(Read-FettleWinapp2 $w2ini | ForEach-Object { ConvertTo-FettleWinapp2Item $_ 0 $w2used })
+            $lp = Get-AhFilePath '%LOCALAPPDATA%\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState'
+            $ev = Get-AhFilePath '%APPDATA%\Everything'
+            foreach ($f in @("$lp\TabState\tab1.bin", "$lp\TabState\tab1.0.bin", "$lp\WindowState\w.bin", "$lp\junk.tmp", "$ev\Bookmarks.csv", "$ev\Filters.csv", "$ev\Search History.csv", "$ev\notes.txt")) { New-TestFile $f }
+            $w2st = New-FettleStats
+            foreach ($wi in $w2items) { foreach ($a in @($wi.actions)) { $a2 = $a.PSObject.Copy(); $a2.allUsers = $true; Invoke-FettleFiles $ahCtx $wi $a2 $false $w2st } }
+            Assert-That ($w2items.Count -eq 2 -and $w2items[0].origin -eq 'winapp2') 'winapp2 block: test rules imported'
+            Assert-That ([IO.File]::Exists("$lp\TabState\tab1.bin") -and [IO.File]::Exists("$lp\TabState\tab1.0.bin") -and [IO.File]::Exists("$lp\WindowState\w.bin")) 'winapp2 block: Notepad tab state kept'
+            Assert-That ([IO.File]::Exists("$ev\Bookmarks.csv") -and [IO.File]::Exists("$ev\Filters.csv")) 'winapp2 block: Everything bookmarks and filters kept'
+            Assert-That (-not [IO.File]::Exists("$lp\junk.tmp") -and -not [IO.File]::Exists("$ev\Search History.csv") -and -not [IO.File]::Exists("$ev\notes.txt")) 'winapp2 block: the rest of the rules still ran'
+            Assert-That ($w2st.Refused -eq 5 -and @($w2st.Messages | Where-Object { $_ -like 'refused winapp2-app-data:*' }).Count -eq 5) "winapp2 block: 5 files refused and named ($($w2st.Refused))"
+            Assert-That ((Get-FettleFixHint -Text ($w2st.Messages -join "`n") -Counters @{ refused = $w2st.Refused }).Id -eq 'winapp2-app-data') 'winapp2 block: the known issue explains it'
 
             # Registry subkeys mode with backup, then undo through the journal (throwaway HKCU key).
             $hk = [Microsoft.Win32.Registry]::CurrentUser
@@ -10085,6 +10272,8 @@ function Invoke-FettleSelfTest {
 #                signout, slow, policy, privacy, network-drop
 #   attack       ATT&CK technique ids the item resembles, so defenders know what may raise an alert
 #   os           { min; max } builds; editions: EditionID prefixes; closeApps: processes to close first
+#   closePolicy  optional (1.7.0); 'skip': Fettle never closes the closeApps programs for this item, it is skipped
+#                while one runs (Get-FettleCloseStep)
 #   services     service name patterns stopped before the actions and started again after them
 #   detect       rules for Test-FettleDetect; null means implicit detection from the actions
 #   actions      files, regkey, regvalue, command, service, task, appx, appxreset, capability, feature, win32,
@@ -10501,6 +10690,17 @@ $script:FettleCatalogJson = @'
   {"id":"app.dev.pip","category":"Applications","group":"Developer caches","name":"pip download cache","description":"The HTTP and wheel cache pip keeps in %LOCALAPPDATA%\\pip\\Cache. pip downloads or builds packages again when they are needed.","kind":"clean","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"files","path":"%LOCALAPPDATA%\\pip\\Cache","patterns":["*"],"recurse":true,"removeDirs":true,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://pip.pypa.io/en/stable/topics/caching/"],"evidence":"verified","notes":null},
   {"id":"app.dev.nuget","category":"Applications","group":"Developer caches","name":"NuGet HTTP and plug-in caches","description":"NuGet's HTTP cache (v3-cache) and plug-in cache. The global packages folder that builds use directly (%USERPROFILE%\\.nuget\\packages) is left alone.","kind":"clean","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"files","path":"%LOCALAPPDATA%\\NuGet\\v3-cache","patterns":["*"],"recurse":true,"removeDirs":true,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false},{"type":"files","path":"%LOCALAPPDATA%\\NuGet\\plugins-cache","patterns":["*"],"recurse":true,"removeDirs":true,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"],"evidence":"verified","notes":null},
   {"id":"app.dev.gobuild","category":"Applications","group":"Developer caches","name":"Go build cache","description":"The Go build cache in %LOCALAPPDATA%\\go-build, which the Go tools suggest clearing with go clean -cache when it grows too large. The next build compiles everything once more.","kind":"clean","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"files","path":"%LOCALAPPDATA%\\go-build","patterns":["*"],"recurse":true,"removeDirs":true,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/golang/go/blob/master/src/cmd/go/internal/cache/default.go"],"evidence":"verified","notes":"The next build is slower while the cache refills."},
+  {"id":"app.7zip.history","category":"Applications","group":"App history","name":"7-Zip folder, archive and extraction history","description":"The folder history and copy destinations of the 7-Zip File Manager, the last folder of each of its panels, and the archive names and extraction folders typed in its dialogs. Folder shortcuts (favorites) and settings stay. Older 7-Zip versions kept the archive and extraction lists as subkeys; those go too.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["7zFM","7zG"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\7-Zip"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\7-Zip\\FM","mode":"values","names":["FolderHistory","CopyHistory","PanelPath0","PanelPath1"]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Compression","mode":"values","names":["ArcHistory"]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Extraction","mode":"values","names":["PathHistory"]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Compression\\ArcHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\7-Zip\\Extraction\\PathHistory","mode":"delete","names":[]}],"sources":["https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ZipRegistry.cpp","https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/ViewSettings.cpp","https://github.com/ip7z/7zip/tree/main/CPP/7zip/UI/FileManager"],"evidence":"verified","notes":"7-Zip has no command that clears these lists; View > Folders History (Alt+F12) deletes folder entries one by one. Locations read in 7-Zip's source; not yet checked against a real 7-Zip install."},
+  {"id":"app.winrar.history","category":"Applications","group":"App history","name":"WinRAR archive and dialog history","description":"The recent archives on WinRAR's File menu and the remembered entries of its dialog fields, such as archive names and extraction paths. Settings, themes and the licence stay. WinRAR set to keep its settings in WinRAR.ini is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["WinRAR"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\WinRAR"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\WinRAR\\ArcHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\WinRAR\\DialogEditHistory","mode":"delete","names":[]}],"sources":["https://techshelps.github.io/WinRAR/html/HELPGeneralSettings.htm","https://winreg-kb.readthedocs.io/en/latest/sources/application-keys/WinRAR.html"],"evidence":"community","notes":"To stop WinRAR keeping them: Options > Settings > General > History. WinRAR is closed source; the keys come from a copy of its help and a registry reference, not yet checked against a real WinRAR install."},
+  {"id":"app.putty.history","category":"Applications","group":"App history","name":"PuTTY recent sessions","description":"The list of recently launched saved sessions that PuTTY keeps for its taskbar jump list. Saved sessions and known host keys stay. The jump list Windows shows is cleared by the Jump lists item.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["putty"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\SimonTatham\\PuTTY"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\SimonTatham\\PuTTY\\Jumplist","mode":"delete","names":[]}],"sources":["https://sources.debian.org/src/putty/0.83-3/windows/storage.c","https://sources.debian.org/src/putty/0.83-3/windows/jump-list.c"],"evidence":"verified","notes":"Do not use putty -cleanup for this: it also deletes every saved session. Location read in the PuTTY 0.83 source; not yet checked against a real PuTTY install."},
+  {"id":"app.winscp.history","category":"Applications","group":"App history","name":"WinSCP history and remote folder cache","description":"The remembered entries of WinSCP's input boxes (paths, masks, commands), its jump list records and its cache of remote folder listings. Saved sites, host keys and settings stay. WinSCP set to keep its configuration in WinSCP.ini is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["WinSCP"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\History","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\HistoryParams","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\CDCache","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration","mode":"values","names":["JumpList","JumpListWorkspaces"]}],"sources":["https://winscp.net/eng/docs/config","https://winscp.net/eng/docs/ui_cleanup","https://github.com/winscp/winscp/tree/master/source"],"evidence":"verified","notes":"WinSCP's own Tools > Clean Up is not a history clean: it also removes saved sites and host keys. Locations read in WinSCP's source; not yet checked against a real WinSCP install."},
+  {"id":"app.filezilla.recent","category":"Applications","group":"App history","name":"FileZilla Quickconnect history","description":"The servers in the Quickconnect drop-down (recentservers.xml). A password saved only through Quickconnect goes with its entry. Saved sites, bookmarks, the transfer queue and settings stay.","kind":"privacy","risk":"moderate","default":false,"admin":false,"perf":"none","flags":["privacy","dataloss"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["filezilla"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\FileZilla"}],"actions":[{"type":"files","path":"%APPDATA%\\FileZilla","patterns":["recentservers.xml"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://sources.debian.org/src/filezilla/3.72.1-1/src/","https://manpages.debian.org/trixie/filezilla-common/fzdefaults.xml.5.en.html"],"evidence":"verified","notes":"FileZilla's own control: the arrow beside Quickconnect > Clear history. A settings folder moved with fzdefaults.xml is not followed. Location read in the FileZilla 3.72.1 source; not yet checked against a real FileZilla install."},
+  {"id":"app.everything.history","category":"Applications","group":"App history","name":"Everything search and run history","description":"Everything's search history and the run counts it keeps for files opened from it, so sorting by run count starts again. Bookmarks, filters, settings and the index stay. A portable copy that keeps its files beside Everything.exe is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["Everything"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\Everything"}],"actions":[{"type":"files","path":"%APPDATA%\\Everything","patterns":["Search History.csv","Search History-1.5a.csv","Run History.csv","Run History-1.5a.csv"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://www.voidtools.com/support/everything/search_history/","https://www.voidtools.com/support/everything/run_history/","https://www.voidtools.com/support/everything/options/"],"evidence":"verified","notes":"Everything usually runs in the notification area, so this item is skipped until you exit it (File > Exit). Its own control: Tools > Options > History > Clear Now. The 1.5 alpha file names come from voidtools' forum. Not yet checked against a real Everything install."},
+  {"id":"app.mpchc.history","category":"Applications","group":"App history","name":"MPC-HC recent files and resume positions","description":"MPC-HC's recent files and playlists, the position it would resume each one at, and its recent dub (extra audio) files. Clearing them also forgets where you stopped. Favorites, the saved playlist and settings stay. MPC-HC set to keep its settings in an INI file beside the program is not covered.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["mpc-hc64","mpc-hc"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC"},{"type":"path","path":"%APPDATA%\\MPC-HC"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\MediaHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\PlaylistHistory","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\Recent Dub List","mode":"delete","names":[]},{"type":"regkey","path":"HKCU\\Software\\MPC-HC\\MPC-HC\\Recent File List","mode":"delete","names":[]},{"type":"files","path":"%APPDATA%\\MPC-HC","patterns":["mpc-hc64.history.ini","mpc-hc.history.ini"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/Profile.cpp","https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/mplayerc.cpp","https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/AppSettings.cpp"],"evidence":"verified","notes":"MPC-HC's own control: File > Recent Files > Clear list. Locations read in the clsid2 MPC-HC source; not yet checked against a real MPC-HC install."},
+  {"id":"app.mpcbe.history","category":"Applications","group":"App history","name":"MPC-BE recent files, resume positions and last folders","description":"MPC-BE's history file, which also holds the position it would resume each file at, and the last folders of its Open and Save dialogs. Clearing them also forgets where you stopped. This is what MPC-BE's own Clear list does. Favorites, playlists, saved logins and settings stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["mpc-be64","mpc-be"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\MPC-BE"},{"type":"path","path":"%APPDATA%\\MPC-BE"}],"actions":[{"type":"files","path":"%APPDATA%\\MPC-BE","patterns":["history.mpc_lst"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false},{"type":"regkey","path":"HKCU\\Software\\MPC-BE\\Settings","mode":"values","names":["LastOpenDir","LastSavedPlaylistDir","LastOpenFilterDir"]}],"sources":["https://github.com/Aleksoid1978/MPC-BE/tree/master/src/apps/mplayerc","https://github.com/Aleksoid1978/MPC-BE/blob/master/src/DSUtil/Profile.cpp","https://github.com/Aleksoid1978/MPC-BE/blob/master/src/apps/mplayerc/MainFrm.cpp"],"evidence":"verified","notes":"A portable MPC-BE that keeps its files beside the program is not covered. Locations read in the MPC-BE source; not yet checked against a real MPC-BE install."},
+  {"id":"app.gimp.history","category":"Applications","group":"App history","name":"GIMP action search history","description":"The actions GIMP remembers from its action search, for each GIMP version's profile. Its Document History lives in a file shared with other apps and is not touched. Settings, presets and resources stay.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["gimp*"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\GIMP"}],"actions":[{"type":"files","path":"%APPDATA%\\GIMP\\*","patterns":["action-history"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/GNOME/gimp/tree/master/app","https://docs.gimp.org/3.0/en/gimp-prefs-help.html"],"evidence":"verified","notes":"GIMP's own control: Edit > Preferences > Help System > Clear Action History. Location read in GIMP's source; not yet checked against a real GIMP install."},
+  {"id":"app.jetbrains.recent","category":"Applications","group":"App history","name":"JetBrains IDE recent projects","description":"The recent projects list of IntelliJ IDEA, PyCharm, WebStorm, Rider and the other JetBrains IDEs. Project groups made on the Welcome screen are kept in the same file and go too. Projects, settings and Local History stay.","kind":"privacy","risk":"moderate","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["idea64","pycharm64","webstorm64","rider64","clion64","goland64","phpstorm64","rubymine64","datagrip64","rustrover64"],"closePolicy":"skip","services":[],"detect":[{"type":"path","path":"%APPDATA%\\JetBrains"}],"actions":[{"type":"files","path":"%APPDATA%\\JetBrains\\*\\options","patterns":["recentProjects.xml","recentSolutions.xml"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://github.com/JetBrains/intellij-community/blob/master/platform/platform-impl/src/com/intellij/ide/RecentProjectsManagerBase.kt","https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html"],"evidence":"verified","notes":"Each IDE's own control: right-click a project on the Welcome screen > Remove from Recent Projects. Rider's recentSolutions.xml comes from user reports, and the process names were not checked. Not yet tried against a real JetBrains install."},
+  {"id":"app.acrobat.recent","category":"Applications","group":"App history","name":"Adobe Acrobat and Reader recent files","description":"The recent files and recent folders of Acrobat Reader and Acrobat (Home > Recent and the File menu) and the thumbnails cached for them, for the DC, 2020, 2017, 2015 and 11.0 versions. Settings and the last page remembered for each file stay. Recent files kept in Adobe's cloud are not touched.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"none","flags":["privacy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":["AcroRd32","Acrobat","RdrCEF","AcroCEF"],"closePolicy":"skip","services":[],"detect":[{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader"},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat"}],"actions":[{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2020\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2020\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2020\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2017\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2017\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2017\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2015\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2015\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\2015\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\11.0\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\11.0\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Adobe Acrobat\\11.0\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2017\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2017\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2017\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2015\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2015\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\2015\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\11.0\\AVGeneral\\cRecentFiles","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\11.0\\AVGeneral\\cRecentFolders","mode":"subkeys","names":[]},{"type":"regkey","path":"HKCU\\Software\\Adobe\\Acrobat Reader\\11.0\\AVConnector\\cIconCache","mode":"subkeys","names":[]},{"type":"files","path":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons","patterns":["icon-*.bmp"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://www.adobe.com/devnet-docs/acrobatetk/tools/PrefRef/Windows/AVGeneral.html","https://www.adobe.com/devnet-docs/acrobatetk/tools/AdminGuide/preferences.html","https://www.csis.com/csis-tech-blog/acrobat-reader-connector-icons","https://github.com/keydet89/RegRipper3.0/blob/master/plugins/adobe.pl"],"evidence":"community","notes":"Adobe documents the recent files list; the recent folders and thumbnail keys come from community reports. Not yet checked against a real Acrobat install, including whether starred files keep their star."},
   {"id":"net.kerberos","category":"Network","group":"Caches","name":"Purge Kerberos tickets (klist purge)","description":"Destroys the cached Kerberos tickets of the current logon session, a standard fix for stale group membership or access-denied after a permission change. Microsoft warns it can stop you authenticating to resources until you sign out and in.","kind":"reset","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"klist.exe","args":"purge","timeoutMin":2,"okCodes":[0]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/klist"],"evidence":"verified","notes":"An elevated session has its own logon session, so it purges the elevated tickets, not your normal ones."},
   {"id":"rep.diskscan","category":"Repair & reset","group":"System files","name":"Scan drives for file system errors (online)","description":"Repair-Volume -Scan on every fixed NTFS drive: the equivalent of chkdsk /scan. Nothing is repaired; detected corruption is logged in $corrupt for a later spot fix.","kind":"report","risk":"safe","default":false,"admin":true,"perf":"none","flags":["slow"],"attack":[],"os":{"min":9200,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"handler","name":"DiskScan","args":{}}],"sources":["https://learn.microsoft.com/en-us/powershell/module/storage/repair-volume"],"evidence":"verified","notes":null},
   {"id":"rep.appreset.windowsstore","category":"Repair & reset","group":"App data resets","name":"Reset Microsoft Store","description":"Resets the Store app's data (the Reset button in Settings). wsreset only clears its cache. Uses Reset-AppxPackage, which makes the app \"react as a freshly installed app\".","kind":"reset","risk":"low","default":false,"admin":false,"perf":"none","flags":["dataloss"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.WindowsStore"}],"actions":[{"type":"appxreset","name":"Microsoft.WindowsStore"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/reset-appxpackage"],"evidence":"verified","notes":null},
@@ -10550,7 +10750,7 @@ $script:FettleCatalogJson = @'
 # reason code. When a decision changes, change the case here, so both sides are held to it.
 $script:FettleTestCorpusJson = @'
 {
- "description": "Expected decisions shared by the Python reference (dev/fettle_ref.py) and the engine (Invoke-FettleSelfTest). Guardrail cases: null = allowed, otherwise the refusal reason code. Relevance sections (relevanceContexts onward) mirror Update-FettleApplicability, Get-FettleImplicitPlan, Resolve-FettleProbeStates, Get-FettleHideCode, Format-FettleRelevanceSummary, Test-FettleRegValueSame and Test-FettleFilesProbe. fixHintCases mirror Get-FettleFixHint against the embedded known-issues table; redactionFacts and redactionCases mirror New-FettleRedactionRules, ConvertTo-FettleRedacted and ConvertTo-FettleRedactedJson. 1.4 sections: finalPathCases mirror Fettle.SafeFs.IsUnder, aclCases Get-FettleAclWriters, journalCases Test-FettleJournalEntry, regExportCases Test-FettleRegExportHeaders, regDenyCases Test-FettleRegValueDenied and runFileCases Resolve-FettleRunFile; expectations are null or the reason code. 1.5 sections: holderVerdictCases mirror Get-FettleHolderVerdict, holderNameCases Format-FettleHolderName, holderListCases Format-FettleHolderList, writableChainCases Test-FettleWritableChain (acls missing a path mean it cannot be read) and resultLineCases Format-FettleResultLine. 1.5.1 sections: cliListCases mirror Split-FettleCliList; selectorItems and selectorCases mirror Get-FettleUnmatchedSelectors (each result reads \"<Parameter> <pattern> blocking|warning\").",
+ "description": "Expected decisions shared by the Python reference (dev/fettle_ref.py) and the engine (Invoke-FettleSelfTest). Guardrail cases: null = allowed, otherwise the refusal reason code. Relevance sections (relevanceContexts onward) mirror Update-FettleApplicability, Get-FettleImplicitPlan, Resolve-FettleProbeStates, Get-FettleHideCode, Format-FettleRelevanceSummary, Test-FettleRegValueSame and Test-FettleFilesProbe. fixHintCases mirror Get-FettleFixHint against the embedded known-issues table; redactionFacts and redactionCases mirror New-FettleRedactionRules, ConvertTo-FettleRedacted and ConvertTo-FettleRedactedJson. 1.4 sections: finalPathCases mirror Fettle.SafeFs.IsUnder, aclCases Get-FettleAclWriters, journalCases Test-FettleJournalEntry, regExportCases Test-FettleRegExportHeaders, regDenyCases Test-FettleRegValueDenied and runFileCases Resolve-FettleRunFile; expectations are null or the reason code. 1.5 sections: holderVerdictCases mirror Get-FettleHolderVerdict, holderNameCases Format-FettleHolderName, holderListCases Format-FettleHolderList, writableChainCases Test-FettleWritableChain (acls missing a path mean it cannot be read) and resultLineCases Format-FettleResultLine. 1.5.1 sections: cliListCases mirror Split-FettleCliList; selectorItems and selectorCases mirror Get-FettleUnmatchedSelectors (each result reads \"<Parameter> <pattern> blocking|warning\"). 1.7.0 sections: appHistoryCases are fixtures for the app history items: each entry is a registry key (with an optional value) or a file that the item must remove (gone) or leave (kept); Invoke-FettleSelfTest builds them under a throwaway key and a stand-in profile and runs the item, and lint_catalog.py replays the same expectations against the catalog.",
  "context": {"windir":"C:\\Windows","systemdrive":"C:","programfiles":"C:\\Program Files","programfilesx86":"C:\\Program Files (x86)","programdata":"C:\\ProgramData","usersroot":"C:\\Users","profiles":["C:\\Users\\bob","C:\\Users\\alice"],"fixedDrives":["C:\\","D:\\"],"oneDriveDirs":[]},
  "cases": [
   {"id":"drive-root-recursive","root":"C:\\","recurse":true,"patterns":["*"],"origin":"catalog","expect":"protected-root-recursive"},
@@ -10892,7 +11092,8 @@ $script:FettleTestCorpusJson = @'
   {"id":"inuse-rm-failed","input":{"text":"Restart Manager could not list the programs holding files: RmStartSession failed with Win32 error 353","counters":{"locked":1}},"expect":"restart-manager-failed"},
   {"id":"inuse-left-open","input":{"text":"in use by Teams (PID 4321) | left open at your request: Teams (PID 4321)","counters":{"locked":1}},"expect":"files-in-use"},
   {"id":"inuse-in-use-by-only","input":{"text":"in use by Teams (PID 4321)","counters":{"locked":1}},"expect":"files-in-use"},
-  {"id":"inuse-closed-and-done","input":{"text":"closed Teams (PID 4321); 4 more file(s) deleted","counters":{"locked":0}},"expect":null}
+  {"id":"inuse-closed-and-done","input":{"text":"closed Teams (PID 4321); 4 more file(s) deleted","counters":{"locked":0}},"expect":null},
+  {"id":"winapp2-app-data","input":{"text":"refused winapp2-app-data: C:\\Users\\a\\AppData\\Roaming\\Everything\\Bookmarks.csv","counters":{"refused":1}},"expect":"winapp2-app-data"}
  ],
  "redactionFacts": {
   "contoso": {"profiles":[{"path":"C:\\Users\\alice","short":null,"current":true},{"path":"C:\\Users\\alice.smith","short":"C:\\Users\\ALICES~1","current":false},{"path":"D:\\Profiles\\Bob Jones","short":"D:\\Profiles\\BOBJON~1","current":false}],"accounts":["CONTOSO\\alice"],"computers":["PC-0042","PC-0042.corp.contoso.com"],"domains":["CONTOSO","corp.contoso.com"],"oneDrive":["C:\\Users\\alice\\OneDrive - Contoso Ltd"],"usersRoot":"C:\\Users"},
@@ -11256,6 +11457,19 @@ $script:FettleTestCorpusJson = @'
   {"id":"order-category-include-exclude","category":["Nope"],"include":["nope.include"],"exclude":["nope.exclude"],"expect":["Category Nope warning","Include nope.include warning","Exclude nope.exclude blocking"]},
   {"id":"blank-patterns-ignored","category":[""],"include":["","sys.temp.user"],"exclude":[],"expect":[]},
   {"id":"duplicates-reported-each-time","category":[],"include":[],"exclude":["x.y","x.y"],"expect":["Exclude x.y blocking","Exclude x.y blocking"]}
+ ],
+ "appHistoryCases": [
+  {"id":"app.7zip.history","entries":[{"reg":"HKCU\\Software\\7-Zip\\FM","value":"FolderHistory","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\FM","value":"CopyHistory","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\FM","value":"PanelPath0","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\FM","value":"PanelPath1","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\FM","value":"FolderShortcuts","expect":"kept"},{"reg":"HKCU\\Software\\7-Zip\\FM","value":"ListMode","expect":"kept"},{"reg":"HKCU\\Software\\7-Zip\\Compression","value":"ArcHistory","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\Compression","value":"Level","expect":"kept"},{"reg":"HKCU\\Software\\7-Zip\\Extraction","value":"PathHistory","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\Extraction","value":"ShowPassword","expect":"kept"},{"reg":"HKCU\\Software\\7-Zip\\Compression\\ArcHistory","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\Extraction\\PathHistory","expect":"gone"},{"reg":"HKCU\\Software\\7-Zip\\Options","value":"MenuIcons","expect":"kept"}]},
+  {"id":"app.winrar.history","entries":[{"reg":"HKCU\\Software\\WinRAR\\ArcHistory","expect":"gone"},{"reg":"HKCU\\Software\\WinRAR\\DialogEditHistory\\ArcName","expect":"gone"},{"reg":"HKCU\\Software\\WinRAR\\DialogEditHistory\\ExtrPath","expect":"gone"},{"reg":"HKCU\\Software\\WinRAR\\General","value":"ShowComment","expect":"kept"},{"reg":"HKCU\\Software\\WinRAR\\Interface\\Themes","value":"ThemeName","expect":"kept"}]},
+  {"id":"app.putty.history","entries":[{"reg":"HKCU\\Software\\SimonTatham\\PuTTY\\Jumplist","value":"Recent sessions","expect":"gone"},{"reg":"HKCU\\Software\\SimonTatham\\PuTTY\\Sessions\\Default%20Settings","value":"HostName","expect":"kept"},{"reg":"HKCU\\Software\\SimonTatham\\PuTTY\\SshHostKeys","value":"ssh-ed25519@22:example.org","expect":"kept"}]},
+  {"id":"app.winscp.history","entries":[{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\History\\RemoteTarget","expect":"gone"},{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\HistoryParams\\RemoteTarget","expect":"gone"},{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\CDCache","expect":"gone"},{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration","value":"JumpList","expect":"gone"},{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration","value":"JumpListWorkspaces","expect":"gone"},{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Configuration\\Interface","value":"ConfirmClosingSession","expect":"kept"},{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Sessions\\My%20site","value":"HostName","expect":"kept"},{"reg":"HKCU\\Software\\Martin Prikryl\\WinSCP 2\\SshHostKeys","value":"ssh-ed25519@22:example.org","expect":"kept"}]},
+  {"id":"app.filezilla.recent","entries":[{"file":"%APPDATA%\\FileZilla\\recentservers.xml","expect":"gone"},{"file":"%APPDATA%\\FileZilla\\sitemanager.xml","expect":"kept"},{"file":"%APPDATA%\\FileZilla\\bookmarks.xml","expect":"kept"},{"file":"%APPDATA%\\FileZilla\\filezilla.xml","expect":"kept"},{"file":"%APPDATA%\\FileZilla\\queue.sqlite3","expect":"kept"}]},
+  {"id":"app.everything.history","entries":[{"file":"%APPDATA%\\Everything\\Search History.csv","expect":"gone"},{"file":"%APPDATA%\\Everything\\Run History.csv","expect":"gone"},{"file":"%APPDATA%\\Everything\\Search History-1.5a.csv","expect":"gone"},{"file":"%APPDATA%\\Everything\\Run History-1.5a.csv","expect":"gone"},{"file":"%APPDATA%\\Everything\\Bookmarks.csv","expect":"kept"},{"file":"%APPDATA%\\Everything\\Filters.csv","expect":"kept"},{"file":"%APPDATA%\\Everything\\Everything.ini","expect":"kept"}]},
+  {"id":"app.mpchc.history","entries":[{"reg":"HKCU\\Software\\MPC-HC\\MPC-HC\\MediaHistory\\0123abcd","value":"Filename","expect":"gone"},{"reg":"HKCU\\Software\\MPC-HC\\MPC-HC\\MediaHistory","value":"LastAdded","expect":"gone"},{"reg":"HKCU\\Software\\MPC-HC\\MPC-HC\\PlaylistHistory\\89abcdef","expect":"gone"},{"reg":"HKCU\\Software\\MPC-HC\\MPC-HC\\Recent Dub List","value":"Dub1","expect":"gone"},{"reg":"HKCU\\Software\\MPC-HC\\MPC-HC\\Recent File List","value":"File1","expect":"gone"},{"reg":"HKCU\\Software\\MPC-HC\\MPC-HC\\Favorites\\Files","value":"Name0","expect":"kept"},{"reg":"HKCU\\Software\\MPC-HC\\MPC-HC\\Settings","value":"KeepHistory","expect":"kept"},{"file":"%APPDATA%\\MPC-HC\\mpc-hc64.history.ini","expect":"gone"},{"file":"%APPDATA%\\MPC-HC\\default.mpcpl","expect":"kept"}]},
+  {"id":"app.mpcbe.history","entries":[{"file":"%APPDATA%\\MPC-BE\\history.mpc_lst","expect":"gone"},{"file":"%APPDATA%\\MPC-BE\\favorites.mpc_lst","expect":"kept"},{"file":"%APPDATA%\\MPC-BE\\Playlists\\mine.mpcpl","expect":"kept"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"LastOpenDir","expect":"gone"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"LastSavedPlaylistDir","expect":"gone"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"LastOpenFilterDir","expect":"gone"},{"reg":"HKCU\\Software\\MPC-BE\\Settings","value":"KeepHistory","expect":"kept"},{"reg":"HKCU\\Software\\MPC-BE\\Logins","value":"example","expect":"kept"}]},
+  {"id":"app.gimp.history","entries":[{"file":"%APPDATA%\\GIMP\\2.10\\action-history","expect":"gone"},{"file":"%APPDATA%\\GIMP\\3.0\\action-history","expect":"gone"},{"file":"%APPDATA%\\GIMP\\3.0\\sessionrc","expect":"kept"},{"file":"%APPDATA%\\GIMP\\3.0\\colorrc","expect":"kept"},{"file":"%APPDATA%\\GIMP\\3.0\\tool-options\\gimp-crop-tool","expect":"kept"}]},
+  {"id":"app.jetbrains.recent","entries":[{"file":"%APPDATA%\\JetBrains\\IntelliJIdea2026.3\\options\\recentProjects.xml","expect":"gone"},{"file":"%APPDATA%\\JetBrains\\Rider2026.3\\options\\recentSolutions.xml","expect":"gone"},{"file":"%APPDATA%\\JetBrains\\IntelliJIdea2026.3\\options\\ide.general.xml","expect":"kept"},{"file":"%APPDATA%\\JetBrains\\IntelliJIdea2026.3\\idea64.exe.vmoptions","expect":"kept"},{"file":"%LOCALAPPDATA%\\JetBrains\\IntelliJIdea2026.3\\LocalHistory\\changes.storageData","expect":"kept"}]},
+  {"id":"app.acrobat.recent","entries":[{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral\\cRecentFiles\\c1","value":"tDIText","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Acrobat Reader\\2020\\AVGeneral\\cRecentFolders\\c1","value":"tDIText","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Acrobat Reader\\DC\\AVConnector\\cIconCache\\c1","value":"sFileKey","expect":"gone"},{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\AVGeneral","value":"iMaxMRUCntToBeStored","expect":"kept"},{"reg":"HKCU\\Software\\Adobe\\Adobe Acrobat\\DC\\RememberedViews\\cNoCategoryFiles\\c1","value":"tDIText","expect":"kept"},{"file":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons\\icon-1234.bmp","expect":"gone"},{"file":"%LOCALLOWAPPDATA%\\Adobe\\Acrobat\\DC\\ConnectorIcons\\settings.dat","expect":"kept"}]}
  ]
 }
 '@
@@ -11309,6 +11523,7 @@ $script:FettleIssuesJson = @'
   {"id":"restore-needs-elevation","phase":"run","title":"That run was made as administrator","fix":"Undo it from an elevated PowerShell: its journal and backups are protected, and only an elevated undo replays them.","match":{"codes":[],"text":["was made as administrator\\. Run the undo"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"journal-not-trusted","phase":"run","title":"The protected undo journal can be changed by other accounts","fix":"Something changed the permissions on HKLM\\SOFTWARE\\Fettle. Find out what, reset them (SYSTEM and Administrators full control, Users read), or undo the run by hand from the exports in its registry folder.","match":{"codes":[],"text":["so the undo journal in it is not trusted"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"backup-changed","phase":"run","title":"A backup changed after the run","fix":"Fettle does not restore from a backup whose SHA-256 differs from the one it recorded. Find out what changed it before restoring that file by hand.","match":{"codes":[],"text":["was changed after the run"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
+  {"id":"winapp2-app-data","phase":"run","title":"A winapp2 rule reached unsaved work or bookmarks, and Fettle left them","fix":"Nothing to fix: the rest of the rule ran. Fettle keeps Notepad's unsaved tabs, Snipping Tool captures, Notepad++ and Sublime Text sessions and backups, Visual Studio AutoRecover files, mRemoteNG connection backups, Everything bookmarks and filters, and VS Code backups, local history and state, whatever a winapp2.ini rule asks.","match":{"codes":[],"text":["refused winapp2-app-data"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"guardrail-refused","phase":"run","title":"Fettle's guardrails refused part of the item","fix":"This is deliberate: Fettle will not touch that location or package. If you think it should be allowed, report it with .\\Fettle.ps1 -BugReport.","match":{"codes":[],"text":["refused by guardrails","protected package","is a system package"],"counters":["refused"]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"explorer-not-restarted","phase":"run","title":"Explorer did not restart","fix":"Press Ctrl+Shift+Esc, choose Run new task, enter explorer.exe and leave 'Create this task with administrative privileges' unticked; or sign out and back in.","match":{"codes":[],"text":["Explorer did not restart"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"journal-missing","phase":"run","title":"That run has no undo journal","fix":"Point -Restore at the folder of a run that changed something (its name contains -run). Analyze runs change nothing, so they have no journal.","match":{"codes":[],"text":["no journal\\.json"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},

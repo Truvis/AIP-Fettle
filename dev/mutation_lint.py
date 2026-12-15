@@ -194,6 +194,27 @@ def m_command_dropped(d):
     it['actions'] = [a for a in it['actions'] if a['type'] != 'command'] or [{'type': 'handler', 'name': 'DnsCache'}]
 
 
+def m_app_history_closes_app(d):
+    del item(d, 'app.7zip.history')['closePolicy']
+
+
+def m_close_policy_unknown(d):
+    item(d, 'app.putty.history')['closePolicy'] = 'close'
+
+
+def m_app_history_default_on(d):
+    item(d, 'app.gimp.history')['default'] = True
+
+
+def m_app_history_takes_favorites(d):
+    first_action(item(d, 'app.7zip.history'), 'regkey')['names'].append('FolderShortcuts')
+
+
+def m_app_history_misses_list(d):
+    acts = item(d, 'app.everything.history')['actions']
+    acts[0]['patterns'] = [p for p in acts[0]['patterns'] if p != 'Run History.csv']
+
+
 # Catalog mutants: (function that breaks one rule in a copy of the catalog, text the lint
 # must print). Each function's name says what it breaks.
 MUTANTS = [
@@ -228,6 +249,11 @@ MUTANTS = [
     (m_inetcache_on_win7, 'catalogRelevance sys.inetcache'),
     (m_reserved_storage_on_1903, 'sto.reserved: os.min 18362 is below'),
     (m_category_comma_without_space, 'has a comma without a space after it'),
+    (m_app_history_closes_app, 'app.7zip.history: app history items list their apps in closeApps with closePolicy skip'),
+    (m_close_policy_unknown, 'app.putty.history: closePolicy must be skip'),
+    (m_app_history_default_on, 'app.gimp.history: app history items are privacy items, off by default'),
+    (m_app_history_takes_favorites, 'HKCU\\Software\\7-Zip\\FM|FolderShortcuts is gone, expected kept'),
+    (m_app_history_misses_list, 'Run History.csv is kept, expected gone'),
 ]
 
 
@@ -1390,8 +1416,8 @@ STATIC_MUTANTS = [
      'Clear-DnsClientCache called from invoke-fettlehandler_hostsreset'),
     ('Windows 8 host let through', lambda t: _sub_once(t, 'if ($hostBuild -eq 9200)', 'if ($hostBuild -eq 9201)'),
      'host floor check'),
-    ('stale item count in the help', lambda t: _sub_once(t, '435 items in 14 categories', '430 items in 13 categories'),
-     'help says 430 items in 13 categories'),
+    ('stale item count in the help', lambda t: _sub_once(t, '446 items in 14 categories', '441 items in 13 categories'),
+     'help says 441 items in 13 categories'),
     ('-in operator PowerShell 2.0 cannot parse', lambda t: _sub_once(t, "Where-Object { @('failed', 'partial') -contains $_.status }", "Where-Object { $_.status -in @('failed', 'partial') }"),
      '-in/-notin need PowerShell 3.0'),
     ('bug report writes without redaction', lambda t: _sub_once(t, "    Write-FettleBugText $bugFile $md $rules\r\n", "    [IO.File]::WriteAllText($bugFile, $md)\r\n"),

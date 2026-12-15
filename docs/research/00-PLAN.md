@@ -609,6 +609,7 @@ Each version ships on its own. Risk grows down the table. "VM" means a run in a 
 | D17 | Name and logo clearance | Search "Fettle" in the USPTO, EUIPO and WIPO databases (classes 9 and 42) before public logo use; who does it | Do it before 1.8 ships the logo [ASSUMPTION: not searched; not legal advice] |
 | D18 | Aged VM route and licences | Route A (licensed 23H2 media, real feature update), B (24H2), or C (90-day evaluation); a Microsoft 365 licence for document editing in the use script | A if licensed media is available, else B |
 | D19 | `sto.installer.patchcache.policy` | Keep the reversible `MaxPatchCacheSize` policy item (moderate, off, frees nothing now), or drop it as a setting rather than cleaning | Keep, off, never in a preset (C19) |
+| D20 | App history (notes 11 and 12) | Which apps' history lists Fettle clears, and how: only what today's actions can do, or also in-place edits of settings files; fixtures or real apps on the test PC; whether to fix the unsaved-work findings | Decided 2026-12-15: two phases. Phase 1, in 1.7.0: eleven items with today's actions, never closing the app (`closePolicy`). Phase 2 later: in-place edits (`inisection`, `xmlnode`, `apphive`, `jsonkey`). Fixtures now; real apps on the test PC later, each install with the owner's OK. winapp2 rules may not delete unsaved work; `sys.temp.appx` and `bloat.ms.windowsnotepad` stay as they are (REFERENCE.md 9.12) |
 
 **Open questions that feed these decisions:**
 

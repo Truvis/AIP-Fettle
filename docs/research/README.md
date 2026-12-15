@@ -19,6 +19,8 @@ Measurements were taken read-only on one Windows 11 test PC (build 26300). Exper
 | [08-as-new.md](08-as-new.md) | What makes a used PC feel slower than a new one, how to measure freshness read-only, and the order of an "As new" preset and guide. §6.8 covers the two-part run for standard accounts and Administrator protection; §8 defines the aged reference VM and the yield rules. |
 | [09-ui-themes-about-logo.md](09-ui-themes-about-logo.md) | Theme tokens and the contrast check, an About box with the copyright line and notices, and a logo pipeline for Fettle. |
 | [10-dev-and-test.md](10-dev-and-test.md) | The state of Fettle's checks on Windows, the build and test system to adopt, containment for testing a tool that deletes, and the first real run of 1.5.2. |
+| [11-app-history-editors-tools.md](11-app-history-editors-tools.md) | Where editors, archivers, file transfer and remote access tools and the inbox Store apps keep their history, what next to it is user data, and the edit actions Fettle needs to clear it. Phase 1 shipped in 1.7.0. |
+| [12-app-history-media-docs.md](12-app-history-media-docs.md) | The same for media players, image, audio and video tools and document viewers, including resume positions and pins. |
 
 ## Reading order
 
@@ -28,5 +30,6 @@ Measurements were taken read-only on one Windows 11 test PC (build 26300). Exper
 4. **05, 06, 07** for the opt-in risky areas: files in use, registry orphans and dead PATH folders, uninstall leftovers and "Uninstall with Fettle". Read 05 before 07, which builds on its options.
 5. **08** for how the pieces combine into "As new", the two-part run (§6.8) and the aged-VM gate (§8).
 6. **09, 10** for the look of the tool and how it is built and tested.
+7. **11, 12** for the history lists apps keep, and what Fettle may clear of them.
 
 Where a note and the plan disagree, the plan's section 1 says which one wins and why. Some notes still carry text the plan overrides: for example 08 §6.2 step 3 still lists `upgradediscarded` and `wu.cleanmgr.update` (plan C22), 07 R2 still rates `sys.fettle.quarantine` on by default (plan C18), and 09 §4.3 still reads the user's theme from `HKU` (plan C26).
