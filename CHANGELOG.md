@@ -11,10 +11,12 @@ The first version that works on Windows. On a Windows 11 PC, 1.5.2's `-SelfTest`
 Static rule P1 refuses `New-Object` for such a list and the other ways found to wrap one again; rule P2 refuses a
 handler that starts a program before it checks `-Analyze`. `-Analyze` on the WMI repository item no longer runs
 `winmgmt /verifyrepository`, and in a run a verify that timed out or was cancelled no longer leads to a salvage.
-The help and README now say what `-Analyze` and `-SelfTest` leave on disk. On that PC, `-SelfTest` passes under
-Windows PowerShell 5.1 and PowerShell 7.7, and `-Analyze` of every item runs cleanly under 5.1; under 7.7 with
-`-NoRelaunch` the Features on Demand items fail with the wrong reason (W6, not fixed yet). `-Run`, `-Restore` and
-the window have not run on Windows yet. (REFERENCE.md 9.10)
+Under PowerShell 7.7 with `-NoRelaunch`, `Get-WindowsCapability` fails there with "Class not registered"; the
+Features on Demand items now fail with that reason and the fix from a new known issue, `dism-module` (run in
+Windows PowerShell 5.1), where 1.5.2 said they needed elevation. The help and README now say what `-Analyze` and
+`-SelfTest` leave on disk. On that PC, `-SelfTest` passes under Windows PowerShell 5.1 and PowerShell 7.7, and
+`-Analyze` of every item runs cleanly under 5.1. `-Run`, `-Restore` and the window have not run on Windows yet.
+(REFERENCE.md 9.10)
 
 ## 1.5.2
 

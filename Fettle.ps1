@@ -4387,28 +4387,44 @@ function Invoke-FettleAppxReset($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
 # Get-FettleCapabilitySnapshot: Loads the Features on Demand list once per run into $Ctx.Cache.Caps.
 #   What:    Get-WindowsCapability -Online, which can take a minute, so it runs only when needed
 #            (Invoke-FettleCapability, or Update-FettleDetection -IncludeSlow). Caps is $null when not elevated,
-#            before Windows 10 (no such command) or when the query fails (logged as a warning).
+#            before Windows 10 (no such command) or when the query fails (logged as a warning); CapsError then
+#            holds the reason, which Invoke-FettleCapability reports.
 function Get-FettleCapabilitySnapshot($Ctx) {
     if ($Ctx.Cache.ContainsKey('Caps')) { return }
-    if (-not $Ctx.IsAdmin) { $Ctx.Cache.Caps = $null; return }
+    if (-not $Ctx.IsAdmin) { $Ctx.Cache.Caps = $null; $Ctx.Cache.CapsError = 'Features on Demand need elevation'; return }
     # Features on Demand (capabilities) are Windows 10 and later; there is nothing to query before that.
-    if (-not (Get-Command -Name 'Get-WindowsCapability' -ErrorAction SilentlyContinue)) { $Ctx.Cache.Caps = $null; return }
+    if (-not (Get-Command -Name 'Get-WindowsCapability' -ErrorAction SilentlyContinue)) { $Ctx.Cache.Caps = $null; $Ctx.Cache.CapsError = 'skip:Features on Demand need Windows 10 or later'; return }
     Write-FettleLog $Ctx 'Querying Features on Demand (Get-WindowsCapability; this can take a minute)'
     Invoke-FettlePump $Ctx -Force
-    try { $Ctx.Cache.Caps = @(Get-WindowsCapability -Online -ErrorAction Stop) } catch { $Ctx.Cache.Caps = $null; Write-FettleLog $Ctx "Get-WindowsCapability failed: $($_.Exception.Message)" 'WARN' }
+    try { $Ctx.Cache.Caps = @(Get-WindowsCapability -Online -ErrorAction Stop); $Ctx.Cache.Remove('CapsError') }
+    catch {
+        $Ctx.Cache.Caps = $null
+        # Trimmed: the COM error's message ends with a line break.
+        $why = ([string]$_.Exception.Message).Trim()
+        Write-FettleLog $Ctx "Get-WindowsCapability failed: $why" 'WARN'
+        # 1.5.3: on the Windows 11 test PC, PowerShell 7.7 failed here with "Class not registered" while Windows
+        # PowerShell 5.1 listed the features, so under PowerShell 7 the reason names the host; the known issue
+        # dism-module matches that text (REFERENCE.md 9.10, W6). 1.5.2 reported every failure as "need elevation".
+        $host7 = ''
+        if ($Ctx.IsCore) { $host7 = ' in this PowerShell 7 host' }
+        $Ctx.Cache.CapsError = "Features on Demand could not be listed${host7}: $why"
+    }
 }
 
 # Invoke-FettleCapability: Applies one 'capability' action: removes the installed Features on Demand that match a name
 #   pattern.
-#   What:    Skipped before Windows 10. Throws "need elevation" when there is no list, which is also what happens when
-#            an elevated query failed (the log then has the reason). Removes each installed match with
+#   What:    Skipped before Windows 10. Throws the reason there is no list: "need elevation", or the query's error
+#            when an elevated query failed (1.5.2 said "need elevation" for both). Removes each installed match with
 #            Remove-WindowsCapability; the first failure throws and fails the item, leaving the rest. Adds "restart
 #            needed" when Windows says so. In Analyze, counts and names what would be removed.
 #   Effects: Windows files removed (they can be added back from Settings > Optional features). Not journaled.
 function Invoke-FettleCapability($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
     if (-not (Get-Command -Name 'Get-WindowsCapability' -ErrorAction SilentlyContinue)) { throw 'skip:Features on Demand need Windows 10 or later' }
     Get-FettleCapabilitySnapshot $Ctx
-    if ($null -eq $Ctx.Cache.Caps) { throw 'Features on Demand need elevation' }
+    if ($null -eq $Ctx.Cache.Caps) {
+        if ($Ctx.Cache.CapsError) { throw ([string]$Ctx.Cache.CapsError) }
+        throw 'Features on Demand need elevation'
+    }
     $caps = @($Ctx.Cache.Caps | Where-Object { $_.Name -like $Action.name -and [string]$_.State -eq 'Installed' })
     foreach ($c in $caps) {
         if ($Analyze) { $Stats.Changed++; Add-FettleMessage $Stats "would remove $($c.Name)"; continue }
@@ -9694,6 +9710,22 @@ function Invoke-FettleSelfTest {
     $wmiSt = New-FettleStats; $wmiErr = $null; $wmiProcs = $script:ProcCounter
     try { Invoke-FettleHandler_WmiSalvage -Ctx $null -Item $null -HArgs $null -Analyze $true -Stats $wmiSt } catch { $wmiErr = $_.Exception.Message }
     Assert-That ($null -eq $wmiErr -and $wmiSt.Changed -eq 1 -and $script:ProcCounter -eq $wmiProcs) "WMI repository analyze starts no program ($wmiErr)"
+    # 1.5.3: without a Features on Demand list, a capability item fails with the reason the snapshot recorded and
+    # the matching fix (1.5.2 said "need elevation" and gave the needs-admin fix even when elevated; REFERENCE.md
+    # 9.10, W6). The cache is filled in by hand or left to the not-elevated branch, so no query runs.
+    if (Get-Command -Name 'Get-WindowsCapability' -ErrorAction SilentlyContinue) {
+        $fodWhy = 'Features on Demand could not be listed in this PowerShell 7 host: Class not registered'
+        $fodCases = @(
+            @{ Admin = $true; Cache = @{ Caps = $null; CapsError = $fodWhy }; Expect = $fodWhy; Issue = 'dism-module' },
+            @{ Admin = $false; Cache = @{}; Expect = 'Features on Demand need elevation'; Issue = 'needs-admin' })
+        foreach ($fc in $fodCases) {
+            $fodCtx = [pscustomobject]@{ IsAdmin = $fc.Admin; IsCore = $true; Pump = $null; Cache = $fc.Cache; Quiet = $true; LogPath = $null; StartupLog = $null; OnLog = $null }
+            $fodErr = $null
+            try { Invoke-FettleCapability -Ctx $fodCtx -Item $null -Action ([pscustomobject]@{ type = 'capability'; name = 'Fettle.NoSuchCapability*' }) -Analyze $true -Stats (New-FettleStats) } catch { $fodErr = $_.Exception.Message }
+            $fodFix = Get-FettleFixHint -Text ([string]$fodErr)
+            Assert-That ($fodErr -ceq $fc.Expect -and $fodFix -and $fodFix.id -eq $fc.Issue) "Features on Demand item without a list fails with its reason and fix ($fodErr)"
+        }
+    }
     $byId = @{}
     foreach ($it in $appCat.Items) { $byId[$it.id] = $it }
     Update-FettleApplicability ([pscustomobject]@{ Build = 19045; EditionID = 'Core'; AppxAvailable = $false }) $appCat.Items
@@ -11012,6 +11044,8 @@ $script:FettleTestCorpusJson = @'
   {"id":"access-text","input":{"text":"Access to the path 'C:\\Windows\\Temp\\x.tmp' is denied."},"expect":"access-denied"},
   {"id":"needs-elevation","input":{"text":"needs elevation"},"expect":"needs-admin"},
   {"id":"foD-elevation","input":{"text":"Features on Demand need elevation"},"expect":"needs-admin"},
+  {"id":"fod-pwsh-list-failed","input":{"text":"Features on Demand could not be listed in this PowerShell 7 host: Class not registered"},"expect":"dism-module"},
+  {"id":"fod-ps51-list-failed","input":{"text":"Features on Demand could not be listed: Class not registered"},"expect":null},
   {"id":"elevated-other","input":{"text":"elevated as a different account; this would act on PC\\admin's profile, not the signed-in user's"},"expect":"elevated-other-account"},
   {"id":"guardrail-text","input":{"text":"protected package Microsoft.WindowsStore not removed"},"expect":"guardrail-refused"},
   {"id":"explorer","input":{"text":"Explorer did not restart by itself. Start it from Task Manager"},"expect":"explorer-not-restarted"},
@@ -11431,6 +11465,7 @@ $script:FettleIssuesJson = @'
   {"id":"app-in-use","phase":"run","title":"The app is in use","fix":"Close the app and anything that uses it, or sign out and back in, then try again.","match":{"codes":["0x80073D02"],"text":[],"counters":[]},"note":"0x80073D02 is ERROR_PACKAGES_IN_USE.","evidence":"verified","sources":["https://learn.microsoft.com/windows/win32/appxpkg/troubleshooting","https://devblogs.microsoft.com/insidemsix/msix-servicing-while-in-use/"]},
   {"id":"app-change-blocked","phase":"run","title":"A policy blocks app changes on this PC","fix":"Group Policy or an app control policy blocks the change. Ask IT.","match":{"codes":["0x80073D01"],"text":[],"counters":[]},"note":null,"evidence":"verified","sources":["https://support.microsoft.com/en-us/kb/4341045"]},
   {"id":"appx-module","phase":"run","title":"The Appx module does not load in this PowerShell","fix":"Run Fettle in Windows PowerShell 5.1: start it without -NoRelaunch, or from powershell.exe. Whether PowerShell 7 loads Appx depends on the PowerShell and Windows versions, so Fettle checks instead of assuming.","match":{"codes":["0x80131539"],"text":["Appx module does not load","Operation is not supported on this platform"],"counters":[]},"note":null,"evidence":"verified","sources":["https://learn.microsoft.com/en-us/powershell/windows/module-compatibility","https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_windows_powershell_compatibility"]},
+  {"id":"dism-module","phase":"run","title":"Features on Demand cannot be listed in this PowerShell 7","fix":"Run Fettle in Windows PowerShell 5.1: start it without -NoRelaunch, or from powershell.exe. Get-WindowsCapability failed in this PowerShell 7 host; Windows PowerShell 5.1 lists the same features.","match":{"codes":[],"text":["Features on Demand could not be listed in this PowerShell 7 host"],"counters":[]},"note":"Microsoft lists the Dism module as natively compatible with PowerShell 7. On the Windows 11 test PC (build 26300, PowerShell 7.7.1 installed as the Microsoft.PowerShell MSIX package), Get-WindowsCapability -Online failed after about two minutes with \"Class not registered\" (0x80040154), while Windows PowerShell 5.1 listed the features in seconds (REFERENCE.md 9.10, W6). Other PowerShell 7 installs were not tried.","evidence":"fettle","sources":["https://learn.microsoft.com/en-us/powershell/windows/module-compatibility"]},
   {"id":"windows-update-busy","phase":"run","title":"Windows Update is busy","fix":"Wait until Windows Update has finished downloading or installing, or restart Windows, then run the reset again.","match":{"codes":[],"text":["(?=.*(SoftwareDistribution|catroot2)).*(being used by another process|denied)"],"counters":[]},"note":null,"evidence":"inference","sources":["https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-resources"]},
   {"id":"restore-point-failed","phase":"run","title":"Windows could not create a restore point","fix":"Turn on System Protection for the system drive (System Properties > System Protection > Configure), or run Enable-ComputerRestore -Drive \"$env:SystemDrive\\\" in an elevated Windows PowerShell 5.1. If Group Policy turns System Restore off, ask IT. Fettle still runs, without a restore point to fall back on.","match":{"codes":[],"text":["System Protection may be off","restore point.{0,20}failed"],"counters":[]},"note":null,"evidence":"verified","sources":["https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/enable-computerrestore?view=powershell-5.1","https://learn.microsoft.com/windows/win32/api/srrestoreptapi/nf-srrestoreptapi-srsetrestorepointw","https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-systemrestore","https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ff793976(v=winembedded.60)"]},
   {"id":"service-disabled","phase":"run","title":"A Windows service this needs is disabled","fix":"Set the service back to its default start type, for example Set-Service -Name VSS -StartupType Manual, then run the item again.","match":{"codes":["0x80070422"],"text":["because it is disabled","service is disabled"],"counters":[]},"note":"1058 (0x80070422 as an HRESULT) is ERROR_SERVICE_DISABLED.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-"]},
