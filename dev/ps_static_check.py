@@ -497,6 +497,79 @@ def main():
             or "Blocking = ($set[0] -eq 'Exclude' -and -not $dyn)" not in us
             or re.search(r'if \((\$dyn|[^\n]*Test-FettleDynamicPattern[^\n]*)\) \{ continue \}', us)):
         errors.append('S2: Get-FettleUnmatchedSelectors must report every unmatched pattern, block on each -Exclude, and let only start-up item patterns outside -Category warn instead')
+    # P1 (1.5.3, found on the first run on Windows): @() over a List[object] wrapped in a PSObject throws "Argument
+    # types do not match" in Windows PowerShell 5.1.26100 and PowerShell 7.7; it stopped 1.5.2's -SelfTest and -Analyze,
+    # and nothing that reads the file without running it could have seen it. New-Object always wraps. These forms are
+    # refused (REFERENCE.md 9.10):
+    #   - New-Object for a List[object], in any spelling of -TypeName or the type, and New-Object of a type held in a
+    #     variable or splatted, which cannot be checked;
+    #   - a [psobject] cast or [psobject]-typed parameter, and [psobject]::AsPSObject;
+    #   - Write-Output (or echo) with any abbreviation of -NoEnumerate;
+    #   - a variable piped as one object with the unary comma (,$list | ...).
+    # Not refused, so left to review: $hash.Values | ... over a dictionary of lists, ValueFromPipeline parameters,
+    # Add-Member -InputObject $list -PassThru. Only code is read: comments, strings, here-strings and the help block
+    # are blanked in flat, which lines up with raw character for character.
+    p1_list = re.compile(r"(?i)^New-Object\b[^;|]*?Collections\.Generic\.List(`1)?\[\[?(System\.)?Object\](?!\]::)")
+
+    def logical_line(pos):
+        # The text from pos to the end of its line in raw, with backtick line continuations joined.
+        parts = []
+        while True:
+            nl = raw.find('\n', pos)
+            part = raw[pos:nl if nl >= 0 else len(raw)].rstrip('\r')
+            if part.endswith('`') and nl >= 0:
+                parts.append(part[:-1] + ' ')
+                pos = nl + 1
+                continue
+            parts.append(part)
+            return ''.join(parts)
+
+    def p1(pos, what):
+        errors.append(f'line {flat.count(chr(10), 0, pos) + 1}: P1: {what}; @() over a wrapped List[object] throws in PowerShell 5.1.26100 and 7.7')
+    for m in re.finditer(r'(?i)(?<![\w-])New-Object\b', flat):
+        seg = logical_line(m.start())
+        if re.match(r'(?i)New-Object\s+[@$]', seg):
+            p1(m.start(), 'New-Object of a type in a variable or splatted cannot be checked; name the type')
+        elif p1_list.search(seg):
+            p1(m.start(), 'make a List[object] with [System.Collections.Generic.List[object]]::new(), not New-Object, which wraps it in a PSObject')
+    for m in re.finditer(r'(?i)\[psobject\](\s*[$(]|::AsPSObject\b)', flat):
+        p1(m.start(), 'a [psobject] cast or parameter wraps a list in a PSObject')
+    for m in re.finditer(r'(?i)(?<![\w-])(Write-Output|echo)\b[^\n|;]*?\s-N\w*', flat):
+        p1(m.start(), 'Write-Output -NoEnumerate wraps a list in a PSObject')
+    for m in re.finditer(r'(?im)(^|[=({;|]|\breturn)\s*,\s*\$[\w:]+(\.\w+)*\s*\|', flat):
+        p1(m.start(), 'a list piped as one object (,$list | ...) reaches the next command wrapped in a PSObject; pipe $list.ToArray() or loop with foreach')
+    # P2 (1.5.3): -Analyze starts no program. In 1.5.2 the WMI repository handler ran winmgmt /verifyrepository, for up
+    # to 15 minutes, before it looked at $Analyze. Every catalog handler must use $Analyze, after its param() block,
+    # before its first Invoke-FettleProcess, Invoke-FettleCommand, Start-Process, [Diagnostics.Process]::Start or call
+    # through a variable (& $tool).
+    p2_proc = re.compile(r'(?i)(?<![\w-])(Invoke-FettleProcess|Invoke-FettleCommand|Start-Process)\b|Process\]::Start\b|(?<![\w-])&\s*\$')
+    for m in re.finditer(r'(?im)^function (Invoke-FettleHandler_\w+)', flat):
+        ob = flat.find('{', m.end())
+        depth, end = 0, len(flat)
+        for j in range(ob, len(flat)):
+            if flat[j] == '{':
+                depth += 1
+            elif flat[j] == '}':
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        start = ob + 1
+        pm = re.match(r'(?i)\s*param\s*\(', flat[start:end])
+        if pm:
+            depth = 0
+            for j in range(start + pm.end() - 1, end):
+                if flat[j] == '(':
+                    depth += 1
+                elif flat[j] == ')':
+                    depth -= 1
+                    if depth == 0:
+                        start = j + 1
+                        break
+        body = flat[start:end]
+        a, p = re.search(r'(?i)\$Analyze\b', body), p2_proc.search(body)
+        if p and (not a or p.start() < a.start()):
+            errors.append(f'line {flat.count(chr(10), 0, start + p.start()) + 1}: P2: {m.group(1)} starts a program before it checks $Analyze; -Analyze must start no program')
     sm = re.search(r"\$script:FettleSafeFsSource = @'\r?\n(.*?)\r?\n'@", raw, re.S)
     if not sm:
         errors.append('SafeFs C# source here-string not found')

@@ -1335,6 +1335,18 @@ def _sub_once(text, old, new):
     return text.replace(old, new, 1)
 
 
+def _move_line(text, prefix, after):
+    """text with the whole line that starts with prefix moved to just after the first occurrence of after (which
+    must end with a line break). KeyError when either is missing."""
+    start = text.find(prefix)
+    if start < 0 or text.count(after) < 1:
+        raise KeyError((prefix if start < 0 else after)[:60])
+    end = text.index('\n', start) + 1
+    line, rest = text[start:end], text[:start] + text[end:]
+    at = rest.index(after) + len(after)
+    return rest[:at] + line + rest[at:]
+
+
 def _sub_all(text, old, new):
     """Like _sub_once, for every occurrence."""
     if text.count(old) < 1:
@@ -1470,6 +1482,29 @@ STATIC_MUTANTS = [
     ('start-up exclude blocking', lambda t: _sub_once(t, "Blocking = ($set[0] -eq 'Exclude' -and -not $dyn)", "Blocking = ($set[0] -eq 'Exclude')"), 'S2:'),
     ('start-up patterns dropped silently', lambda t: _sub_once(t, "            $dyn = ($set[0] -ne 'Category') -and (Test-FettleDynamicPattern $pat)\r\n",
                                                                 "            $dyn = ($set[0] -ne 'Category') -and (Test-FettleDynamicPattern $pat)\r\n            if ($dyn) { continue }\r\n"), 'S2:'),
+    # P1 (1.5.3): ways back to the 1.5.2 crash, @() over a List[object] wrapped in a PSObject. Each of these forms was
+    # shown to throw in Windows PowerShell 5.1.26100 and PowerShell 7.7 (REFERENCE.md 9.10).
+    ('catalog list made with New-Object', lambda t: _sub_once(t, '    $items = [System.Collections.Generic.List[object]]::new()\r\n    $order = 0',
+                                                              '    $items = New-Object System.Collections.Generic.List[object]\r\n    $order = 0'), 'P1:'),
+    ('stats list made with New-Object -TypeName', lambda t: _sub_once(t, 'LockedFiles = ([System.Collections.Generic.List[object]]::new())',
+                                                                      "LockedFiles = (New-Object -TypeName 'System.Collections.Generic.List[System.Object]')"), 'P1:'),
+    ('list made with New-Object -TypeName:', lambda t: _sub_once(t, '$grants = [System.Collections.Generic.List[object]]::new()',
+                                                                 '$grants = New-Object -TypeName:System.Collections.Generic.List[object]'), 'P1:'),
+    ('list made with the List`1 type name', lambda t: _sub_once(t, '$closable = [System.Collections.Generic.List[object]]::new()',
+                                                                "$closable = New-Object 'System.Collections.Generic.List`1[System.Object]'"), 'P1:'),
+    ('New-Object of a splatted type', lambda t: _sub_once(t, 'LockedDirs = ([System.Collections.Generic.List[object]]::new())',
+                                                          'LockedDirs = (New-Object @listArgs)'), 'P1:'),
+    ('list wrapped again by -NoEnumerate', lambda t: _sub_once(t, '$Ctx.Cache.Uninstall = $list.ToArray()',
+                                                               '$Ctx.Cache.Uninstall = Write-Output $list -NoEnumerate'), 'P1:'),
+    ('list wrapped again by -NoEnum', lambda t: _sub_once(t, '    return ,$out\r\n', '    Write-Output $out -NoEnum\r\n'), 'P1:'),
+    ('catalog list taken as a [psobject] parameter', lambda t: _sub_once(t, 'function Update-FettleApplicability($Ctx, $Items) {',
+                                                                         'function Update-FettleApplicability($Ctx, [psobject]$Items) {'), 'P1:'),
+    ('catalog list piped as one object', lambda t: _sub_once(t, '    foreach ($it in @($Items)) {',
+                                                             '    foreach ($it in @(,$Items | Where-Object { $_ })) {'), 'P1:'),
+    # P2 (1.5.3): -Analyze starts no program; the 1.5.2 order of the WMI repository handler is back.
+    ('WMI verify run before the analyze check', lambda t: _move_line(t, "    if ($Analyze) { Add-FettleMessage $Stats 'would run winmgmt",
+                                                                    "    $text = ($v.StdOut + ' ' + $v.StdErr).Trim()\r\n"),
+     'P2: Invoke-FettleHandler_WmiSalvage'),
 ]
 
 

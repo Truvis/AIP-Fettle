@@ -27,7 +27,8 @@
     visible with a warning that the organization can overwrite them.
 
     SAFETY MODEL
-    - Dry run first. -Analyze, or the window's Analyze button, changes nothing and reports counts and sizes.
+    - Dry run first. -Analyze, or the window's Analyze button, changes nothing on the PC and reports counts and
+      sizes; it writes only its own log and report.
     - Path guardrails. No recursion at or above drive roots, Windows, Program Files, ProgramData, Users,
       profile roots, Documents, Desktop, Pictures, Downloads, OneDrive or AppData roots. System internals
       (System32, SysWOW64, WinSxS, Installer, servicing, Defender, Crypto) are off limits unless an item is
@@ -56,8 +57,8 @@
       limit Windows 8 and later apply; Windows 7 gets a fresh one).
     - Forensic gate. Items that destroy artifacts defenders rely on (event logs, prefetch, shellbags, the
       search index, shadow copies) are skipped unless you pass -AcknowledgeForensic or confirm in the
-      window. Each maps to MITRE ATT&CK, and every run writes Application log events (source Fettle,
-      IDs 1000 to 1003) so a SOC can tell this tool from an intruder.
+      window. Each maps to MITRE ATT&CK, and every elevated -Run writes Application log events (source
+      Fettle, IDs 1000 to 1003) so a SOC can tell this tool from an intruder.
     - Elevation hygiene. System tools come from System32 only, never from PATH. An elevated Fettle never
       runs a binary that accounts other than administrators could change (it checks the file and the
       folders above it), ignores per-user uninstall entries, and keeps its run folder writable by
@@ -70,8 +71,10 @@
       to close, as installers do, and -DeleteAtRestart queues what is left for the next restart, only where
       nobody but administrators can change the file or a folder above it.
 
-    Every run writes fettle.log, report.json, journal.json, registry exports and event log archives under
-    %LOCALAPPDATA%\Fettle\runs\<timestamp>-<mode>. An elevated run's folder is created readable by you and
+    Every -Run and -Analyze writes fettle.log and report.json under %LOCALAPPDATA%\Fettle\runs\<timestamp>-<mode>.
+    A -Run also writes journal.json, the output of each Windows tool it starts (proc\) and the backups its items
+    need (registry exports, event log archives); -Restore writes fettle.log and the output of the tools it
+    starts. An elevated run's folder is created readable by you and
     writable only by administrators, and stays open until the next run (or until PowerShell exits) so it
     cannot be renamed or replaced; its event log archives are for administrators only.
 
@@ -193,8 +196,9 @@
 .PARAMETER SelfTest
     Run the built-in test suite in the current host, without relaunching, and exit 0 when every test
     passes. Parts 1 to 6 are pure logic and also run under pwsh on macOS or Linux. Part 7 needs Windows
-    and changes nothing outside its temporary folders and a throwaway HKCU key, which it deletes. The
-    output is also saved to %LOCALAPPDATA%\Fettle\selftest\selftest-<timestamp>.log.
+    and changes nothing outside its temporary folders and a throwaway HKCU key, which it deletes, apart
+    from creating %LOCALAPPDATA%\Fettle\runs if it is missing (the doctor's write check). The output is
+    also saved to %LOCALAPPDATA%\Fettle\selftest\selftest-<timestamp>.log.
 
 .PARAMETER Doctor
     Check this PC for the conditions behind known problems (a pending restart, System Restore turned off,
@@ -286,9 +290,9 @@
     crash logs in ...\Fettle\crash, bug reports in ...\Fettle\bugreports. -LogRoot moves only the runs.
     Elevated runs also keep their undo journal under HKLM\SOFTWARE\Fettle\Runs (the newest 100).
 
-    Status: no PowerShell has executed this file yet. It was written and statically checked in a sandbox
-    where PowerShell could not run. Run -SelfTest, then -Analyze, before trusting -Run on a machine you
-    care about.
+    Status: -SelfTest and -Analyze have run on one Windows 11 PC under Windows PowerShell 5.1 and
+    PowerShell 7.7. -Run, -Restore and the window have not run on Windows yet. Run -SelfTest, then
+    -Analyze, before trusting -Run on a machine you care about.
 
     Licence: Fettle's code and catalog are yours to use. winapp2.ini is CC BY-SA 4.0 (MoscaDotTo/Winapp2)
     and is not bundled; point -Winapp2 at your own copy.
@@ -478,11 +482,19 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.5.2'
+$script:FettleVersion = '1.5.3'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
 $script:ProcCounter = 0
+
+# Lists of objects are made with [System.Collections.Generic.List[object]]::new(), never New-Object. New-Object
+# wraps what it makes in a PSObject, and @() over a wrapped List[object] throws "Argument types do not match" in
+# Windows PowerShell 5.1.26100 and PowerShell 7.7; on the first run on Windows that stopped 1.5.2's -SelfTest and
+# -Analyze. A list is wrapped again when it travels down a pipeline as one object (,$list | ..., $hash.Values | ...),
+# binds to a [psobject] or pipeline parameter, or meets a [psobject] cast or Write-Output -NoEnumerate. Keep lists in
+# variables, properties or dictionaries and read them directly (foreach, by key), or pass .ToArray().
+# (REFERENCE.md 9.10; static rule P1)
 
 #region Small helpers -------------------------------------------------------------------------------
 
@@ -500,7 +512,7 @@ function New-FettleStats {
         Messages = (New-Object System.Collections.Generic.List[string])
         # Files in use (1.5): what failed with a sharing or lock violation, the folders left only because of them,
         # who holds them, what Fettle closed and how many it queued for the next restart.
-        LockedFiles = (New-Object System.Collections.Generic.List[object]); LockedDirs = (New-Object System.Collections.Generic.List[object])
+        LockedFiles = ([System.Collections.Generic.List[object]]::new()); LockedDirs = ([System.Collections.Generic.List[object]]::new())
         LockedBy = (New-Object System.Collections.Generic.List[string]); Closed = (New-Object System.Collections.Generic.List[string]); Queued = 0
     }
 }
@@ -1936,7 +1948,7 @@ function ConvertFrom-FettleSecurity($Acl) {
     $sidType = [Security.Principal.SecurityIdentifier]
     $owner = $null
     try { $owner = [string]$Acl.GetOwner($sidType).Value } catch { $owner = $null }
-    $rules = New-Object System.Collections.Generic.List[object]
+    $rules = [System.Collections.Generic.List[object]]::new()
     foreach ($a in @($Acl.GetAccessRules($true, $true, $sidType))) {
         $rights = 0
         if ($a -is [Security.AccessControl.FileSystemAccessRule]) { $rights = [int]$a.FileSystemRights }
@@ -1971,7 +1983,7 @@ function New-FettleRunDirSecurity($Ctx, [switch]$AdminOnly, [string[]]$Writers =
     $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
     $none = [Security.AccessControl.PropagationFlags]::None
     $allow = [Security.AccessControl.AccessControlType]::Allow
-    $grants = New-Object System.Collections.Generic.List[object]
+    $grants = [System.Collections.Generic.List[object]]::new()
     $grants.Add(@($script:FettleSidSystem, $fsr::FullControl))
     $grants.Add(@($script:FettleSidAdmins, $fsr::FullControl))
     foreach ($w in @($Writers | Where-Object { $_ })) { $grants.Add(@([string]$w, $fsr::FullControl)) }
@@ -2103,7 +2115,7 @@ function Write-FettleOwnText([string]$Path, [string]$Text) {
 #            guard protects every profile's data.
 #   Out:     [pscustomobject[]] @{ Sid; Path } with normalized paths.
 function Get-FettleProfiles {
-    $list = New-Object System.Collections.Generic.List[object]
+    $list = [System.Collections.Generic.List[object]]::new()
     $pl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     foreach ($k in @(Get-ChildItem -LiteralPath $pl -ErrorAction SilentlyContinue)) {
         $sid = $k.PSChildName
@@ -2229,12 +2241,12 @@ function Get-FettleContext {
         AgeHours = $AgeHours; AppxScope = $AppxScope; RegistryBackup = $RegistryBackup; EventLogArchive = $EventLogArchive
         CloseApps = $CloseApps; RestorePoint = $RestorePoint; AcknowledgeForensic = $AcknowledgeForensic; Quiet = $Quiet
         CloseLockingApps = $CloseLockingApps; DeleteAtRestart = $DeleteAtRestart; RestartQueued = 0; OnConfirmClose = $null
-        LockSessions = (New-Object System.Collections.Generic.List[object])
+        LockSessions = ([System.Collections.Generic.List[object]]::new())
         LockReopened = (New-Object System.Collections.Generic.List[string]); LockByHand = (New-Object System.Collections.Generic.List[string])
         LogRoot = $LogRoot; RunDir = $null; RunDirFinal = $null; RunDirHold = $null; LogPath = $null; Stamp = $null
         StartupLog = (New-Object System.Collections.Generic.List[string])
-        Journal = (New-Object System.Collections.Generic.List[object])
-        DefaultUserWrites = (New-Object System.Collections.Generic.List[object])
+        Journal = ([System.Collections.Generic.List[object]]::new())
+        DefaultUserWrites = ([System.Collections.Generic.List[object]]::new())
         Cache = @{}; Cancel = $false; Pump = $null; OnLog = $null; OnItemStatus = $null; OnProgress = $null
         ExplorerStopped = $false; ProtectedAppx = @(); AppxAvailable = (Test-FettleAppxAvailable $build)
     }
@@ -2408,7 +2420,7 @@ function Import-FettleCatalog {
     if (-not $text) { throw 'no catalog text' }
     $doc = ConvertFrom-Json -InputObject $text
     if ($doc.schema -ne 'fettle.catalog/1') { throw "Unsupported catalog schema '$($doc.schema)' in $source" }
-    $items = New-Object System.Collections.Generic.List[object]
+    $items = [System.Collections.Generic.List[object]]::new()
     $order = 0
     foreach ($it in @($doc.items)) {
         Add-FettleItemRuntimeFields $it 'catalog' $order
@@ -2724,7 +2736,7 @@ function Test-FettleExcluded([string]$FullName, [string]$Name, [string]$Dir, $Ex
 #            paths below it and for the file name.
 #   In:      $Ctx; $Action; $ProfileEntry. Out: [pscustomobject[]] @{ Kind; Pattern; Dir; DirPrefix }.
 function ConvertTo-FettleExcludes($Ctx, $Action, $ProfileEntry) {
-    $list = New-Object System.Collections.Generic.List[object]
+    $list = [System.Collections.Generic.List[object]]::new()
     foreach ($e in @($Action.exclude)) {
         if ($null -eq $e) { continue }
         if ($e -is [string]) {
@@ -2848,7 +2860,7 @@ function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, 
     }
 
     # Step 3: the walk. $dirs records every folder seen (with its write time) for the empty-folder pass below.
-    $dirs = New-Object System.Collections.Generic.List[object]
+    $dirs = [System.Collections.Generic.List[object]]::new()
     $stack = New-Object System.Collections.Generic.Stack[string]
     $stack.Push($Root)
     while ($stack.Count -gt 0) {
@@ -3132,7 +3144,7 @@ function Format-FettleCloseQuestion($Ctx, $Item, $Holders, [int]$Count) {
 # Retries the deletes that failed with a sharing or lock violation, through SafeFs and inside the root each was found
 # under, then the folders that were not empty only because of them. Returns how many files went.
 function Invoke-FettleLockedRetry($Ctx, $Stats) {
-    $left = New-Object System.Collections.Generic.List[object]
+    $left = [System.Collections.Generic.List[object]]::new()
     $freed = 0
     foreach ($f in @($Stats.LockedFiles)) {
         $rc = [Fettle.SafeFs]::Delete([string]$f.Path, [string]$f.RootFinal, $false, $false)
@@ -3219,12 +3231,12 @@ function Close-FettleLockHolders($Ctx, $Item, $Stats, $Holders) {
         return @()
     }
     $facts = [pscustomobject]@{ SessionId = $Ctx.SessionId; Lineage = $lineage; NeverClose = $script:FettleNeverClose }
-    $closable = New-Object System.Collections.Generic.List[object]
+    $closable = [System.Collections.Generic.List[object]]::new()
     $kept = @{}
     foreach ($h in @($Holders)) {
         $why = Get-FettleHolderVerdict $h $facts
         if (-not $why) { $closable.Add($h); continue }
-        if (-not $kept.ContainsKey($why)) { $kept[$why] = New-Object System.Collections.Generic.List[object] }
+        if (-not $kept.ContainsKey($why)) { $kept[$why] = [System.Collections.Generic.List[object]]::new() }
         $kept[$why].Add($h)
     }
     foreach ($why in @($script:FettleHolderReasons.Keys)) {
@@ -3267,8 +3279,8 @@ function Close-FettleLockHolders($Ctx, $Item, $Stats, $Holders) {
     $limit = if ($shut -eq 0) { 3000 } else { 1000 }
     $wait = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        $stopped = New-Object System.Collections.Generic.List[object]
-        $running = New-Object System.Collections.Generic.List[object]
+        $stopped = [System.Collections.Generic.List[object]]::new()
+        $running = [System.Collections.Generic.List[object]]::new()
         foreach ($h in $closable) {
             if ([Fettle.Locks]::IsRunning([int]$h.ProcessId, [long]$h.StartTime)) { $running.Add($h) } else { $stopped.Add($h) }
         }
@@ -3319,7 +3331,7 @@ function Add-FettleRestartDeletes($Ctx, $Item, $Stats) {
     }
     $cache = $Ctx.Cache['WritablePaths']
     if ($null -eq $cache) { $cache = @{}; $Ctx.Cache['WritablePaths'] = $cache }
-    $left = New-Object System.Collections.Generic.List[object]
+    $left = [System.Collections.Generic.List[object]]::new()
     $queued = 0; $writable = 0; $linked = 0; $capped = 0; $failed = 0
     foreach ($f in $todo) {
         if ([int]$Ctx.RestartQueued -ge $script:FettleRestartQueueCap) { $capped++; $left.Add($f); continue }
@@ -4111,7 +4123,7 @@ function Set-FettleTaskEnabled([string]$Path, [string]$Name, [bool]$Enabled, [sw
 #
 # Every task: Path, Name, Enabled, Author and a readable list of actions.
 function Get-FettleTaskList([switch]$UseCom) {
-    $out = New-Object System.Collections.Generic.List[object]
+    $out = [System.Collections.Generic.List[object]]::new()
     if (-not $UseCom -and (Test-FettleTaskModule)) {
         foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
             $acts = @(@($t.Actions) | ForEach-Object {
@@ -4473,7 +4485,7 @@ function Disable-FettleFeature($Ctx, [string]$Name, [bool]$Remove, $Stats) {
 #            QuietUninstallString); Msi (WindowsInstaller = 1) }.
 function Get-FettleUninstallEntries($Ctx) {
     if ($Ctx.Cache.ContainsKey('Uninstall')) { return $Ctx.Cache.Uninstall }
-    $list = New-Object System.Collections.Generic.List[object]
+    $list = [System.Collections.Generic.List[object]]::new()
     $roots = @(
         @('HKLM', 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'Machine'),
         @('HKLM', 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'Machine'),
@@ -4626,7 +4638,7 @@ function Test-FettleStartupEnabled([string]$Hive, [string]$Approved, [string]$Na
 # StartupApproved is what Task Manager's Startup tab writes, and that tab arrived with Windows 8. Windows 7
 # keeps disabled entries in msconfig's own store instead, so there this provider offers nothing.
 function Get-FettleStartupItems($Ctx) {
-    $items = New-Object System.Collections.Generic.List[object]
+    $items = [System.Collections.Generic.List[object]]::new()
     if ([int]$Ctx.Build -lt 9200) { return $items.ToArray() }
     $order = 100000
     foreach ($d in $script:StartupDefs) {
@@ -4700,7 +4712,7 @@ function Invoke-FettleStartup($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
 # Enabled scheduled tasks outside \Microsoft\, offered for disabling the way startup entries are.
 # Disabling keeps the task and its triggers; the run journal re-enables it on undo.
 function Get-FettleScheduledTaskItems($Ctx) {
-    $items = New-Object System.Collections.Generic.List[object]
+    $items = [System.Collections.Generic.List[object]]::new()
     $order = 150000
     $tasks = @(Get-FettleTaskList | Where-Object { $_.Path -notlike '\Microsoft\*' -and $_.Enabled } | Sort-Object -Property Path, Name)
     foreach ($t in $tasks) {
@@ -4819,7 +4831,7 @@ function Update-FettleDetection($Ctx, $Items, [switch]$IncludeSlow) {
         }
         $plan = @(Get-FettleImplicitPlan $it)
         if ($plan.Count -eq 0) { $it.detected = 'n/a'; continue }
-        $results = New-Object System.Collections.Generic.List[object]
+        $results = [System.Collections.Generic.List[object]]::new()
         foreach ($a in $plan) {
             $pr = Test-FettleImplicitProbe $Ctx $it $a
             $results.Add($pr)
@@ -4860,7 +4872,7 @@ $script:FettleHideText = [ordered]@{
 function Get-FettleImplicitPlan($Item) {
     if ($Item.origin -eq 'provider') { return }
     if (@($Item.detect | Where-Object { $_ }).Count -gt 0) { return }
-    $probes = New-Object System.Collections.Generic.List[object]
+    $probes = [System.Collections.Generic.List[object]]::new()
     foreach ($a in @($Item.actions)) {
         if ($a.type -eq 'process') { continue }   # preparation only: stopping an app is never the work itself
         if ($script:FettleProbeTypes -notcontains $a.type) { return }
@@ -5215,7 +5227,7 @@ function Test-FettleDynamicPattern([string]$Pattern) {
 # at start-up (Dynamic) only warns: the item may simply be gone, and a scheduled run should not stop for that.
 # Mirrors unmatched_selectors() in dev/fettle_ref.py (corpus: selectorCases).
 function Get-FettleUnmatchedSelectors($Catalog, [string[]]$Category, [string[]]$Include, [string[]]$Exclude) {
-    $out = New-Object System.Collections.Generic.List[object]
+    $out = [System.Collections.Generic.List[object]]::new()
     $ids = @($Catalog.Items | ForEach-Object { [string]$_.id })
     $cats = @($Catalog.Items | ForEach-Object { [string]$_.category } | Sort-Object -Unique)
     foreach ($set in @(@('Category', $Category, $cats), @('Include', $Include, $ids), @('Exclude', $Exclude, $ids))) {
@@ -5451,7 +5463,7 @@ function Get-FettleAnchoredJournal([string]$RunName) {
     } finally { $base.Close() }
     if (-not $json) { return $null }
     $parsed = ConvertFrom-Json -InputObject $json
-    $list = New-Object System.Collections.Generic.List[object]
+    $list = [System.Collections.Generic.List[object]]::new()
     foreach ($x in $parsed) { if ($null -ne $x) { $list.Add($x) } }
     return [pscustomobject]@{ Entries = $list.ToArray(); Folder = $folder }
 }
@@ -5479,7 +5491,7 @@ function Get-FettleBackupHash($Ctx, [string]$Path) {
 # Every file below a backup folder with its SHA-256, and every folder, as paths relative to it. A link in
 # the copy Fettle just made means something else got in, and the backup is refused.
 function Get-FettleBackupManifest($Ctx, [string]$Root) {
-    $files = New-Object System.Collections.Generic.List[object]
+    $files = [System.Collections.Generic.List[object]]::new()
     $dirs = New-Object System.Collections.Generic.List[string]
     $stack = New-Object System.Collections.Generic.Stack[string]
     $top = (New-Object IO.DirectoryInfo $Root).FullName.TrimEnd('\')
@@ -5731,7 +5743,7 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
         # A top-level JSON array comes back from ConvertFrom-Json as one pipeline object in 5.1;
         # assign first, then enumerate, so 5.1 and 7 behave the same.
         $parsed = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($jp, [Text.Encoding]::UTF8))
-        $list = New-Object System.Collections.Generic.List[object]
+        $list = [System.Collections.Generic.List[object]]::new()
         foreach ($x in $parsed) { if ($null -ne $x) { $list.Add($x) } }
         $entries = $list.ToArray()
         $requireHash = $false
@@ -6016,8 +6028,8 @@ function Invoke-FettleRun {
     if ($support) { Write-FettleLog $Ctx $support 'WARN' }
     if (-not $Analyze) { Write-FettleEvent $Ctx 1000 ("Fettle run started by {0}: {1}" -f $Ctx.UserName, ((@($Items) | ForEach-Object { $_.id }) -join ', ')) }
 
-    $results = New-Object System.Collections.Generic.List[object]
-    $planned = New-Object System.Collections.Generic.List[object]
+    $results = [System.Collections.Generic.List[object]]::new()
+    $planned = [System.Collections.Generic.List[object]]::new()
     foreach ($it in @($Items)) {
         $why = Get-FettlePreflight $Ctx $it $Analyze
         if ($why) {
@@ -6303,11 +6315,11 @@ function Get-FettleCodesInText([string]$Text) {
 function Get-FettleIssueTable {
     if ($null -eq $script:FettleIssueTable) {
         $doc = ConvertFrom-Json -InputObject $script:FettleIssuesJson
-        $list = New-Object System.Collections.Generic.List[object]
+        $list = [System.Collections.Generic.List[object]]::new()
         foreach ($i in @($doc.issues)) {
             if ($null -eq $i) { continue }
             $m = $i.match
-            $codes = New-Object System.Collections.Generic.List[object]
+            $codes = [System.Collections.Generic.List[object]]::new()
             foreach ($c in @($m.codes)) {
                 if (-not $c) { continue }
                 $spec = [string]$c; $tool = $null
@@ -6316,7 +6328,7 @@ function Get-FettleIssueTable {
                 $v = ConvertTo-FettleCode $spec
                 if ($null -ne $v) { $codes.Add([pscustomobject]@{ Value = [int64]$v; Tool = $tool }) }
             }
-            $texts = New-Object System.Collections.Generic.List[object]
+            $texts = [System.Collections.Generic.List[object]]::new()
             foreach ($p in @($m.text)) { if ($p) { $texts.Add((New-Object regex -ArgumentList ([string]$p), $script:FettleRegexOptions)) } }
             $list.Add([pscustomobject]@{
                     id = [string]$i.id; phase = [string]$i.phase; title = [string]$i.title; fix = [string]$i.fix; note = $i.note
@@ -6525,7 +6537,7 @@ function ConvertTo-FettleIntOrNull($Value) {
 # Security posture, read only: nothing here changes a setting. Each finding names a known issue whose fix says
 # where Windows keeps the setting; Fettle's own hardening items are named where one exists.
 function Get-FettleSecurityChecks($Ctx) {
-    $checks = New-Object System.Collections.Generic.List[object]
+    $checks = [System.Collections.Generic.List[object]]::new()
     $build = if ($Ctx) { [int]$Ctx.Build } else { 0 }
     $admin = [bool]($Ctx -and $Ctx.IsAdmin)
 
@@ -6623,7 +6635,7 @@ function Get-FettleSecurityChecks($Ctx) {
 # Places Windows reads to start programs that malware likes (ATT&CK T1546.012, T1547.004, T1546.010,
 # T1546.003). Each finding is something to review, not proof of an infection: some tools set these on purpose.
 function Get-FettlePersistenceChecks($Ctx) {
-    $checks = New-Object System.Collections.Generic.List[object]
+    $checks = [System.Collections.Generic.List[object]]::new()
     $found = New-Object System.Collections.Generic.List[string]
     try {
         $base = Get-FettleRegBase 'HKLM'
@@ -6674,7 +6686,7 @@ function Get-FettlePersistenceChecks($Ctx) {
 # Thresholds: under 10% free on the system drive; 10 or more startup apps (from the startup.* provider
 # items); 7 days or more since the last restart; any physical disk whose health is not Healthy.
 function Get-FettlePerformanceChecks($Ctx, $Catalog) {
-    $checks = New-Object System.Collections.Generic.List[object]
+    $checks = [System.Collections.Generic.List[object]]::new()
     $drive = if ($Ctx -and $Ctx.SystemDrive) { $Ctx.SystemDrive } else { $env:SystemDrive }
     if ($drive) {
         try {
@@ -6714,7 +6726,7 @@ function Get-FettlePerformanceChecks($Ctx, $Catalog) {
 # relies on; WMI; a writable log folder; free space; cleanmgr.exe; whether the window can open; antivirus
 # products; then the security and performance groups. Out: check objects (New-FettleCheck).
 function Get-FettleDoctorChecks($Ctx, $Catalog) {
-    $checks = New-Object System.Collections.Generic.List[object]
+    $checks = [System.Collections.Generic.List[object]]::new()
     $hash = Get-FettleScriptHash
     $checks.Add((New-FettleCheck -Status 'info' -Title ('Fettle {0}' -f $script:FettleVersion) -Detail $(if ($hash) { "SHA-256 $hash" } else { 'not run from a file that can be hashed' })))
     $checks.Add((New-FettleCheck -Status 'info' -Title (Get-FettleOsText) -Detail (Get-FettlePowerShellText)))
@@ -6827,7 +6839,7 @@ function Get-FettleDoctorChecks($Ctx, $Catalog) {
 # Loads what -Doctor and -BugReport need, one guarded step at a time, so a failure in any step is
 # reported as a check instead of stopping the report.
 function Initialize-FettleDiagnosticState([string]$LogRoot, [string]$CatalogPath) {
-    $checks = New-Object System.Collections.Generic.List[object]
+    $checks = [System.Collections.Generic.List[object]]::new()
     $ctx = $null; $catalog = $null
     try { $ctx = Get-FettleContext -LogRoot $LogRoot -Quiet $true }
     catch { $checks.Add((New-FettleCheckFromError 'Fettle could not read this PC' $_)) }
@@ -6894,7 +6906,7 @@ $script:FettleGenericAccounts = @('administrator', 'admin', 'user', 'owner', 'gu
 #            doubled backslashes, the way JSON and some logs write paths.
 #   Mirror:  redaction_rules(); corpus redactionCases and redactionFacts.
 function New-FettleRedactionRules($Facts) {
-    $lits = New-Object System.Collections.Generic.List[object]
+    $lits = [System.Collections.Generic.List[object]]::new()
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $add = {
         param([string]$Needle, [string]$Token, [string]$Kind)
@@ -6930,7 +6942,7 @@ function New-FettleRedactionRules($Facts) {
     foreach ($c in @($Facts.computers)) { & $add ([string]$c) '<COMPUTER>' 'word' }
     foreach ($d in @($Facts.domains)) { & $add ([string]$d) '<DOMAIN>' 'word' }
 
-    $rules = New-Object System.Collections.Generic.List[object]
+    $rules = [System.Collections.Generic.List[object]]::new()
     $rules.Add([pscustomobject]@{ Regex = (New-Object regex -ArgumentList $script:FettleEmailPattern, $script:FettleRegexOptions); Token = '<EMAIL>' })
     $sorted = @($lits | Sort-Object -Property @{ Expression = { $_.Needle.Length }; Descending = $true }, @{ Expression = { $_.Index }; Descending = $false })
     foreach ($l in $sorted) {
@@ -7046,7 +7058,7 @@ function Get-FettleShortPath([string]$Path) {
 # What to redact on this PC: profile folders (long and 8.3 names), account, computer and domain names,
 # and OneDrive folders. Each probe is guarded; a missing fact means less redaction, never a failure.
 function Get-FettleRedactionFacts($Ctx) {
-    $profiles = New-Object System.Collections.Generic.List[object]
+    $profiles = [System.Collections.Generic.List[object]]::new()
     $cur = $null
     try { $cur = ConvertTo-FettleNormPath ([Environment]::GetFolderPath('UserProfile')) } catch { }
     if ($cur) { $profiles.Add([pscustomobject]@{ path = $cur; short = (Get-FettleShortPath $cur); current = $true }) }
@@ -7167,7 +7179,7 @@ function Write-FettleRedactedFile {
 #            session; which commands Fettle depends on are present or missing.
 #   Out:     rows @{ Name; Value }.
 function Get-FettleBugEnvironment($Ctx) {
-    $rows = New-Object System.Collections.Generic.List[object]
+    $rows = [System.Collections.Generic.List[object]]::new()
     $add = { param([string]$Name, $Value) $rows.Add([pscustomobject]@{ Name = $Name; Value = [string]$Value }) }
     $hash = Get-FettleScriptHash
     & $add 'Fettle' $script:FettleVersion
@@ -7385,7 +7397,7 @@ function New-FettleBugReport {
         [void][IO.Directory]::CreateDirectory($folder)
     }
     $rules = New-FettleRedactionRules (Get-FettleRedactionFacts $Ctx)
-    $files = New-Object System.Collections.Generic.List[object]
+    $files = [System.Collections.Generic.List[object]]::new()
     $notes = New-Object System.Collections.Generic.List[string]
     if (-not $LogRoot) { $LogRoot = if ($Ctx -and $Ctx.LogRoot) { $Ctx.LogRoot } else { Join-Path (Get-FettleDataRoot) 'runs' } }
 
@@ -7858,7 +7870,7 @@ function Get-FettleFirefoxProfiles {
     $roam = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Mozilla\Firefox'
     $local = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Mozilla\Firefox'
     $ini = Join-Path $roam 'profiles.ini'
-    $out = New-Object System.Collections.Generic.List[object]
+    $out = [System.Collections.Generic.List[object]]::new()
     if ([IO.File]::Exists($ini)) {
         $path = $null; $rel = $true
         foreach ($line in @([IO.File]::ReadAllLines($ini)) + @('[end]')) {
@@ -7943,7 +7955,7 @@ function Invoke-FettleHandler_OneDriveReset { param($Ctx, $Item, $HArgs, [bool]$
 #   Out:     Skipped when only an uninstaller this process must not run exists; Unchanged when OneDrive is not
 #            installed. Throws on a non-zero exit code.
 function Invoke-FettleHandler_OneDriveUninstall { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
-    $cands = New-Object System.Collections.Generic.List[object]
+    $cands = [System.Collections.Generic.List[object]]::new()
     foreach ($d in @(Resolve-FettleDirs "$($Ctx.ProgramFiles)\Microsoft OneDrive\*" $null) + @(Resolve-FettleDirs "$($Ctx.ProgramFilesX86)\Microsoft OneDrive\*" $null)) {
         $s = Join-Path $d 'OneDriveSetup.exe'
         if ([IO.File]::Exists($s)) { $cands.Add([pscustomobject]@{ Exe = $s; Args = '/uninstall /allusers'; Admin = $true }) }
@@ -8042,7 +8054,7 @@ function Get-FettleShortcutFiles([string]$Dir, [bool]$Recurse) {
 # elevated. Broken shortcuts are moved into the run folder and journaled, so undo puts them back.
 function Invoke-FettleHandler_BrokenShortcuts { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
     $fixed = [string[]]@($Ctx.FixedDrives | ForEach-Object { ([string]$_).ToUpperInvariant() })
-    $roots = New-Object System.Collections.Generic.List[object]
+    $roots = [System.Collections.Generic.List[object]]::new()
     $roots.Add(@([Environment]::GetFolderPath('DesktopDirectory'), $false))
     $roots.Add(@([Environment]::GetFolderPath('StartMenu'), $true))
     if ($Ctx.IsAdmin) {
@@ -8173,15 +8185,21 @@ function Invoke-FettleHandler_LocalGpoReset { param($Ctx, $Item, $HArgs, [bool]$
 }
 
 # winmgmt /verifyrepository first; /salvagerepository only if it is not consistent. /resetrepository is never used.
+# Analyze runs neither (1.5.3): verifying can take minutes, and only a real run acts on its answer.
 function Invoke-FettleHandler_WmiSalvage { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
+    if ($Analyze) { Add-FettleMessage $Stats 'would run winmgmt /verifyrepository, then /salvagerepository only if it reports the repository inconsistent'; $Stats.Changed++; return }
     $wm = Resolve-FettleSystemTool 'winmgmt.exe'
     $v = Invoke-FettleProcess -Ctx $Ctx -FilePath $wm -Arguments '/verifyrepository' -TimeoutMin 15
     $text = ($v.StdOut + ' ' + $v.StdErr).Trim()
     Add-FettleMessage $Stats ("verify: exit {0}: {1}" -f $v.ExitCode, $text)
+    # A verify that timed out or was cancelled was killed, so its exit code says nothing about the repository (1.5.3).
+    if ($v.TimedOut) { throw 'winmgmt /verifyrepository timed out after 15 min' }
+    if ($v.Cancelled) { throw 'cancelled' }
     $inconsistent = ($v.ExitCode -ne 0) -or ($text -match '\binconsistent\b')
     if (-not $inconsistent) { $Stats.Unchanged++; return }
-    if ($Analyze) { $Stats.Changed++; return }
     $s = Invoke-FettleProcess -Ctx $Ctx -FilePath $wm -Arguments '/salvagerepository' -TimeoutMin 30
+    if ($s.TimedOut) { throw 'winmgmt /salvagerepository timed out after 30 min' }
+    if ($s.Cancelled) { throw 'cancelled' }
     if ($s.ExitCode -ne 0) { throw "winmgmt /salvagerepository exited with $($s.ExitCode)" }
     $Stats.Changed++
 }
@@ -8363,7 +8381,7 @@ function Get-FettleAppxOtherItems($Ctx, $Catalog) {
     # for this build (the catalog decided not to offer it). Before Windows 10 only items that pass the OS gate
     # count, and no catalog app item does, so the provider describes every removable app itself.
     $patterns = @($Catalog.Items | Where-Object { -not $legacy -or (Test-FettleOsGate ([int]$Ctx.Build) $_) } | ForEach-Object { @($_.actions | Where-Object { $_.type -eq 'appx' } | ForEach-Object { $_.name }) })
-    $items = New-Object System.Collections.Generic.List[object]
+    $items = [System.Collections.Generic.List[object]]::new()
     $order = 200000
     foreach ($pkg in @($Ctx.Cache.Appx | Sort-Object -Property Name -Unique)) {
         if ($pkg.IsFramework -or $pkg.IsResourcePackage -or (Test-FettleAppxSystem $Ctx $pkg)) { continue }
@@ -8407,13 +8425,13 @@ $script:Winapp2Category = 'winapp2 (community rules)'
 #   Out:     @{ Name; Keys }, Keys being @{ K; V } pairs in order. Blank lines and ; comments are skipped, as are keys
 #            before the first [section] and lines with no '=' after the first character.
 function Read-FettleWinapp2([string]$Path) {
-    $entries = New-Object System.Collections.Generic.List[object]
+    $entries = [System.Collections.Generic.List[object]]::new()
     $cur = $null
     foreach ($raw in [IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8)) {
         $line = $raw.Trim()
         if ($line -eq '' -or $line.StartsWith(';')) { continue }
         if ($line.StartsWith('[') -and $line.EndsWith(']')) {
-            $cur = [pscustomobject]@{ Name = $line.Substring(1, $line.Length - 2); Keys = (New-Object System.Collections.Generic.List[object]) }
+            $cur = [pscustomobject]@{ Name = $line.Substring(1, $line.Length - 2); Keys = ([System.Collections.Generic.List[object]]::new()) }
             $entries.Add($cur)
             continue
         }
@@ -8450,10 +8468,10 @@ function ConvertTo-FettleSlug([string]$Text) {
 function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
     $name = ($Entry.Name -replace '\s*\*\s*$', '').Trim()
     $lang = $null; $section = $null; $warning = $null; $osRange = $null
-    $detect = New-Object System.Collections.Generic.List[object]
-    $files = New-Object System.Collections.Generic.List[object]
-    $regs = New-Object System.Collections.Generic.List[object]
-    $exFile = New-Object System.Collections.Generic.List[object]
+    $detect = [System.Collections.Generic.List[object]]::new()
+    $files = [System.Collections.Generic.List[object]]::new()
+    $regs = [System.Collections.Generic.List[object]]::new()
+    $exFile = [System.Collections.Generic.List[object]]::new()
     $exReg = New-Object System.Collections.Generic.List[string]
     foreach ($kv in $Entry.Keys) {
         $k = $kv.K; $v = $kv.V
@@ -8503,7 +8521,7 @@ function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
     }
     foreach ($f in $files) { $f.exclude = $exFile.ToArray() }
     $skippedReg = 0
-    $keptRegs = New-Object System.Collections.Generic.List[object]
+    $keptRegs = [System.Collections.Generic.List[object]]::new()
     foreach ($r in $regs) {
         $hit = $false
         foreach ($x in $exReg) { if ((Test-FettleUnder $r.path $x) -or (Test-FettleUnder $x $r.path)) { $hit = $true; break } }
@@ -8520,7 +8538,7 @@ function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
     $notes = New-Object System.Collections.Generic.List[string]
     if ($warning) { $notes.Add("winapp2 warning: $warning") }
     if ($skippedReg) { $notes.Add("$skippedReg registry rule(s) skipped because an ExcludeKey covers them.") }
-    $actions = New-Object System.Collections.Generic.List[object]
+    $actions = [System.Collections.Generic.List[object]]::new()
     foreach ($f in $files) { $actions.Add($f) }
     foreach ($r in $keptRegs) { $actions.Add($r) }
     $it = [pscustomobject]@{
@@ -9142,7 +9160,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     $script:Gui = [pscustomobject]@{
         Win = $win; Ui = $ui; Catalog = $Catalog; Ctx = $Ctx; ScriptPath = $ScriptPath; Busy = $false; LastReport = $null
         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
-        ItemChecks = @{}; ItemStatus = @{}; GroupChecks = (New-Object System.Collections.Generic.List[object])
+        ItemChecks = @{}; ItemStatus = @{}; GroupChecks = ([System.Collections.Generic.List[object]]::new())
         LockApproved = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
     }
     $Ctx.Pump = { $script:Gui.Win.Dispatcher.Invoke([Action] {}, [Windows.Threading.DispatcherPriority]::Background) }
@@ -9341,7 +9359,7 @@ function Invoke-FettleSelfTest {
     # --- 1. Shared corpus -------------------------------------------------------------------------------
     $corpus = ConvertFrom-Json -InputObject $script:FettleTestCorpusJson
     # A context for refusals that return before touching the registry or starting a process.
-    $refCtx0 = [pscustomobject]@{ Guard = $null; Journal = (New-Object System.Collections.Generic.List[object]); Quiet = $true; LogPath = $null; OnLog = $null }
+    $refCtx0 = [pscustomobject]@{ Guard = $null; Journal = ([System.Collections.Generic.List[object]]::new()); Quiet = $true; LogPath = $null; OnLog = $null }
     $c = $corpus.context
     $guard = New-FettleGuard -WinDir $c.windir -SystemDrive $c.systemdrive -ProgramFiles $c.programfiles -ProgramFilesX86 $c.programfilesx86 `
         -ProgramData $c.programdata -UsersRoot $c.usersroot -Profiles ([string[]]@($c.profiles)) -FixedDrives ([string[]]@($c.fixedDrives)) -OneDriveDirs ([string[]]@($c.oneDriveDirs))
@@ -9576,7 +9594,7 @@ function Invoke-FettleSelfTest {
     Assert-That (-not (Test-FettleSystemValueAllowed 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' 'ClearPageFileAtShutdown')) 'system value allowlist: other key'
 
     # Refusals return before any registry access, so they run anywhere.
-    $refCtx = [pscustomobject]@{ Guard = $guard; Journal = (New-Object System.Collections.Generic.List[object]); Quiet = $true }
+    $refCtx = [pscustomobject]@{ Guard = $guard; Journal = ([System.Collections.Generic.List[object]]::new()); Quiet = $true }
     $st = New-FettleStats
     Invoke-FettleRegValue $refCtx $null ([pscustomobject]@{ path = $mm; name = 'PagingFiles'; kind = 'MultiString'; value = @('x'); allowSystemKey = $true }) $true $st
     Assert-That ($st.Refused -eq 1 -and $st.Changed -eq 0) 'allowSystemKey does not cover values outside the allowlist'
@@ -9665,6 +9683,17 @@ function Invoke-FettleSelfTest {
     Assert-That (@($catalog.Items | Where-Object { $low.Contains($_.id) -and @('safe', 'low') -notcontains $_.risk }).Count -eq 0) 'MaxRisk filters selection'
 
     $appCat = Import-FettleCatalog -Json $script:FettleCatalogJson
+    # 1.5.3: @() over a List[object] that New-Object wrapped throws in PowerShell 5.1.26100 and 7.7, and stopped
+    # 1.5.2's -SelfTest and -Analyze on the first run on Windows. The catalog's item list must survive it
+    # (REFERENCE.md 9.10).
+    $wrapErr = $null
+    try { $null = @($appCat.Items) } catch { $wrapErr = $_.Exception.Message }
+    Assert-That ($null -eq $wrapErr) "@() over the catalog item list ($wrapErr)"
+    # 1.5.3: analyzing the WMI repository item starts no program (1.5.2 ran winmgmt /verifyrepository first). The
+    # handler returns before any Windows call, so this runs everywhere; a regression throws or counts a process.
+    $wmiSt = New-FettleStats; $wmiErr = $null; $wmiProcs = $script:ProcCounter
+    try { Invoke-FettleHandler_WmiSalvage -Ctx $null -Item $null -HArgs $null -Analyze $true -Stats $wmiSt } catch { $wmiErr = $_.Exception.Message }
+    Assert-That ($null -eq $wmiErr -and $wmiSt.Changed -eq 1 -and $script:ProcCounter -eq $wmiProcs) "WMI repository analyze starts no program ($wmiErr)"
     $byId = @{}
     foreach ($it in $appCat.Items) { $byId[$it.id] = $it }
     Update-FettleApplicability ([pscustomobject]@{ Build = 19045; EditionID = 'Core'; AppxAvailable = $false }) $appCat.Items
@@ -9844,7 +9873,7 @@ function Invoke-FettleSelfTest {
             $pk = $hk.CreateSubKey("$regRoot\Parent")
             $pk.SetValue('Keep', 'yes'); $pk.CreateSubKey('A\B').Close(); $pk.CreateSubKey('C').Close(); $pk.Close()
             $rctx = [pscustomobject]@{ Guard = $ctx.Guard; RegistryBackup = $true; RunDir = $scratch; Quiet = $true; LogPath = $null; OnLog = $null; Cancel = $false; Pump = $null
-                Journal = (New-Object System.Collections.Generic.List[object]) }
+                Journal = ([System.Collections.Generic.List[object]]::new()) }
             $subAction = [pscustomobject]@{ path = "HKCU\$regRoot\Parent"; mode = 'subkeys'; names = @() }
             $st = New-FettleStats
             Invoke-FettleRegKey $rctx $null $subAction $true $st
@@ -10131,7 +10160,8 @@ function Invoke-FettleSelfTest {
                 Assert-That ($freed -eq 1 -and $ls.Locked -eq 0 -and -not [IO.File]::Exists((Join-Path $lockDir 'held.tmp'))) "a released file is deleted on retry ($freed)"
             } else { Write-TestLine "Files in use need SafeFs: $script:FettleSafeFsState" 'Yellow'; $script:Fail++ }
 
-            # Doctor and bug report, end to end on a scratch run folder; nothing leaves the temp folders.
+            # Doctor and bug report, end to end. The doctor's write check creates the real run folder if it is missing
+            # and writes and deletes a probe file there; the bug report is built from a scratch run folder in temp.
             $dChecks = @(Get-FettleDoctorChecks $ctx $null)
             Assert-That ($dChecks.Count -ge 5 -and @($dChecks | Where-Object { @('ok', 'info', 'warn', 'fail') -notcontains $_.status }).Count -eq 0) "doctor returns checks ($($dChecks.Count))"
             Assert-That (@($dChecks | Where-Object { $_.issue -and -not $_.fix }).Count -eq 0) 'every doctor finding that names a known issue carries its fix'
