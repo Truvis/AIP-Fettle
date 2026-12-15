@@ -2,6 +2,14 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.8.2
+
+The window's checkboxes work with a screen reader. "Show items that do not apply here" and the tree's boxes acted
+on `Click`, which a UI Automation toggle does not raise, so toggled that way they changed and nothing else did. They
+now act on `Checked` and `Unchecked`, and the tree's own updates to its boxes are ignored. A new static rule (P4)
+refuses a `Click` handler on a checkbox, and `-SelfTest` toggles tree boxes through UI Automation. (REFERENCE.md
+9.15)
+
 ## 1.8.1
 
 The window opens. From 1.5.2 to 1.8.0 it stopped with a cast error before it showed, because it stored its state

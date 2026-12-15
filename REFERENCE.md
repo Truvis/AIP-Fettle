@@ -1,6 +1,6 @@
 # Fettle reference: cleaning, resetting, wiping and debloating Windows 7 SP1, 8.1, 10 and 11
 
-Research companion to Fettle 1.8.1, current as of 2026-12-15. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
+Research companion to Fettle 1.8.2, current as of 2026-12-15. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
 
 **Claim tags.** `[VERIFIED: url]` was checked against a primary or authoritative source during this work. `[INFERENCE: basis]` is reasoned from verified facts. `[ASSUMPTION: basis]` is taken as true without verification. `[SPECULATION]` has no support beyond judgment. The catalog carries a matching `evidence` field per item: `verified` (primary source, usually Microsoft), `inference`, or `community` (used by BleachBit, winapp2 or Win11Debloat but not documented by Microsoft). Current split: 447 items: 144 verified, 24 inference, 279 community.
 
@@ -413,6 +413,7 @@ What was run, in a Linux sandbox without PowerShell:
 - **1.7.0** (section 9.12): 75 app history fixture entries (corpus `appHistoryCases`) pass against the catalog in the lint and against the engine in `-SelfTest`, which builds them under a throwaway key and a stand-in profile. Six new catalog mutants (an app history item without `closePolicy`, a `closePolicy` other than skip, an item turned on by default, 7-Zip's favorites added to the list, a history file left out, an item moved back to a shared group) each fail the lint. The help-count mutant now plants 441 items in 13 categories. Mutation results: 37/37, 103/104, 69/69, 9/9 and 2/2 (W5). `-SelfTest` also checks which winapp2 rules can reach app data, on 12 rules written as winapp2 writes them.
 - **1.8.0** (section 9.13): 12 text codec, 21 INI, 17 JSON and 23 XML path cases, 13 journal cases for `appfile` entries, 3 fix-hint cases and 12 in-place fixture cases with 13 files (corpus `appFileCases`) pass against the Python reference and the engine. Eight new catalog mutants (an in-place edit whose app may be closed, a wildcard or a path outside the profile, an XML path outside the grammar, a `keepIf` without its note, a removed section where only a key should go, a JSON key left out, the wrong hive value) and nine new logic mutants (an encoding guessed instead of refused, NUL characters kept, `refuseKeys` or duplicate sections ignored, non-string JSON values accepted, a trailing comma accepted, `//` accepted, any item's files restorable, item ids not checked) each fail the check that names them. The static check also requires that the app hive helper imports only `RegLoadAppKeyW` with `REG_PROCESS_APPKEY`, that `appfile` journal entries carry a SHA-256, and that an in-place edit holds the file alone, checks its final path and backs it up before it writes (F7); five static mutants (another import, no `REG_PROCESS_APPKEY`, an `appfile` entry without its hash, the file shared while it is written, the write moved above the backup) each fail it. Mutation results: 45/45, 112/113, 74/74, 9/9 and 2/2 (W5).
 - **1.8.1** (section 9.14): static rule P3, no assignment to a script parameter through `$script:`, reports line 10053 of the 1.8.0 file and nothing in 1.8.1; one new static mutant puts the old assignment back and is caught. Mutation results: 45/45, 112/113, 75/75, 9/9, 2/2 (W5).
+- **1.8.2** (section 9.15): static rule P4, a checkbox handles `Checked` and `Unchecked` and not `Click`, reports the three `Click` handlers of the 1.8.1 file and nothing in 1.8.2; two new static mutants put a `Click` handler back and are caught. Five new `-SelfTest` checks toggle tree checkboxes through UI Automation; with the 1.8.1 handlers all five fail. Mutation results: 45/45, 112/113, 77/77, 9/9, 2/2 (W5).
 - **winapp2 import profile:** the table in section 2, from the 4,068-entry upstream file.
 
 What was **not** run, up to 1.5.2: any PowerShell. Section 9.10 records the first runs on Windows, for 1.5.3. PowerShell 7.7.0 was downloaded from the official GitHub release, and its SHA-256 matched the release's `hashes.sha256`. Executing it in this sandbox was blocked by the environment's safety policy in the first review and again in the second, and the later reviews, 1.4's included, respected that block rather than work around it. In 1.5.1, installing a PowerShell grammar to parse the file here was blocked by the same policy, and was not retried either. So the engine, GUI, handlers and tests have only been statically checked, and the relevance logic has been checked through its Python mirror and the shared corpus. The test suite is built into the file: `.\Fettle.ps1 -SelfTest` runs it in the current host without relaunching. Parts 1 to 6 need no Windows (including every pure relevance case) and also run under `pwsh` on macOS or Linux; part 7 exercises the file engine, registry deletes and their undo, the relevance probes against real folders, registry keys and the task scheduler, the GUI XAML, WScript.Shell shortcuts, the providers, `-Doctor` and a bug report built from a fake run folder on Windows. For 1.4 it also swaps a junction in under SafeFs, replays a journal and then one whose backup was changed, checks permissions on System32 and a temp folder, and holds a protected folder while trying to rename it and the folder above it. Before using `-Run` on a machine you care about, follow the order in section 11.1: `-Doctor`, then `-SelfTest` (on a Windows 10 and a Windows 11 machine, under Windows PowerShell 5.1 and PowerShell 7, and on Windows 8.1 and Windows 7 SP1 with WMF 5.1 if you will use it there), then `-Analyze`, then one category at a time in a VM.
@@ -910,7 +911,7 @@ The window ran on Windows for the first time on the test PC, to capture the READ
 - Not tried: Run selected, Undo a previous run, Report a bug, Restart as administrator, Select preset, Re-check this PC.
 
 **Found on the way, not changed in 1.8.1.**
-- "Show items that do not apply here" and the tree's checkboxes act on `Click`, which a mouse click and the space bar raise but UI Automation's Toggle does not. A tool that toggles them through UI Automation, such as a screen reader's default action, changes the box without changing the tree or the selection; the screenshots rebuilt the tree by changing the filter instead. Moving them to `Checked` and `Unchecked` needs care, because the tree sets its boxes from code each time it is rebuilt.
+- "Show items that do not apply here" and the tree's checkboxes act on `Click`, which a mouse click and the space bar raise but UI Automation's Toggle does not. A tool that toggles them through UI Automation, such as a screen reader's default action, changes the box without changing the tree or the selection; the screenshots rebuilt the tree by changing the filter instead. Moving them to `Checked` and `Unchecked` needs care, because the tree sets its boxes from code each time it is rebuilt. Fixed in 1.8.2 (section 9.15).
 - Started from PowerShell 7.7.1 with `Start-Process`, Windows PowerShell 5.1 inherited PowerShell 7's `PSModulePath`, loaded PowerShell 7's `Microsoft.PowerShell.Utility`, and found no `Get-FileHash`, so a crash log's SHA-256 line came out empty. Started with a direct call, the way Fettle relaunches itself from PowerShell 7, `-Doctor` and `-SelfTest` printed the hash.
 
 **Screenshots.** The README's two window images were previews rendered on Linux from the XAML; they are now captures of Fettle's own window (PrintWindow), joined by the app history view, a dry run and the `-Doctor` output. The README's warning that only part of Fettle had run on Windows was removed at the owner's request; sections 9.10 to 9.14 record what has run.
@@ -925,6 +926,40 @@ The window ran on Windows for the first time on the test PC, to capture the READ
 | Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
 | `-SelfTest` | 1389 passed, 0 failed, in both; the winapp2 parity section skipped, as before |
 | The window | as above |
+
+### 9.15 Fettle 1.8.2: the checkboxes answer a screen reader
+
+Section 9.14 found that "Show items that do not apply here" and the tree's checkboxes acted on `Click`. A mouse click and the space bar raise `Click`; a UI Automation Toggle, which is what a screen reader's default action and other assistive tools use, raises only `Checked` and `Unchecked`. Toggled that way, a box changed and nothing else did: the tree was not rebuilt and the selection did not change.
+
+**Fix.**
+- "Show items that do not apply here" rebuilds the tree on `Checked` and `Unchecked`.
+- Each category, group and item checkbox selects or deselects its items on `Checked` and `Unchecked` (`Register-FettleTreeCheck`).
+- The tree sets its own boxes from the selection after every change and every rebuild. Those changes now run with `$script:FettleGui.Syncing` set, and the handlers ignore them, so a box Fettle sets does not act as if someone had changed it.
+- New static rule P4: no `Click` handler on a checkbox. It knows the XAML's `CheckBox` names, variables given a new `Windows.Controls.CheckBox`, and variables named `cb...` or `chk...`. On the 1.8.1 file it reports the three `Click` handlers; two new static mutants put one back and are caught.
+
+**Self-test.** Five new checks, in both PowerShell versions, build a group header and two made-up items with Fettle's own functions and toggle their boxes through UI Automation (`IToggleProvider.Toggle`): an item, a partly selected group, a clear group, an item again. Each checks the selection, the item and group boxes and the "selected" count. Against a copy with the `Click` handler back, all five fail.
+
+**In the window**, on the test PC, in Windows PowerShell 5.1, elevated, using only UI Automation Toggle (no mouse, no keys):
+
+| Step | Result |
+|---|---|
+| Start | 12 selected (the Safe preset); 222 of 473 items apply |
+| "Show items that do not apply here" on, then off | the tree shows all 473 items, then 222 again |
+| "Temp folders of all user profiles" on, then off | 13 selected, the Temporary files box checked; 12 selected, partly checked |
+| Temporary files box, partly checked, toggled | clear: its 4 selected items deselected, 8 selected |
+| Toggled again | checked: all 5 of its items selected, 13 selected |
+
+Nothing was run; the window was closed.
+
+**Results.**
+
+| Check | Result |
+|---|---|
+| `lint_catalog.py` | 0 errors, 0 warnings; 753/753 corpus cases |
+| `ps_static_check.py`, `ps_audit.py` | 0 errors; 51 review notes, unchanged |
+| `mutation_lint.py` | 245/246 (W5) |
+| Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
+| `-SelfTest` | 1394 passed, 0 failed, in both; the winapp2 parity section skipped, as before |
 
 ## 10. Relevance: what Fettle shows on a given PC
 
