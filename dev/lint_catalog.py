@@ -11,6 +11,7 @@ Exit code 0 = clean, 1 = errors. Also replays the shared corpus against the
 reference guardrails in fettle_ref.py, then checks that every catalog file action passes
 those guardrails (a catalog action that the engine would refuse is a catalog bug).
 """
+import base64
 import json
 import os
 import re
@@ -30,7 +31,7 @@ ENUMS = {
     'flags': {'privacy', 'forensic', 'irreversible', 'dataloss', 'reboot', 'slow', 'explorer', 'signout',
               'security-control', 'policy', 'per-user', 'all-users', 'network-drop'},
     'action': {'files', 'regkey', 'regvalue', 'command', 'cleanmgr', 'service', 'task', 'appx', 'appxreset',
-               'capability', 'feature', 'win32', 'handler', 'process'},
+               'capability', 'feature', 'win32', 'handler', 'process', 'inisection', 'xmlnode', 'jsonkey', 'apphive'},
     'detect': {'path', 'regkey', 'regvalue', 'appx', 'capability', 'feature', 'win32', 'service', 'command', 'bitlocker'},
     'regkind': {'DWord', 'QWord', 'String', 'ExpandString', 'MultiString', 'Binary', 'Delete'},
     'regmode': {'delete', 'clear', 'values', 'subkeys'},
@@ -40,9 +41,15 @@ ITEM_KEYS = {'id', 'category', 'group', 'name', 'description', 'kind', 'risk', '
              'attack', 'os', 'editions', 'closeApps', 'services', 'detect', 'actions', 'sources', 'evidence', 'notes'}
 # 1.7.0: keys an item may leave out. closePolicy 'skip' means Fettle never closes the item's closeApps programs.
 OPTIONAL_ITEM_KEYS = {'closePolicy'}
-# 1.7.0: app history items clear an app's own history lists. They are the items with fixtures in the corpus
-# (appHistoryCases) or with closePolicy skip, and each needs both. Each sits in Applications, in a group named after
-# its app, which starts the item's name.
+# 1.7.0: app history items clear an app's own history lists. They are the items with closePolicy skip; those with
+# files or registry actions have fixtures in the corpus (appHistoryCases). Each sits in Applications, in a group named
+# after its app, which starts the item's name.
+# 1.8.0: in-place edits of an app's settings file. The keys each action type has, exactly, and the keys of an edit.
+APP_FILE_KEYS = {'inisection': {'type', 'path', 'edits', 'refuseKeys'}, 'xmlnode': {'type', 'path', 'root', 'edits'},
+                 'jsonkey': {'type', 'path', 'op', 'keys'}, 'apphive': {'type', 'path', 'key', 'mode', 'names'}}
+INI_MODES = {'clearSection', 'removeSection', 'removeKeys'}
+XML_OPS = {'removeElement', 'clearAttribute'}
+XML_NAME = re.compile(r'(?:[A-Za-z_][A-Za-z0-9._-]*:)?[A-Za-z_][A-Za-z0-9._-]*\Z')
 HANDLERS = {'DeliveryOptimizationCache', 'RecycleBin', 'WindowsUpdateReset', 'EventLogs', 'Clipboard', 'Credentials',
             'Chromium', 'Firefox', 'OneDriveReset', 'DnsCache', 'HostsReset', 'PagefileAuto', 'LocalGpoReset',
             'WmiSalvage', 'DriverStoreOld', 'GhostDevices', 'ShadowCopies', 'OptimizeDrives', 'WipeFreeSpace',
@@ -284,6 +291,80 @@ def check_action(item, a, ctx):
     elif t == 'task':
         if not a.get('path', '').startswith('\\') or not a.get('path', '').endswith('\\'):
             err(f'{iid}: task path must start and end with a backslash')
+    elif t in APP_FILE_KEYS:
+        check_app_file_action(item, a)
+
+
+def check_app_file_action(item, a):
+    """1.8.0: an in-place edit names one file in the account's own profile, belongs to an item that never runs
+    while its app does, and has exactly the fields its type reads, each inside the grammar the engine accepts."""
+    iid, t = item['id'], a['type']
+    if set(a) != APP_FILE_KEYS[t]:
+        err(f'{iid}: {t} action has keys {sorted(a)}, expected {sorted(APP_FILE_KEYS[t])}')
+        return
+    p = a['path']
+    if not re.match(r'%(APPDATA|LOCALAPPDATA)%\\[^%]+\Z', p):
+        err(f'{iid}: {t} edits one file under %APPDATA% or %LOCALAPPDATA%: {p!r}')
+    if any(ch in p for ch in '*?') or any(s in ('', '.', '..') for s in p.split('\\')[1:]):
+        err(f'{iid}: {t} path must name one file, without wildcards or empty, . or .. segments: {p!r}')
+    if item.get('closePolicy') != 'skip' or not item['closeApps']:
+        err(f'{iid}: an in-place edit needs its app in closeApps with closePolicy skip, so it never runs while the app does')
+    if item['admin']:
+        err(f'{iid}: an in-place edit is per user; admin must be false')
+    if t == 'inisection':
+        if not a['edits']:
+            err(f'{iid}: inisection without edits')
+        for e in a['edits']:
+            if set(e) != {'section', 'mode', 'keys'} or not isinstance(e['section'], str):
+                err(f'{iid}: inisection edit {e!r} needs exactly section, mode and keys')
+                continue
+            if e['mode'] not in INI_MODES:
+                err(f'{iid}: bad inisection mode {e["mode"]!r}')
+            if (e['mode'] == 'removeKeys') != bool(e['keys']):
+                err(f'{iid}: inisection keys are for removeKeys only, which needs them ({e["section"]!r})')
+            if '*' in e['section'][:-1] or e['section'] == '*' or any(c in e['section'] for c in '[]\r\n'):
+                err(f'{iid}: inisection section {e["section"]!r}: a * only ends a prefix, and brackets are not allowed')
+        if not all(isinstance(k, str) and k for k in a['refuseKeys']):
+            err(f'{iid}: inisection refuseKeys must be names')
+    elif t == 'xmlnode':
+        root = a['root']
+        if not isinstance(root, str) or not XML_NAME.match(root):
+            err(f'{iid}: xmlnode root {root!r} is not an element name')
+        if not a['edits']:
+            err(f'{iid}: xmlnode without edits')
+        for e in a['edits']:
+            if not {'select', 'op'} <= set(e) <= {'select', 'op', 'attribute', 'keepIf', 'keepNote'}:
+                err(f'{iid}: xmlnode edit {e!r} has unknown or missing keys')
+                continue
+            sel = e['select']
+            why = ref.xml_select_problem(sel)
+            if why:
+                err(f'{iid}: xmlnode select {sel!r} is outside the select grammar ({why})')
+            elif not sel.startswith('/' + root + '/'):
+                err(f'{iid}: xmlnode select {sel!r} must start at the root element {root!r}')
+            if e['op'] not in XML_OPS:
+                err(f'{iid}: bad xmlnode op {e["op"]!r}')
+            if (e['op'] == 'clearAttribute') != ('attribute' in e) or ('attribute' in e and not XML_NAME.match(e['attribute'])):
+                err(f'{iid}: xmlnode attribute is for clearAttribute only, which needs an attribute name')
+            if ('keepIf' in e) != ('keepNote' in e) or ('keepNote' in e and not e['keepNote']):
+                err(f'{iid}: xmlnode keepIf needs a keepNote that tells the user what to do instead')
+            if 'keepIf' in e and ref.xml_select_problem(e['keepIf'], True):
+                err(f'{iid}: xmlnode keepIf {e["keepIf"]!r} is outside the select grammar')
+    elif t == 'jsonkey':
+        if a['op'] != 'emptyString':
+            err(f'{iid}: jsonkey op must be emptyString')
+        if not a['keys'] or not all(isinstance(k, str) and k for k in a['keys']):
+            err(f'{iid}: jsonkey needs key names')
+    elif t == 'apphive':
+        if not re.match(r'%LOCALAPPDATA%\\Packages\\[^\\]+\\Settings\\settings\.dat\Z', p):
+            err(f'{iid}: apphive edits a packaged app\'s %LOCALAPPDATA%\\Packages\\<family>\\Settings\\settings.dat: {p!r}')
+        k = a['key']
+        if not isinstance(k, str) or not k or k.startswith('\\') or k.endswith('\\') or '\\\\' in k:
+            err(f'{iid}: apphive key {k!r} must be a relative key path')
+        if a['mode'] not in ('values', 'delete'):
+            err(f'{iid}: bad apphive mode {a["mode"]!r}')
+        if (a['mode'] == 'values') != bool(a['names']):
+            err(f'{iid}: apphive names are for mode values only, which needs them')
 
 
 def _segs_match(pattern_segs, segs):
@@ -525,10 +606,37 @@ def main():
     sections = (
         ('finalPathCases', 'final path', lambda k: ref.final_is_under(k['path'], k['root'], k['allowEqual'])),
         ('aclCases', 'acl', lambda k: ref.acl_writers(k['owner'], k['rules'], k['mask'])),
-        ('journalCases', 'journal entry', lambda k: ref.journal_entry_problem(k['entry'], k['windir'], k['requireHash'])),
+        ('journalCases', 'journal entry', lambda k: ref.journal_entry_problem(k['entry'], k['windir'], k['requireHash'],
+                                                                              k.get('appFiles'))),
         ('regExportCases', 'reg export', lambda k: ref.reg_export_problem(k['text'], k['key'])),
         ('regDenyCases', 'registry deny', lambda k: ref.reg_value_denied(k['path'], k['name'], k['kind'], k['value'])),
         ('runFileCases', 'run file', lambda k: ref.resolve_run_file(k['recorded'], k['folder'])),
+    )
+    for key, label, fn in sections:
+        cases = corpus.get(key)
+        if not cases:
+            err(f'corpus has no {key}')
+            continue
+        for case in cases:
+            got = fn(case)
+            if got != case['expect']:
+                err(f'{label} corpus {case["id"]}: expected {case["expect"]!r}, got {got!r}')
+            else:
+                passed += 1
+        n_cases += len(cases)
+
+    # 1d, continued. 1.8.0: the pure parts of the in-place edits
+    def codec_case(k):
+        text, enc, refuse = ref.text_decode(base64.b64decode(k['bytes']))
+        got = {'text': text, 'encoding': enc, 'refuse': refuse}
+        if not refuse and base64.b64encode(ref.text_encode(text, enc)).decode('ascii') != k['bytes']:
+            got['roundTrip'] = False
+        return got
+    sections = (
+        ('textCodecCases', 'text codec', codec_case),
+        ('iniEditCases', 'ini edit', lambda k: ref.ini_edit(k['text'], k['edits'], k['refuseKeys'])),
+        ('jsonKeyCases', 'json edit', lambda k: ref.json_empty_strings(k['text'], k['keys'])),
+        ('xmlSelectCases', 'xml select', lambda k: ref.xml_select_problem(k['select'], k['relative'])),
     )
     for key, label, fn in sections:
         cases = corpus.get(key)
@@ -801,7 +909,8 @@ def main():
 
     # 3f. 1.7.0: app history fixtures. Each entry must be removed (gone) or left (kept) by the item's actions, as the
     # self-test checks on Windows; this replays the same expectations against the catalog.
-    hist_items = {i['id']: i for i in items if i.get('closePolicy') == 'skip' or i['id'] in hist_case_ids}
+    hist_items = {i['id']: i for i in items if i['id'] in hist_case_ids
+                  or (i.get('closePolicy') == 'skip' and any(a['type'] in ('files', 'regkey') for a in i['actions']))}
     hist_cases = corpus.get('appHistoryCases', [])
     for case in hist_cases:
         it = hist_items.get(case['id'])
@@ -820,6 +929,57 @@ def main():
     for iid in sorted(set(hist_items) - {c['id'] for c in hist_cases}):
         err(f'{iid}: app history item without fixtures in appHistoryCases')
     n_cases += sum(len(c['entries']) for c in hist_cases)
+
+    # 3g. 1.8.0: in-place edit fixtures. Every item with an in-place edit has at least one; each file names one of the
+    # item's edit actions. INI and JSON fixtures replay through the Python mirrors (the encoding round trip
+    # included); XML and app hive fixtures run in the self-test only, which also checks every one of them.
+    edit_items = {i['id']: i for i in items if any(a['type'] in APP_FILE_KEYS for a in i['actions'])}
+    file_cases = corpus.get('appFileCases', [])
+    for case in file_cases:
+        it = edit_items.get(case['id'])
+        if not it:
+            err(f'appFileCases: {case["id"]} has no in-place edit')
+            continue
+        for f in case['files']:
+            acts = [a for a in it['actions'] if a['type'] in APP_FILE_KEYS and a['path'].lower() == f['path'].lower()]
+            if not acts:
+                err(f'appFileCases {case["id"]}: {f["path"]} is not a file the item edits')
+                continue
+            a = acts[0]
+            if 'hive' in f:
+                h = f['hive']
+                if a['type'] != 'apphive' or h['key'].lower() != a['key'].lower():
+                    err(f'appFileCases {case["id"]}: the hive fixture does not match an apphive action on {a["key"]!r}')
+                elif not f['gone'] or not f['kept'] or not set(f['gone']) | set(f['kept']) <= set(h['values']):
+                    err(f'appFileCases {case["id"]}: a hive fixture needs gone and kept names among its values')
+                elif {n.lower() for n in f['gone']} != {n.lower() for n in a['names']} & {n.lower() for n in h['values']} \
+                        or {n.lower() for n in f['kept']} & {n.lower() for n in a['names']}:
+                    err(f'appFileCases {case["id"]}: gone must be exactly the values the action names')
+                else:
+                    passed += 1
+                n_cases += 1
+                continue
+            if f['encoding'] not in ('utf8', 'utf8bom', 'utf16le'):
+                err(f'appFileCases {case["id"]}: unknown encoding {f["encoding"]!r}')
+                continue
+            text, enc, refuse = ref.text_decode(ref.text_encode(f['before'], f['encoding']))
+            if refuse or text != f['before'] or enc != f['encoding']:
+                err(f'appFileCases {case["id"]}: {f["path"]} does not decode as {f["encoding"]} ({refuse})')
+                continue
+            n_cases += 1
+            if a['type'] == 'inisection':
+                got = ref.ini_edit(text, a['edits'], a['refuseKeys'])
+            elif a['type'] == 'jsonkey':
+                got = ref.json_empty_strings(text, a['keys'])
+            else:
+                passed += 1
+                continue
+            if got['refuse'] or got['text'] != f['after']:
+                err(f'appFileCases {case["id"]}: {f["path"]} does not end as after ({got["refuse"]}, {got["count"]} removed)')
+            else:
+                passed += 1
+    for iid in sorted(set(edit_items) - {c['id'] for c in file_cases}):
+        err(f'{iid}: in-place edit without fixtures in appFileCases')
 
     # 4. report
     by_cat = Counter(i['category'] for i in items)

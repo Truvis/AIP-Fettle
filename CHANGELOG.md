@@ -2,6 +2,18 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.8.0
+
+App history, phase 2. Nine new items, all off by default, clear the history that VLC, Notepad++, LibreOffice,
+Audacity, IrfanView, XnView MP, Total Commander, HandBrake and the Windows 11 Notepad app keep inside their own
+settings files; GIMP's item now also clears its Document History, and WinSCP's covers its INI mode. Four new action
+types (`inisection`, `xmlnode`, `jsonkey`, `apphive`) edit such a file in place: only while its app is closed, only
+when the file reads exactly as expected, holding the file alone from read to write, with a backup and an undo
+journal entry first and a read-back check after. `-Analyze` reports counts, never the entries. Two new known issues,
+`app-file-in-use` and `app-file-left`, explain a file held open or refused. The catalog has 455 items in 14
+categories and the table 62 known issues. The self-test runs every in-place edit against fixtures, in each encoding
+Fettle accepts and in a real app hive, and undoes it. Paint's recent list stays out of reach. (REFERENCE.md 9.13)
+
 ## 1.7.0
 
 App history, phase 1. Eleven new items, all off by default, clear the history lists that 7-Zip, WinRAR, PuTTY,

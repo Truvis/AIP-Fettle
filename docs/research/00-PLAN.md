@@ -538,7 +538,7 @@ From [01 §10.8](01-windows11-baseline.md#108-closing-the-baseline-gap-stock-med
 
 ## 7. Roadmap
 
-Each version ships on its own. Risk grows down the table. "VM" means a run in a clone of the test VM or a VM from the matrix, with an inventory diff.
+Each version ships on its own. Risk grows down the table. "VM" means a run in a clone of the test VM or a VM from the matrix, with an inventory diff. The owner's decisions D10 and D20 shipped as 1.6.0 to 1.8.0 (Palisade overlap removed, app history in two phases), so the rows from 1.6 down keep their order and move to later version numbers.
 
 | Version | Theme | Includes | Tested by | Ships when |
 |---|---|---|---|---|
@@ -609,7 +609,7 @@ Each version ships on its own. Risk grows down the table. "VM" means a run in a 
 | D17 | Name and logo clearance | Search "Fettle" in the USPTO, EUIPO and WIPO databases (classes 9 and 42) before public logo use; who does it | Do it before 1.8 ships the logo [ASSUMPTION: not searched; not legal advice] |
 | D18 | Aged VM route and licences | Route A (licensed 23H2 media, real feature update), B (24H2), or C (90-day evaluation); a Microsoft 365 licence for document editing in the use script | A if licensed media is available, else B |
 | D19 | `sto.installer.patchcache.policy` | Keep the reversible `MaxPatchCacheSize` policy item (moderate, off, frees nothing now), or drop it as a setting rather than cleaning | Keep, off, never in a preset (C19) |
-| D20 | App history (notes 11 and 12) | Which apps' history lists Fettle clears, and how: only what today's actions can do, or also in-place edits of settings files; fixtures or real apps on the test PC; whether to fix the unsaved-work findings | Decided 2026-12-15: two phases. Phase 1, in 1.7.0: eleven items with today's actions, each app in its own group, never closing the app (`closePolicy`). Phase 2 later: in-place edits (`inisection`, `xmlnode`, `apphive`, `jsonkey`). Fixtures now; real apps on the test PC later, each install with the owner's OK. a winapp2 rule that can delete unsaved work or bookmarks is marked high risk and "loses data", so the run confirmation warns first (the owner first chose to refuse such rules, then to allow them with a warning); `sys.temp.appx` and `bloat.ms.windowsnotepad` stay as they are (REFERENCE.md 9.12) |
+| D20 | App history (notes 11 and 12) | Which apps' history lists Fettle clears, and how: only what today's actions can do, or also in-place edits of settings files; fixtures or real apps on the test PC; whether to fix the unsaved-work findings | Decided 2026-12-15: two phases. Phase 1, in 1.7.0: eleven items with today's actions, each app in its own group, never closing the app (`closePolicy`). Phase 2 later: in-place edits (`inisection`, `xmlnode`, `apphive`, `jsonkey`). Fixtures now; real apps on the test PC later, each install with the owner's OK. a winapp2 rule that can delete unsaved work or bookmarks is marked high risk and "loses data", so the run confirmation warns first (the owner first chose to refuse such rules, then to allow them with a warning); `sys.temp.appx` and `bloat.ms.windowsnotepad` stay as they are (REFERENCE.md 9.12). Phase 2 shipped in 1.8.0: nine more items and in-place edits that write through the handle they read with (REFERENCE.md 9.13) |
 
 **Open questions that feed these decisions:**
 

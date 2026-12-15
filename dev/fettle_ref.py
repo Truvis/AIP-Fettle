@@ -5,6 +5,7 @@ same answer as check_root() for every case in the test corpus embedded in Fettle
 the executable spec; Fettle.ps1 -SelfTest replays the same corpus against the engine.
 Stdlib only, no I/O beyond what the caller passes in.
 """
+import json
 import ntpath
 import os
 import re
@@ -962,8 +963,9 @@ def rel_path_ok(rel):
     return all(seg not in ('', '.', '..') for seg in rel.replace('/', '\\').split('\\'))
 
 
-def journal_entry_problem(e, windir, require_hash=False):
-    """None when an undo may replay the entry, otherwise a short reason code."""
+def journal_entry_problem(e, windir, require_hash=False, app_files=None):
+    """None when an undo may replay the entry, otherwise a short reason code. app_files: item id -> the files
+    that item's in-place edits write (Get-FettleAppFileAllowList), for appfile entries."""
     if not isinstance(e, dict):
         return 'not-an-entry'
     w = norm(windir) if windir else None
@@ -1070,6 +1072,18 @@ def journal_entry_problem(e, windir, require_hash=False):
         if dirs is not None and (not isinstance(dirs, list) or not all(rel_path_ok(d) for d in dirs)):
             return 'bad-manifest'
         return None
+    if t == 'appfile':
+        i = e.get('item')
+        if not isinstance(i, str) or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,99}', i):
+            return 'bad-item'
+        o = norm(e.get('original')) if isinstance(e.get('original'), str) else None
+        if not o:
+            return 'bad-path'
+        if not any(same(o, norm(p)) for p in (app_files or {}).get(i, [])):
+            return 'not-allowed-path'
+        if not isinstance(e.get('backup'), str) or not e['backup']:
+            return 'bad-file'
+        return None if hash_ok(e.get('sha256')) else 'bad-hash'
     if t == 'pagefile':
         return None if isinstance(e.get('auto'), bool) else 'bad-value'
     return 'unknown-type'
@@ -1477,3 +1491,254 @@ def unmatched_selectors(items, category, include, exclude):
             dyn = param != 'Category' and dynamic_pattern(pat)
             out.append(f"{param} {pat} {'blocking' if param == 'Exclude' and not dyn else 'warning'}")
     return out
+
+
+# --- 1.8.0: in-place edits of app settings files -----------------------------------------------------------------
+# Mirrors of ConvertFrom-FettleTextBytes, ConvertTo-FettleTextBytes, Edit-FettleIniText, Edit-FettleJsonText and
+# Test-FettleXmlSelect. Corpus textCodecCases, iniEditCases, jsonKeyCases and xmlSelectCases; appFileCases replay
+# the catalog's inisection and jsonkey actions through them.
+
+def text_decode(data):
+    """ConvertFrom-FettleTextBytes: (text, encoding, refuse). A UTF-8 or UTF-16LE byte order mark decides; without
+    one the bytes must be valid UTF-8. UTF-16BE and UTF-32 marks, invalid bytes and NUL characters refuse."""
+    enc, start = 'utf8', 0
+    if data[:3] == b'\xef\xbb\xbf':
+        enc, start = 'utf8bom', 3
+    elif data[:2] == b'\xff\xfe':
+        if data[2:4] == b'\x00\x00':
+            return None, None, 'encoding'
+        enc, start = 'utf16le', 2
+    elif data[:2] == b'\xfe\xff':
+        return None, None, 'encoding'
+    try:
+        text = data[start:].decode('utf-16-le' if enc == 'utf16le' else 'utf-8')
+    except UnicodeDecodeError:
+        return None, None, 'encoding'
+    if '\x00' in text:
+        return None, None, 'binary'
+    return text, enc, None
+
+
+def text_encode(text, enc):
+    """ConvertTo-FettleTextBytes: the text in the encoding text_decode found, with the same byte order mark."""
+    if enc == 'utf16le':
+        return b'\xff\xfe' + text.encode('utf-16-le')
+    if enc == 'utf8bom':
+        return b'\xef\xbb\xbf' + text.encode('utf-8')
+    return text.encode('utf-8')
+
+
+def ini_edit(text, edits, refuse_keys=None):
+    """Edit-FettleIniText: {'text', 'count', 'refuse'}. Lines must be blank, comments, [section] headers or key=value
+    lines; edits clear, remove or prune sections compared case-insensitively (a trailing * is a prefix)."""
+    def no(why):
+        return {'text': text, 'count': 0, 'refuse': why}
+    lines = [ln for ln in re.split(r'(?<=\n)', text) if ln != '']
+    kinds, keys, owner = [], [], []
+    sections = ['']
+    cur = 0
+    for line in lines:
+        s = line.strip(' \t\r\n')
+        key = None
+        if s == '':
+            kind = 'blank'
+        elif s[0] in ';#':
+            kind = 'comment'
+        elif s[0] == '[':
+            if len(s) < 2 or s[-1] != ']':
+                return no('layout')
+            sections.append(s[1:-1].strip(' \t'))
+            cur = len(sections) - 1
+            kind = 'header'
+        elif s.find('=') > 0:
+            kind = 'key'
+            key = s[:s.find('=')].rstrip(' \t')
+        else:
+            return no('layout')
+        kinds.append(kind)
+        keys.append(key)
+        owner.append(cur)
+    refuse = [str(r) for r in (refuse_keys or []) if r]
+    drop = [False] * len(lines)
+    for e in edits:
+        want = str(e.get('section') or '')
+        prefix = want.endswith('*')
+        base = want[:-1] if prefix else want
+        hits = []
+        for k, nm in enumerate(sections):
+            if prefix:
+                if k > 0 and nm.lower().startswith(base.lower()):
+                    hits.append(k)
+            elif nm.lower() == want.lower() and (k > 0 or want == ''):
+                hits.append(k)
+        seen = set()
+        for k in hits:
+            if sections[k].lower() in seen:
+                return no('duplicate-section')
+            seen.add(sections[k].lower())
+        ekeys = [str(x) for x in (e.get('keys') or [])]
+        mode = e.get('mode')
+        for i in range(len(lines)):
+            if owner[i] not in hits:
+                continue
+            if kinds[i] == 'key' and any(keys[i].lower() == r.lower() for r in refuse):
+                return no('refuse-key')
+            if mode == 'removeSection':
+                drop[i] = True
+            elif mode == 'clearSection':
+                if kinds[i] == 'key':
+                    drop[i] = True
+            elif mode == 'removeKeys':
+                if kinds[i] == 'key' and any(keys[i].lower() == k.lower() for k in ekeys):
+                    drop[i] = True
+            else:
+                return no('bad-mode')
+    count = sum(1 for i in range(len(lines)) if drop[i] and kinds[i] == 'key')
+    if not count:
+        return {'text': text, 'count': 0, 'refuse': None}
+    return {'text': ''.join(ln for i, ln in enumerate(lines) if not drop[i]), 'count': count, 'refuse': None}
+
+
+_JSON_NUMBER = re.compile(r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
+_JSON_STRING = re.compile(r'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"')
+
+
+def _json_space(t, i):
+    """Skip-FettleJsonSpace: the position after JSON whitespace (space, tab, CR, LF)."""
+    while i < len(t) and t[i] in ' \t\r\n':
+        i += 1
+    return i
+
+
+def _json_string(t, i):
+    """Read-FettleJsonString: (decoded string, position after it); ValueError when it is not a JSON string."""
+    m = _JSON_STRING.match(t, i)
+    if not m:
+        raise ValueError('string expected')
+    return json.loads(m.group(0)), m.end()
+
+
+def _json_value(t, i, depth):
+    """Read-FettleJsonValue: (kind, position after the value); ValueError on anything that is not JSON."""
+    if depth > 64:
+        raise ValueError('nested too deep')
+    i = _json_space(t, i)
+    if i >= len(t):
+        raise ValueError('value expected')
+    c = t[i]
+    if c in '{[':
+        close = '}' if c == '{' else ']'
+        kind = 'object' if c == '{' else 'array'
+        i = _json_space(t, i + 1)
+        if i < len(t) and t[i] == close:
+            return kind, i + 1
+        while True:
+            if c == '{':
+                i = _json_space(t, i)
+                _, i = _json_string(t, i)
+                i = _json_space(t, i)
+                if i >= len(t) or t[i] != ':':
+                    raise ValueError('colon expected')
+                i += 1
+            _, i = _json_value(t, i, depth + 1)
+            i = _json_space(t, i)
+            if i >= len(t):
+                raise ValueError('unterminated')
+            if t[i] == ',':
+                i += 1
+                continue
+            if t[i] == close:
+                return kind, i + 1
+            raise ValueError('comma expected')
+    if c == '"':
+        _, i = _json_string(t, i)
+        return 'string', i
+    m = _JSON_NUMBER.match(t, i)
+    if m and m.end() > i:
+        return 'number', m.end()
+    for w in ('true', 'false', 'null'):
+        if t.startswith(w, i):
+            return 'literal', i + len(w)
+    raise ValueError('not a JSON value')
+
+
+def json_empty_strings(text, keys):
+    """Edit-FettleJsonText: {'text', 'count', 'refuse'}. The whole document must be JSON with an object at the top
+    and no duplicate keys; each named key present must hold a string, and a non-empty one becomes ""."""
+    def no(why):
+        return {'text': text, 'count': 0, 'refuse': why}
+    members = []
+    try:
+        i = _json_space(text, 0)
+        if i >= len(text) or text[i] != '{':
+            _, i = _json_value(text, i, 0)
+            i = _json_space(text, i)
+            return no('parse') if i != len(text) else no('not-object')
+        i = _json_space(text, i + 1)
+        if i < len(text) and text[i] == '}':
+            i += 1
+        else:
+            while True:
+                i = _json_space(text, i)
+                name, i = _json_string(text, i)
+                i = _json_space(text, i)
+                if i >= len(text) or text[i] != ':':
+                    raise ValueError('colon expected')
+                i = _json_space(text, i + 1)
+                start = i
+                kind, i = _json_value(text, i, 1)
+                members.append((name, start, i, kind))
+                i = _json_space(text, i)
+                if i >= len(text):
+                    raise ValueError('unterminated')
+                if text[i] == ',':
+                    i += 1
+                    continue
+                if text[i] == '}':
+                    i += 1
+                    break
+                raise ValueError('comma expected')
+        i = _json_space(text, i)
+        if i != len(text):
+            return no('parse')
+    except (ValueError, RecursionError):
+        return no('parse')
+    names = set()
+    for name, _, _, _ in members:
+        if name in names:
+            return no('duplicate-key')
+        names.add(name)
+    cuts = []
+    for name, start, end, kind in members:
+        if name not in keys:
+            continue
+        if kind != 'string':
+            return no('not-string')
+        if end - start > 2:
+            cuts.append((start, end))
+    if not cuts:
+        return {'text': text, 'count': 0, 'refuse': None}
+    out = text
+    for start, end in sorted(cuts, reverse=True):
+        out = out[:start] + '""' + out[end:]
+    return {'text': out, 'count': len(cuts), 'refuse': None}
+
+
+_XML_Q = r'(?:[A-Za-z_][A-Za-z0-9._-]*:)?[A-Za-z_][A-Za-z0-9._-]*'
+_XML_LIT = r'''(?:'[^']*'|"[^"]*")'''
+_XML_PATH = rf'{_XML_Q}(?:/{_XML_Q})*'
+_XML_COND = (rf'(?:@{_XML_Q}={_XML_LIT}|starts-with\(@{_XML_Q},{_XML_LIT}\)|{_XML_PATH}/@{_XML_Q}={_XML_LIT}'
+             rf'|{_XML_PATH}={_XML_LIT})')
+_XML_STEP = rf'{_XML_Q}(?:\[{_XML_COND}\]){{0,2}}'
+
+
+def xml_select_problem(select, relative=False):
+    """Test-FettleXmlSelect: None when a select path (relative: a keepIf path) stays inside the restricted grammar,
+    otherwise 'bad-select'."""
+    if not isinstance(select, str):
+        return 'bad-select'
+    pat = rf'(?:\.//)?{_XML_STEP}(?:/{_XML_STEP})*' if relative else rf'(?:/{_XML_STEP})+'
+    return None if re.fullmatch(pat, select) else 'bad-select'
+
+
+APP_FILE_TYPES = ('inisection', 'xmlnode', 'jsonkey', 'apphive')

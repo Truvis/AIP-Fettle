@@ -416,16 +416,37 @@ def main():
         errors.append('F4: Invoke-FettleCommand must check Test-FettleCommandAllowed before it resolves the tool')
     if 'Test-FettleRegValueDenied' not in fn_body('Invoke-FettleRegValue'):
         errors.append('F4: Invoke-FettleRegValue must check Test-FettleRegValueDenied')
-    for m_ in re.finditer(r"\$Ctx\.Journal\.Add\(\[pscustomobject\]@\{ type = '(regimport|file|copyback)'[^\r\n]*", raw):
+    for m_ in re.finditer(r"\$Ctx\.Journal\.Add\(\[pscustomobject\]@\{ type = '(regimport|file|copyback|appfile)'[^\r\n]*", raw):
         if 'sha256 =' not in m_.group(0) and 'files =' not in m_.group(0):
             errors.append(f"line {raw.count(chr(10), 0, m_.start()) + 1}: F2: a '{m_.group(1)}' journal entry without a SHA-256 cannot be replayed by an elevated undo")
     if 'Save-FettleJournal $Ctx' not in fn_body('Invoke-FettleRun'):
         errors.append('R1: Invoke-FettleRun must save the journal after items, not only at the end')
     for m_ in re.finditer(r'(?i)(?<![\w-])Add-Type\s+-TypeDefinition', flat):
         fn = owner(m_.start())
-        if fn not in ('initialize-fettlesafefs', 'invoke-fettleselftest', 'invoke-fettlehandler_credentials'):
+        if fn not in ('initialize-fettlesafefs', 'invoke-fettleselftest', 'invoke-fettlehandler_credentials',
+                      'initialize-fettleapphive'):
             errors.append(f'line {flat.count(chr(10), 0, m_.start()) + 1}: Add-Type -TypeDefinition in {fn or "top-level code"}; '
-                          'only SafeFs, the credential helper and the self-test compile C#')
+                          'only SafeFs, the credential helper, the app hive helper and the self-test compile C#')
+    # 1.8.0: the app hive helper only loads a private hive (RegLoadAppKey with REG_PROCESS_APPKEY); nothing else
+    # native. In-place edits write through the handle they read with, after a final-path check.
+    ah = re.search(r"\$script:FettleAppHiveSource = @'\r?\n(.*?)\r?\n'@", raw, re.S)
+    if not ah:
+        errors.append('the app hive C# source ($script:FettleAppHiveSource) is missing')
+    else:
+        ah_code = ah.group(1)
+        if re.findall(r'EntryPoint\s*=\s*"(\w+)"|extern\s+\w+\s+(\w+)\(', ah_code) != [('RegLoadAppKeyW', ''), ('', 'RegLoadAppKey')]:
+            errors.append('the app hive helper may import RegLoadAppKeyW and nothing else')
+        if 'ProcessAppKey = 1' not in ah_code or 'ProcessAppKey, 0)' not in ah_code:
+            errors.append('the app hive helper must load hives with REG_PROCESS_APPKEY, so no other process can load them meanwhile')
+        out = os.path.join(EXTRACT_DIR, 'AppHive.cs')
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, 'w', encoding='utf-8') as fh:
+            fh.write(ah_code.replace('\r\n', '\n') + '\n')
+        notes.append(f'app hive C# source extracted to {os.path.normpath(out)}')
+    af = fn_body('Invoke-FettleAppFile')
+    if 'FileShare]::None' not in af or af.find('Test-FettleAppFileHandle') < 0 or not (
+            0 <= af.find('Test-FettleAppFileHandle') < af.find('New-FettleAppFileBackup') < af.find('Write-FettleStreamBytes $fs $r.Bytes')):
+        errors.append('F7: Invoke-FettleAppFile must hold the file alone, check its final path, back it up and journal it before it writes')
     # F6: elevated writes into folders whose names sit in your profile go to folders created protected and
     # held open, or are checked through a handle after they are written.
     if 'New-FettleProtectedDir $Ctx $base' not in fn_body('Initialize-FettleRunDir'):

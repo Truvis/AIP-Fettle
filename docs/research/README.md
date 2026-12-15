@@ -19,7 +19,7 @@ Measurements were taken read-only on one Windows 11 test PC (build 26300). Exper
 | [08-as-new.md](08-as-new.md) | What makes a used PC feel slower than a new one, how to measure freshness read-only, and the order of an "As new" preset and guide. §6.8 covers the two-part run for standard accounts and Administrator protection; §8 defines the aged reference VM and the yield rules. |
 | [09-ui-themes-about-logo.md](09-ui-themes-about-logo.md) | Theme tokens and the contrast check, an About box with the copyright line and notices, and a logo pipeline for Fettle. |
 | [10-dev-and-test.md](10-dev-and-test.md) | The state of Fettle's checks on Windows, the build and test system to adopt, containment for testing a tool that deletes, and the first real run of 1.5.2. |
-| [11-app-history-editors-tools.md](11-app-history-editors-tools.md) | Where editors, archivers, file transfer and remote access tools and the inbox Store apps keep their history, what next to it is user data, and the edit actions Fettle needs to clear it. Phase 1 shipped in 1.7.0. |
+| [11-app-history-editors-tools.md](11-app-history-editors-tools.md) | Where editors, archivers, file transfer and remote access tools and the inbox Store apps keep their history, what next to it is user data, and the edit actions Fettle needs to clear it. Phase 1 shipped in 1.7.0, phase 2 in 1.8.0. |
 | [12-app-history-media-docs.md](12-app-history-media-docs.md) | The same for media players, image, audio and video tools and document viewers, including resume positions and pins. |
 
 ## Reading order
