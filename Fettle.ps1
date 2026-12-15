@@ -479,7 +479,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.8.1'
+$script:FettleVersion = '1.8.2'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -9630,28 +9630,46 @@ function Update-FettleSelCount {
 
 # Update-FettleGroupChecks: Sets every category and group checkbox from the selection.
 #   What:    Checked when every enabled item under it is selected, clear when none is, indeterminate in between.
+#            Runs with Syncing set, so the boxes it changes do not act as if someone had changed them.
 function Update-FettleGroupChecks {
     $g = $script:FettleGui
-    foreach ($cb in $g.GroupChecks) {
-        $ids = @($cb.Tag)
-        $on = 0; $n = 0
-        foreach ($id in $ids) { $n++; if ($g.Sel.Contains($id)) { $on++ } }
-        if ($n -eq 0 -or $on -eq 0) { $cb.IsChecked = $false } elseif ($on -eq $n) { $cb.IsChecked = $true } else { $cb.IsChecked = $null }
-    }
+    $was = $g.Syncing; $g.Syncing = $true
+    try {
+        foreach ($cb in $g.GroupChecks) {
+            $ids = @($cb.Tag)
+            $on = 0; $n = 0
+            foreach ($id in $ids) { $n++; if ($g.Sel.Contains($id)) { $on++ } }
+            if ($n -eq 0 -or $on -eq 0) { $cb.IsChecked = $false } elseif ($on -eq $n) { $cb.IsChecked = $true } else { $cb.IsChecked = $null }
+        }
+    } finally { $g.Syncing = $was }
 }
 
 # Set-FettleSelectedMany: Selects or deselects items, then updates their checkboxes, the group checkboxes and the
 #   count.
-#   Why:     one function for item clicks and for group clicks (a group selects its enabled items only).
+#   Why:     one function for item clicks and for group clicks (a group selects its enabled items only). Runs with
+#            Syncing set, so the boxes it changes do not act as if someone had changed them.
 function Set-FettleSelectedMany([string[]]$Ids, [bool]$On) {
     $g = $script:FettleGui
-    foreach ($id in $Ids) {
-        if ($On) { [void]$g.Sel.Add($id) } else { [void]$g.Sel.Remove($id) }
-        $cb = $g.ItemChecks[$id]
-        if ($cb) { $cb.IsChecked = $On }
-    }
-    Update-FettleGroupChecks
+    $was = $g.Syncing; $g.Syncing = $true
+    try {
+        foreach ($id in $Ids) {
+            if ($On) { [void]$g.Sel.Add($id) } else { [void]$g.Sel.Remove($id) }
+            $cb = $g.ItemChecks[$id]
+            if ($cb) { $cb.IsChecked = $On }
+        }
+        Update-FettleGroupChecks
+    } finally { $g.Syncing = $was }
     Update-FettleSelCount
+}
+
+# Register-FettleTreeCheck: Makes a tree checkbox select or deselect the items in its Tag when it is checked or cleared.
+#   Why:     Checked and Unchecked, not Click (1.8.2). A mouse click and the space bar raise all three, but a UI
+#            Automation Toggle, a screen reader's default action, raises only Checked and Unchecked. The changes Fettle
+#            makes itself run with $script:FettleGui.Syncing set, and the handler ignores them.
+function Register-FettleTreeCheck($Cb) {
+    $h = { param($s, $e) if (-not $script:FettleGui.Syncing) { Set-FettleSelectedMany ([string[]]@($s.Tag)) ([bool]$s.IsChecked) } }
+    $Cb.Add_Checked($h)
+    $Cb.Add_Unchecked($h)
 }
 
 # New-FettleGroupHeader: A category or group header for the tree: a checkbox for the enabled items under it, and the
@@ -9662,7 +9680,7 @@ function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold) {
     $sp.Orientation = 'Horizontal'
     $cb = New-Object Windows.Controls.CheckBox
     $cb.Tag = $Ids; $cb.VerticalAlignment = 'Center'; $cb.Margin = '0,0,6,0'
-    $cb.Add_Click({ param($s, $e) Set-FettleSelectedMany ([string[]]@($s.Tag)) ([bool]$s.IsChecked) })
+    Register-FettleTreeCheck $cb
     [void]$sp.Children.Add($cb)
     $t = New-Object Windows.Controls.TextBlock
     $t.Text = $Text; $t.VerticalAlignment = 'Center'
@@ -9684,7 +9702,7 @@ function New-FettleItemNode($It) {
     $cb.Tag = $It.id; $cb.VerticalAlignment = 'Center'; $cb.Margin = '0,0,6,0'
     $cb.IsChecked = $g.Sel.Contains($It.id)
     $cb.IsEnabled = (Test-FettleItemEnabled $It)
-    $cb.Add_Click({ param($s, $e) Set-FettleSelectedMany ([string[]]@($s.Tag)) ([bool]$s.IsChecked) })
+    Register-FettleTreeCheck $cb
     [Windows.Controls.DockPanel]::SetDock($cb, [Windows.Controls.Dock]::Left)
     [void]$dp.Children.Add($cb)
     $badge = New-FettleBadge $It.risk $script:RiskColors[$It.risk]
@@ -10053,7 +10071,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     $script:FettleGui = [pscustomobject]@{
         Win = $win; Ui = $ui; Catalog = $Catalog; Ctx = $Ctx; ScriptPath = $ScriptPath; Busy = $false; LastReport = $null
         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
-        ItemChecks = @{}; ItemStatus = @{}; GroupChecks = ([System.Collections.Generic.List[object]]::new())
+        ItemChecks = @{}; ItemStatus = @{}; GroupChecks = ([System.Collections.Generic.List[object]]::new()); Syncing = $false
         LockApproved = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
     }
     $Ctx.Pump = { $script:FettleGui.Win.Dispatcher.Invoke([Action] {}, [Windows.Threading.DispatcherPriority]::Background) }
@@ -10118,7 +10136,9 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     $ui.Tree.Add_SelectedItemChanged({ param($s, $e) $node = $e.NewValue; if ($node -and $node.Tag -is [string]) { Show-FettleDetails $node.Tag } })
     $ui.TxtFilter.Add_TextChanged({ Update-FettleTree })
     $ui.CmbRisk.Add_SelectionChanged({ if ($script:FettleGui.Ui.Tree) { Update-FettleTree } })
-    $ui.ChkShowAll.Add_Click({ Update-FettleTree })
+    # Checked and Unchecked, not Click: a UI Automation Toggle raises only these (1.8.2).
+    $ui.ChkShowAll.Add_Checked({ Update-FettleTree })
+    $ui.ChkShowAll.Add_Unchecked({ Update-FettleTree })
     $ui.BtnSelectNone.Add_Click({ $script:FettleGui.Sel.Clear(); Update-FettleTree })
     $ui.BtnRecheck.Add_Click({
         $g = $script:FettleGui
@@ -11165,6 +11185,37 @@ function Invoke-FettleSelfTest {
                 $treeRes = $win.FindName('Tree').Resources
                 Assert-That ($treeRes.Contains([Windows.SystemColors]::HighlightBrushKey)) 'tree overrides the selection brush'
                 $win.Close()
+
+                # 1.8.2: the tree's checkboxes answer a UI Automation Toggle, a screen reader's default action, which
+                # raises Checked and Unchecked but not Click. Two made-up items under one group header.
+                Add-Type -AssemblyName UIAutomationProvider
+                $guiWas = $script:FettleGui
+                try {
+                    $script:FettleGui = [pscustomobject]@{
+                        Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}
+                        Ui = @{ TxtSelCount = (New-Object Windows.Controls.TextBlock) }
+                        Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
+                        GroupChecks = ([System.Collections.Generic.List[object]]::new())
+                    }
+                    $tItems = @(foreach ($n in 'a', 'b') { [pscustomobject]@{ id = "selftest.$n"; name = "Self-test $n"; risk = 'safe'; admin = $false; flags = @(); applicable = $true; detected = 'present' } })
+                    $tHeader = New-FettleGroupHeader 'Self-test  (2)' ([string[]]@($tItems | ForEach-Object { $_.id })) $false
+                    foreach ($it in $tItems) { [void](New-FettleItemNode $it) }
+                    Update-FettleGroupChecks
+                    $tGroup = $tHeader.Children[0]
+                    $tChecks = $script:FettleGui.ItemChecks
+                    $tSel = $script:FettleGui.Sel
+                    $toggleMethod = [System.Windows.Automation.Provider.IToggleProvider].GetMethod('Toggle')
+                    $uiaToggle = { param($cb) [void]$toggleMethod.Invoke([Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($cb), $null) }
+                    $null = & $uiaToggle $tChecks['selftest.a']
+                    Assert-That ($tSel.Contains('selftest.a') -and $tSel.Count -eq 1 -and $script:FettleGui.Ui.TxtSelCount.Text -eq '1 selected') 'a UI Automation toggle on an item checkbox selects the item'
+                    Assert-That ($null -eq $tGroup.IsChecked) 'its group checkbox then shows a partial selection'
+                    $null = & $uiaToggle $tGroup
+                    Assert-That ($tSel.Count -eq 0 -and $tChecks['selftest.a'].IsChecked -eq $false) 'a UI Automation toggle on a partly selected group clears its items'
+                    $null = & $uiaToggle $tGroup
+                    Assert-That ($tSel.Count -eq 2 -and $tChecks['selftest.b'].IsChecked -eq $true -and $tGroup.IsChecked -eq $true) 'a UI Automation toggle on a clear group selects all its items'
+                    $null = & $uiaToggle $tChecks['selftest.b']
+                    Assert-That ($tSel.Count -eq 1 -and -not $tSel.Contains('selftest.b') -and $null -eq $tGroup.IsChecked) 'a UI Automation toggle clears an item, and its group shows a partial selection'
+                } finally { $script:FettleGui = $guiWas }
             } else { Write-TestLine 'XAML check needs an STA thread; skipped.' 'Yellow' }
 
             # Shortcut targets as WScript.Shell reports them.

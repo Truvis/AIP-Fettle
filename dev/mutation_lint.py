@@ -1680,6 +1680,11 @@ STATIC_MUTANTS = [
     # P3 (1.8.1): the window's state stored in the -Gui parameter's variable again.
     ('window state in the -Gui parameter', lambda t: _sub_once(t, '    $script:FettleGui = [pscustomobject]@{', '    $script:Gui = [pscustomobject]@{'),
      'P3: $script:Gui is the script parameter -Gui'),
+    # P4 (1.8.2): checkboxes back on Click, which a UI Automation toggle does not raise.
+    ('show-all box on Click', lambda t: _sub_once(t, '    $ui.ChkShowAll.Add_Checked({ Update-FettleTree })', '    $ui.ChkShowAll.Add_Click({ Update-FettleTree })'),
+     'P4: $ui.ChkShowAll is a CheckBox'),
+    ('tree checkboxes on Click', lambda t: _sub_once(t, '    $Cb.Add_Checked($h)', '    $Cb.Add_Click($h)'),
+     'P4: $Cb is a CheckBox'),
     # 1.8.0: the app hive helper, the appfile journal entry and the in-place write.
     ('app hive helper imports another function', lambda t: _sub_once(t, 'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);',
                                                                      'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);\r\n        [DllImport("advapi32.dll")] private static extern int RegSaveKeyW(SafeRegistryHandle key, string file, IntPtr sa);'),

@@ -600,6 +600,19 @@ def main():
         for m in re.finditer(r'(?i)\$script:(' + '|'.join(script_params) + r')\b\s*(?:[-+*/%]?=)(?!=)', flat):
             errors.append(f'line {flat.count(chr(10), 0, m.start()) + 1}: P3: $script:{m.group(1)} is the script parameter -{m.group(1)}; '
                           'assigning it something else fails its type, so use another name')
+    # P4 (1.8.2): a checkbox acts on Checked and Unchecked, not Click. A UI Automation Toggle, a screen reader's
+    # default action, raises Checked and Unchecked only, so a box that listens to Click changes and does nothing.
+    # Checkboxes: the XAML's CheckBox names, variables given a new Windows.Controls.CheckBox, and variables named cb...
+    # or chk...
+    chk_names = {n.lower() for n in re.findall(r'<CheckBox\s+x:Name="(\w+)"', raw)}
+    chk_vars = {n.lower() for n in re.findall(r'(?i)\$(\w+)\s*=\s*New-Object\s+(?:System\.)?Windows\.Controls\.CheckBox\b', flat)}
+    for m in re.finditer(r'(?i)\$([\w:.]+?)\.Add_Click\s*\(', flat):
+        recv = m.group(1)
+        last = recv.split('.')[-1].lower()
+        var = recv.split('.')[0].split(':')[-1].lower()
+        if ('.' in recv and last in chk_names) or ('.' not in recv and (var in chk_vars or re.match(r'(cb|chk)', var))):
+            errors.append(f'line {flat.count(chr(10), 0, m.start()) + 1}: P4: ${recv} is a CheckBox; handle Checked and Unchecked, '
+                          'not Click, or a UI Automation toggle changes the box and nothing else')
     sm = re.search(r"\$script:FettleSafeFsSource = @'\r?\n(.*?)\r?\n'@", raw, re.S)
     if not sm:
         errors.append('SafeFs C# source here-string not found')

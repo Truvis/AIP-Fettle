@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.8.1 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+Version 1.8.2 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
 
 ![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
 
@@ -92,7 +92,7 @@ value is already set. The window says how many items apply and why the rest are 
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
 - **Tested against a reference.** A Python reference implementation and a shared corpus of 753 test cases hold the
-  PowerShell engine to the same answers, and a mutation test plants 244 bugs to prove the checks catch them.
+  PowerShell engine to the same answers, and a mutation test plants 246 bugs to prove the checks catch them.
 
 ## Screenshots
 
@@ -158,10 +158,10 @@ warning or failure. Here it found no restore points, so it says how to turn Syst
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.8.1, in Git Bash on the Windows test
+The four checks in `dev/` run without PowerShell. This is their real output for 1.8.2, in Git Bash on the Windows test
 PC; the table under [Development](#development) says what each one checks.
 
-![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 753 of 753 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 243 of 244 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 753 of 753 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 245 of 246 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
 ## Quick start
 
@@ -225,7 +225,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Fettle.ps1
 | **Filter** | Shows items whose name, id, group, category or description contains the text, with every match expanded. |
 | **Max risk** | Hides items riskier than safe, low, moderate or high. |
 | **Show items that do not apply here** | Shows hidden items greyed out, each with the reason it does not apply. **Re-check this PC** runs detection again. |
-| **Tree** (left) | Category, then group, then item. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. Category and group boxes select everything under them. |
+| **Tree** (left) | Category, then group, then item. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. Category and group boxes select everything under them. Every box also works with the keyboard (space bar) and with a screen reader. |
 | **Details** (right) | The selected item's description and notes, badges, ATT&CK overlap, each action in plain words, its sources, and after a run its result and the fix for any known issue. |
 | **Log** (bottom) | The live log of the current analysis or run. |
 | **Options** | Restore point, registry backup, event log archive, closing apps, asking programs that hold files to close, deleting at restart, the file age to keep, and the scope of app removal. |
@@ -376,7 +376,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.8.1): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.8.2): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -395,12 +395,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.8.1 |
+| Tool | What it does | Result for 1.8.2 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 753/753 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 244 bugs, one at a time, and checks that the right check catches each (a few minutes) | 243/244 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
+| `mutation_lint.py` | Plants 246 bugs, one at a time, and checks that the right check catches each (a few minutes) | 245/246 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
 | `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |
