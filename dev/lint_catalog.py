@@ -38,6 +38,11 @@ ENUMS = {
 }
 ITEM_KEYS = {'id', 'category', 'group', 'name', 'description', 'kind', 'risk', 'default', 'admin', 'perf', 'flags',
              'attack', 'os', 'editions', 'closeApps', 'services', 'detect', 'actions', 'sources', 'evidence', 'notes'}
+# 1.7.0: keys an item may leave out. closePolicy 'skip' means Fettle never closes the item's closeApps programs.
+OPTIONAL_ITEM_KEYS = {'closePolicy'}
+# 1.7.0: app history items clear an app's own history lists. They are the items with fixtures in the corpus
+# (appHistoryCases) or with closePolicy skip, and each needs both. Each sits in Applications, in a group named after
+# its app, which starts the item's name.
 HANDLERS = {'DeliveryOptimizationCache', 'RecycleBin', 'WindowsUpdateReset', 'EventLogs', 'Clipboard', 'Credentials',
             'Chromium', 'Firefox', 'OneDriveReset', 'DnsCache', 'HostsReset', 'PagefileAuto', 'LocalGpoReset',
             'WmiSalvage', 'DriverStoreOld', 'GhostDevices', 'ShadowCopies', 'OptimizeDrives', 'WipeFreeSpace',
@@ -281,6 +286,48 @@ def check_action(item, a, ctx):
             err(f'{iid}: task path must start and end with a backslash')
 
 
+def _segs_match(pattern_segs, segs):
+    """Folder segments against pattern segments, each matched as a case-insensitive wildcard."""
+    return len(pattern_segs) == len(segs) and all(ref.fnmatchcase(s.lower(), p.lower()) for p, s in zip(pattern_segs, segs))
+
+
+def history_hit(item, e):
+    """Whether an app history fixture entry would be removed by the item's actions. Mirrors Invoke-FettleRegKey
+    (delete: the key and everything under it; subkeys: everything strictly under it; clear: the key's own values;
+    values: the named values) and Invoke-FettleFiles for plain catalog files actions (tokens compared as written,
+    wildcard folder segments, file patterns; keep and exclude lists are not modelled, so they must be empty)."""
+    if 'file' in e:
+        d, _, name = e['file'].rpartition('\\')
+        dsegs = d.split('\\')
+        for a in item['actions']:
+            if a['type'] != 'files':
+                continue
+            if a['keep'] or a['exclude']:
+                err(f'{item["id"]}: the app history fixture check does not model keep or exclude lists')
+                continue
+            psegs = a['path'].rstrip('\\').split('\\')
+            here = _segs_match(psegs, dsegs) or (a['recurse'] and len(dsegs) > len(psegs) and _segs_match(psegs, dsegs[:len(psegs)]))
+            pats = ['*' if p == '*.*' else p for p in a['patterns']] or ['*']
+            if here and any(ref.fnmatchcase(name.lower(), p.lower()) for p in pats):
+                return True
+        return False
+    key, value = e['reg'], e.get('value')
+    for a in item['actions']:
+        if a['type'] != 'regkey':
+            continue
+        same = key.lower() == a['path'].lower()
+        below = ref._reg_under(key, a['path']) and not same
+        if a['mode'] == 'delete' and (same or below):
+            return True
+        if a['mode'] == 'subkeys' and below:
+            return True
+        if a['mode'] == 'clear' and same and value:
+            return True
+        if a['mode'] == 'values' and same and value and value.lower() in {n.lower() for n in a['names']}:
+            return True
+    return False
+
+
 def main():
     """Loads the catalog and the corpus, runs every check (schema, item rules, guardrails, the shared corpus
     through the reference, the engine lists that must match it), prints a summary and returns 1 on any
@@ -295,6 +342,7 @@ def main():
 
     # 1. guardrail corpus against the reference implementation
     corpus = embed.load('corpus', ps1)
+    hist_case_ids = {c['id'] for c in corpus.get('appHistoryCases', [])}
     c = corpus['context']
     cctx = ref.Context(c['windir'], c['systemdrive'], c['programfiles'], c['programfilesx86'], c['programdata'],
                        c['usersroot'], c['profiles'], c['fixedDrives'], c['oneDriveDirs'])
@@ -554,7 +602,7 @@ def main():
     for it in items:
         iid = it.get('id', '?')
         missing = ITEM_KEYS - set(it)
-        extra = set(it) - ITEM_KEYS
+        extra = set(it) - ITEM_KEYS - OPTIONAL_ITEM_KEYS
         if missing:
             err(f'{iid}: missing keys {sorted(missing)}')
             continue
@@ -605,6 +653,18 @@ def main():
                 err(f'{iid}: non-https source {s}')
         if not it['actions']:
             err(f'{iid}: no actions')
+        if 'closePolicy' in it:
+            if it['closePolicy'] != 'skip':
+                err(f'{iid}: closePolicy must be skip (leave it out for the default)')
+            if not it['closeApps']:
+                err(f'{iid}: closePolicy without closeApps has nothing to apply to')
+        if it.get('closePolicy') == 'skip' or iid in hist_case_ids:
+            if it['category'] != 'Applications' or not it['name'].startswith(it['group'] + ' '):
+                err(f'{iid}: app history items sit in Applications, in a group named after their app that starts the item name')
+            if it.get('closePolicy') != 'skip' or not it['closeApps']:
+                err(f'{iid}: app history items list their apps in closeApps with closePolicy skip (never closed)')
+            if it['default'] or it['kind'] != 'privacy' or 'privacy' not in it['flags']:
+                err(f'{iid}: app history items are privacy items, off by default')
         for a in it['actions']:
             check_action(it, a, lctx)
         for d in (it['detect'] or []):
@@ -738,6 +798,28 @@ def main():
                      'powershell.exe', 'pwsh.exe', 'windowsterminal.exe', 'conhost.exe'):
             if must not in never:
                 err(f'$script:FettleNeverClose must list {must}')
+
+    # 3f. 1.7.0: app history fixtures. Each entry must be removed (gone) or left (kept) by the item's actions, as the
+    # self-test checks on Windows; this replays the same expectations against the catalog.
+    hist_items = {i['id']: i for i in items if i.get('closePolicy') == 'skip' or i['id'] in hist_case_ids}
+    hist_cases = corpus.get('appHistoryCases', [])
+    for case in hist_cases:
+        it = hist_items.get(case['id'])
+        if not it:
+            err(f'appHistoryCases: {case["id"]} is not an app history item')
+            continue
+        expects = Counter(e['expect'] for e in case['entries'])
+        if not expects['gone'] or not expects['kept']:
+            err(f'appHistoryCases {case["id"]}: needs at least one gone and one kept entry')
+        for e in case['entries']:
+            got = 'gone' if history_hit(it, e) else 'kept'
+            if got == e['expect']:
+                passed += 1
+            else:
+                err(f'appHistoryCases {case["id"]}: {e.get("file") or e["reg"] + "|" + str(e.get("value"))} is {got}, expected {e["expect"]}')
+    for iid in sorted(set(hist_items) - {c['id'] for c in hist_cases}):
+        err(f'{iid}: app history item without fixtures in appHistoryCases')
+    n_cases += sum(len(c['entries']) for c in hist_cases)
 
     # 4. report
     by_cat = Counter(i['category'] for i in items)

@@ -1,6 +1,6 @@
 # Fettle reference: cleaning, resetting, wiping and debloating Windows 7 SP1, 8.1, 10 and 11
 
-Research companion to Fettle 1.6.0, current as of 2026-12-15. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
+Research companion to Fettle 1.7.0, current as of 2026-12-15. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
 
 **Claim tags.** `[VERIFIED: url]` was checked against a primary or authoritative source during this work. `[INFERENCE: basis]` is reasoned from verified facts. `[ASSUMPTION: basis]` is taken as true without verification. `[SPECULATION]` has no support beyond judgment. The catalog carries a matching `evidence` field per item: `verified` (primary source, usually Microsoft), `inference`, or `community` (used by BleachBit, winapp2 or Win11Debloat but not documented by Microsoft). Current split: 447 items: 144 verified, 24 inference, 279 community.
 
@@ -49,7 +49,7 @@ Refusals are by design. Imported rules never touch `System32`/`WinSxS`/`assembly
 | Dry run | `-Analyze` walks every selected item and reports counts and sizes without changing anything. | Know before you delete. |
 | Deny zones | Nothing under `System32`, `SysWOW64`, `WinSxS`, `Installer`, `servicing`, `SystemApps`, `assembly`, `Boot`, Defender, Crypto, `System Volume Information` or `Recovery`, unless a catalog item is explicitly allowed in (for example the print spool folder). | Component store and servicing state must only be changed through DISM [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder]. |
 | Protected roots | No recursion at or above drive roots, Windows, Program Files, ProgramData, Users, profile roots, Documents, Desktop, Pictures, Downloads, OneDrive or AppData roots. Files directly in them only with a specific pattern and an explicit catalog flag. | One bad wildcard should not empty a profile. |
-| winapp2 | No exceptions at all; user-data roots refused even for a specific file name. | Community content is less vetted than the catalog. |
+| winapp2 | No exceptions at all; user-data roots refused even for a specific file name. Since 1.7.0, a rule that can also delete the unsaved work, captures, bookmarks, libraries and backups in `$script:FettleWinapp2DataWarn` is imported as high risk with the `dataloss` flag, so the run confirmation names it; a rule not marked is refused them (9.12). | Community content is less vetted than the catalog. |
 | Reparse points | Never followed, never deleted. Elevated deletes go through SafeFs: each entry is opened by handle without following a final link, the handle's real path is read back, and the delete happens through the handle only while that path is still inside the folder being cleaned. The folder itself must lead where its path says. Without SafeFs an elevated run skips folders that other accounts can write to. On Windows 11, in a PowerShell started for Fettle, RedirectionGuard stops the process following junctions that non-administrators made (section 9.6, F1). | Junction redirection of privileged deletes is a standard local privilege-escalation pattern: an arbitrary delete as administrator leads to SYSTEM [VERIFIED: https://www.zerodayinitiative.com/blog/2022/3/16/abusing-arbitrary-file-deletes-to-escalate-privilege-and-other-great-tricks]. A check made before the delete is not enough, because the folder can be swapped between the check and the delete. |
 | Path normalization | Trailing dots and spaces stripped per segment, `.`/`..` collapsed, 8.3 names expanded, UNC/device/ADS paths rejected, before any comparison. | `C:\Windows.\System32` is `C:\Windows\System32` to Win32 [INFERENCE: Win32 path normalization strips trailing dots and spaces]. |
 | Registry | No deletes under `HKLM\SYSTEM`, `SECURITY`, `SAM`, `HARDWARE`, `BCD00000000`, or at or above `...\CurrentVersion`, `Classes`, `Policies`, `WOW6432Node`. No value writes under those system hives either, with two allowlisted exceptions that an item must also opt into: `ClearPageFileAtShutdown` (4.10) and WDigest `UseLogonCredential`, which `sec.wdigest.remove` deletes (9.6). Every deleted key, including the children removed by the `subkeys` mode, is exported first; if the export fails the delete is skipped. | Recoverability, and an exception list short enough to review at a glance. |
@@ -111,6 +111,8 @@ Chrome's on-device AI model is better removed by policy than by deleting its fol
 
 ### 4.6 Applications
 New Teams' cache is `%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams`; classic Teams used `%APPDATA%\Microsoft\Teams` [VERIFIED: https://learn.microsoft.com/en-us/troubleshoot/microsoftteams/teams-administration/clear-teams-cache]. `onedrive.exe /reset` resets sync relationships without deleting files [VERIFIED: https://support.microsoft.com/en-us/office/reset-onedrive-34701e00-bf7b-42db-b960-84905399050c]. Per-user OneDrive lives under `%LOCALAPPDATA%`, a folder the user can write to, so an elevated Fettle refuses to run that binary (section 3). Office keeps recent-file shortcuts in `%APPDATA%\Microsoft\Office\Recent` and diagnostic logs in `OffDiag`, both BleachBit items. Office 2016 and later also keep per-account recent lists in the registry and in Microsoft 365's cloud history. Those refill from the account, so Fettle leaves them alone (section 6).
+
+**App history (1.7.0).** Eleven items clear the history lists that third-party apps keep for themselves: 7-Zip, WinRAR, PuTTY, WinSCP, FileZilla, Everything, MPC-HC, MPC-BE, GIMP's action search, the JetBrains IDEs' recent projects and Acrobat's recent files. Each removes only the list, by registry key, named value or whole file, and leaves favorites, saved sessions, sites, host keys and settings in place. Each sits in its own group, named after its app. They are off by default and in no preset, and Fettle never closes their apps (`closePolicy`, 9.12). Where each app keeps its history, what sits next to it and the app's own control are in `docs/research/11-app-history-editors-tools.md` and `12-app-history-media-docs.md`, with their sources. None of these apps was installed on the test PC, so the locations come from vendor source code and documentation, and for WinRAR and parts of Acrobat from community reports.
 
 ### 4.7 Network
 Settings > Network reset removes and reinstalls every adapter and resets networking components. VPN clients and Hyper-V virtual switches may need setting up again afterwards [VERIFIED: https://support.microsoft.com/en-gb/windows/use-network-reset-c9131aa0-7463-427b-a13e-4a61c50708ef]. That `netcfg -d` is the command behind it is community knowledge, not a Microsoft statement. `netsh int ip reset` rewrites the TCP/IP registry keys [VERIFIED: https://support.microsoft.com/kb/299357]. `netsh winsock reset` is part of Microsoft's Windows Update reset guidance [VERIFIED: https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-resources]. For the hosts file, Microsoft's reset article supplies a default text. Fettle does not copy it. It writes its own comments-only file, which behaves the same because every line of the Windows default is a comment, and it backs up the old file first [VERIFIED: https://support.microsoft.com/en-us/help/972034]. The firewall reset removes every custom rule and is mapped to T1562.004 [VERIFIED: https://attack.mitre.org/techniques/T1562/004/].
@@ -251,6 +253,8 @@ Microsoft's own advice for a slow PC starts with Windows updates, a malware scan
 | Removing Edge | Supported only in the EEA, and other components embed Edge's runtime. |
 | File shredding | Cannot be guaranteed on SSDs (4.10). |
 | Firefox history | Shares `places.sqlite` with bookmarks. |
+| Closing an app to clear its history | The app history items wait until you close the app: those apps write their lists back when they exit, and some hold unsaved work (9.12). |
+| History kept with your data: VS Code, Sublime Text, Visual Studio, PeaZip, the Store Media Player and Photos, VLC 4, foobar2000, SumatraPDF, PDF-XChange, Foxit | The list shares a database or file with unsaved work, a library, pins or favorites, or sits in a format Fettle cannot edit safely. Use the app's own control (research notes 11 and 12). |
 | Microsoft Store, App Installer, Windows Security, frameworks | Protected list; removing them breaks app installs and security UI. |
 | Resetting default apps (browser, PDF) | Since February 2024 the UserChoice Protection Driver blocks `reg.exe`, `powershell.exe` and similar tools from writing the http, https and `.pdf` `UserChoice` keys [INFERENCE: reverse-engineering reports such as https://binary.ninja/2026/08/04/ucpd-dynamic-rules.html; Microsoft does not document the driver]. Use Settings > Default apps. |
 | `Package Cache`, `MSOCache` | Needed to repair, patch and uninstall MSI and Office products. |
@@ -354,21 +358,22 @@ Building that rule properly (corpus, positive and negative cases, platform schem
 
 What was run, in a Linux sandbox without PowerShell:
 
-- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 435 items in 14 categories; 59 known issues; reference corpus 572/572 pass; 0 error(s), 0 warning(s). It checks:
+- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 446 items in 14 categories; 60 known issues; reference corpus 648/648 pass; 0 error(s), 0 warning(s). It checks:
   - schema and enums;
   - that every file action passes the guardrails;
   - that pre-checked items are low risk and reversible, and the cleanup presets contain no removals;
   - that every source is https;
   - that every item names the oldest build it was checked for, at or above what each of its actions needs on that build (Windows 7 and 8.1 floors, section 9.4), with a display name for every build used, and that the build and edition names match the Python mirror;
   - the house style (no em or en dashes);
+  - the app history items: off by default, privacy items, `closePolicy` skip, each in a group named after its app, and fixtures whose entries match what the item's actions remove and keep (1.7.0);
   - the known-issues table: unique ids, titles and fixes within length and in the house style, an https source for every issue that is not Fettle's own check, a match rule for every launch, startup and run issue, small codes scoped to their tool, text patterns that compile, and known count names.
   80 items are marked default. The 19 cleanup ones form the Safe preset, which the GUI pre-selects; the rest feed the Debloat preset. 38 items map to ATT&CK.
 - **Shared corpus** (embedded in `Fettle.ps1` next to the catalog): path guardrail, normalization, registry and broken-shortcut cases pass against the Python reference. Quoting cases are generated from Python's `subprocess.list2cmdline` (MSVCRT rules), so neither implementation grades itself. `Fettle.ps1 -SelfTest` replays the same cases against the engine.
-- **Fix-hint and redaction corpus** (same block): 73 cases pin which known issue a message, code or count matches, including codes written as negative numbers, small codes without their tool, codes inside longer numbers and the table's order; 35 cases over 6 sets of PC facts pin the redaction, including paths at a boundary, 8.3 names, account names with and without their domain, generic account names, SIDs, JSON escapes and non-ASCII names. The table's patterns use only syntax that Python's `re` and .NET's `Regex` read alike [INFERENCE: lookaheads, character classes, alternation and counted repeats], and the lint rejects Python-only named groups (`(?P`).
+- **Fix-hint and redaction corpus** (same block): 74 cases pin which known issue a message, code or count matches, including codes written as negative numbers, small codes without their tool, codes inside longer numbers and the table's order; 35 cases over 6 sets of PC facts pin the redaction, including paths at a boundary, 8.3 names, account names with and without their domain, generic account names, SIDs, JSON escapes and non-ASCII names. The table's patterns use only syntax that Python's `re` and .NET's `Regex` read alike [INFERENCE: lookaheads, character classes, alternation and counted repeats], and the lint rejects Python-only named groups (`(?P`).
 - **Relevance corpus** (same block, 97 cases in 7 sections): build and edition gating over 16 Windows contexts, which actions can be probed, how probe results combine, hide reasons, the summary line, the value comparison shared by the writer and the probe, and 17 folder trees for the files probe. The Python reference builds each tree in a temporary folder and probes it with Windows name semantics (case-insensitive, `*` and `?` only, brackets literal); the PowerShell suite builds the same trees on Windows. 35 catalog items also carry the exact list of contexts they must apply to.
-- **Mutation tests** (`dev/mutation_lint.py`): 31/31 catalog mutants (one broken rule each, from a missing elevation flag to an `os.max` below Windows 7 SP1, a `PATH` write, a browser policy that does not mention Secure DNS, a missing `os.min`, and DISM component cleanup, defrag `/O`, Store app folders or a catalog app item offered below the build they need) fail the lint with the expected message. 104/104 planted relevance bugs (a stopped process counted as work, unknown treated as absent, an exact edition match, an inclusive `os.max`, case-insensitive values, `?` matching zero characters, folders counted by a non-recursive pattern, Windows 8.1 read as 6.2 by winapp2's DetectOS, a fixed 10.0, Store apps on Windows 7 reported as a host problem, and others) are each caught by a named corpus case, which `-SelfTest` replays against the engine. 69/69 planted bugs in copies of `Fettle.ps1` (59 up to 1.5.2, 10 for 1.5.3's rules P1 and P2, section 9.10) (a help line Get-Help would reject, an undocumented parameter, a top-level call above its function, a function after the entry point, a `$PSScriptRoot` lookup, non-ASCII or broken embedded JSON, an unbalanced brace, `??`, an undefined function, a swallowed `-or`, a renamed XAML element, `Get-ScheduledTask` or `Clear-DnsClientCache` called outside its wrapper, a build-9200 host let through, a stale item count in the help, an `-in` that Windows PowerShell 2.0 cannot parse) are each reported by the static check. For 1.3, the logic mutants also plant bugs in the redaction (rules applied shortest first, JSON treated as plain text, case-sensitive matching, a SID that loses its RID, email after the literal names, account names missed without their domain or replaced when generic, no word or path boundaries) and in the fix matcher (tool scope or counts ignored, hex without a boundary, any long number read as a code, the last match winning, negative codes not normalized), and the static mutants include a bug report write that bypasses the redaction, an unknown issue id, a doctor issue nobody reports and a mode missing from the mode check.
+- **Mutation tests** (`dev/mutation_lint.py`): 37/37 catalog mutants (one broken rule each, from a missing elevation flag to an `os.max` below Windows 7 SP1, a `PATH` write, a browser policy that does not mention Secure DNS, a missing `os.min`, and DISM component cleanup, defrag `/O`, Store app folders or a catalog app item offered below the build they need) fail the lint with the expected message. 104/104 planted relevance bugs (a stopped process counted as work, unknown treated as absent, an exact edition match, an inclusive `os.max`, case-insensitive values, `?` matching zero characters, folders counted by a non-recursive pattern, Windows 8.1 read as 6.2 by winapp2's DetectOS, a fixed 10.0, Store apps on Windows 7 reported as a host problem, and others) are each caught by a named corpus case, which `-SelfTest` replays against the engine. 69/69 planted bugs in copies of `Fettle.ps1` (59 up to 1.5.2, 10 for 1.5.3's rules P1 and P2, section 9.10) (a help line Get-Help would reject, an undocumented parameter, a top-level call above its function, a function after the entry point, a `$PSScriptRoot` lookup, non-ASCII or broken embedded JSON, an unbalanced brace, `??`, an undefined function, a swallowed `-or`, a renamed XAML element, `Get-ScheduledTask` or `Clear-DnsClientCache` called outside its wrapper, a build-9200 host let through, a stale item count in the help, an `-in` that Windows PowerShell 2.0 cannot parse) are each reported by the static check. For 1.3, the logic mutants also plant bugs in the redaction (rules applied shortest first, JSON treated as plain text, case-sensitive matching, a SID that loses its RID, email after the literal names, account names missed without their domain or replaced when generic, no word or path boundaries) and in the fix matcher (tool scope or counts ignored, hex without a boundary, any long number read as a code, the last match winning, negative codes not normalized), and the static mutants include a bug report write that bypasses the redaction, an unknown issue id, a doctor issue nobody reports and a mode missing from the mode check.
 - **Known-issues table mutation tests:** 9/9 planted errors in a copy of the table (a small code without its tool, a duplicate id, a pattern that does not compile, a verified issue without a source, a run issue with no match rule, an en dash, a fix-hint case expecting the wrong issue) each fail the lint.
-- **PowerShell static check** (`dev/ps_static_check.py`): Fettle.ps1: 11549 lines, 299 functions, 24 catalog handlers, 14 action types, 31 XAML names, 31 documented parameters, 29 version-specific cmdlet calls in wrappers, embedded data catalog, corpus, issues; 0 error(s). It covers:
+- **PowerShell static check** (`dev/ps_static_check.py`): Fettle.ps1: 11886 lines, 309 functions, 24 catalog handlers, 14 action types, 31 XAML names, 31 documented parameters, 29 version-specific cmdlet calls in wrappers, embedded data catalog, corpus, issues; 0 error(s). It covers:
   - bracket balance outside strings and comments;
   - syntax or parameters that break Windows PowerShell 5.1;
   - calls to undefined functions and `$script:` variables that are never assigned;
@@ -399,6 +404,7 @@ What was run, in a Linux sandbox without PowerShell:
 - **1.5.3 static rules** (section 9.10): no `New-Object` for a `List[object]` in any spelling, no `New-Object` of a type in a variable or splatted, no `[psobject]` cast or parameter, no `Write-Output -NoEnumerate` in any abbreviation and no list piped as one object (`,$list | ...`), all read in code only (P1); no catalog handler starts a program before it checks `$Analyze` (P2). On the 1.5.2 file P1 reports all 58 list creations and P2 the WMI repository handler.
 - **1.5.3 mutants:** among the counts above, ten static mutants: nine for P1 (the catalog list from `New-Object`, `-TypeName` with a quoted `List[System.Object]`, `-TypeName:`, the ``List`1`` type name, a splatted type, `-NoEnumerate`, `-NoEnum`, the catalog list taken as a `[psobject]` parameter and piped as one object) and one for P2 (the WMI verify moved back above the analyze check). Each gives exactly one error, at the planted line.
 - **1.6.0** (section 9.11): with the hardening items, preset and doctor posture checks gone, the lint reads the undo's list of system values from the engine instead of assuming the allowlist plus `PagingFiles`; a planted copy without the WDigest entry fails it. The help-count mutant now plants 430 items in 13 categories. The self-test checks that no item may write WDigest while an undo may still put it back. Mutation results are unchanged: 31/31, 103/104, 69/69, 9/9 and 2/2 (W5).
+- **1.7.0** (section 9.12): 75 app history fixture entries (corpus `appHistoryCases`) pass against the catalog in the lint and against the engine in `-SelfTest`, which builds them under a throwaway key and a stand-in profile. Six new catalog mutants (an app history item without `closePolicy`, a `closePolicy` other than skip, an item turned on by default, 7-Zip's favorites added to the list, a history file left out, an item moved back to a shared group) each fail the lint. The help-count mutant now plants 441 items in 13 categories. Mutation results: 37/37, 103/104, 69/69, 9/9 and 2/2 (W5). `-SelfTest` also checks which winapp2 rules can reach app data, on 12 rules written as winapp2 writes them.
 - **winapp2 import profile:** the table in section 2, from the 4,068-entry upstream file.
 
 What was **not** run, up to 1.5.2: any PowerShell. Section 9.10 records the first runs on Windows, for 1.5.3. PowerShell 7.7.0 was downloaded from the official GitHub release, and its SHA-256 matched the release's `hashes.sha256`. Executing it in this sandbox was blocked by the environment's safety policy in the first review and again in the second, and the later reviews, 1.4's included, respected that block rather than work around it. In 1.5.1, installing a PowerShell grammar to parse the file here was blocked by the same policy, and was not retried either. So the engine, GUI, handlers and tests have only been statically checked, and the relevance logic has been checked through its Python mirror and the shared corpus. The test suite is built into the file: `.\Fettle.ps1 -SelfTest` runs it in the current host without relaunching. Parts 1 to 6 need no Windows (including every pure relevance case) and also run under `pwsh` on macOS or Linux; part 7 exercises the file engine, registry deletes and their undo, the relevance probes against real folders, registry keys and the task scheduler, the GUI XAML, WScript.Shell shortcuts, the providers, `-Doctor` and a bug report built from a fake run folder on Windows. For 1.4 it also swaps a junction in under SafeFs, replays a journal and then one whose backup was changed, checks permissions on System32 and a temp folder, and holds a protected folder while trying to rename it and the folder above it. Before using `-Run` on a machine you care about, follow the order in section 11.1: `-Doctor`, then `-SelfTest` (on a Windows 10 and a Windows 11 machine, under Windows PowerShell 5.1 and PowerShell 7, and on Windows 8.1 and Windows 7 SP1 with WMF 5.1 if you will use it there), then `-Analyze`, then one category at a time in a VM.
@@ -768,6 +774,60 @@ What stays:
 
 The README's catalog chart was redrawn from the catalog.
 
+### 9.12 Fettle 1.7.0: app history, phase 1
+
+The owner asked about VLC and the other apps that keep a history of what was opened. Two research notes, `docs/research/11-app-history-editors-tools.md` and `12-app-history-media-docs.md`, looked at where 39 apps keep their history, what sits next to it, and how each app clears it. The owner then decided (D20 in `docs/research/00-PLAN.md`): build in two phases, phase 1 with the actions Fettle already has and phase 2 with in-place edits of settings files; test with fixtures now and install real apps on the test PC later, each time with the owner's OK; and warn before a winapp2 rule deletes unsaved work or bookmarks.
+
+**New items.** Eleven items in Applications, each in a group named after its app, all off by default and in no preset. The items are the group's sections; an app gains more as later phases add them.
+
+| Item | What goes | What stays |
+|---|---|---|
+| `app.7zip.history` | The File Manager's folder history, copy destinations and last panel folders; archive names and extraction folders typed in its dialogs | Folder shortcuts (favorites), settings |
+| `app.winrar.history` | Recent archives; remembered dialog entries | Settings. INI mode is not covered |
+| `app.putty.history` | The recent sessions record behind its jump list | Saved sessions, host keys |
+| `app.winscp.history` | Input box history, jump list records, the remote folder cache | Saved sites, host keys, settings. INI mode is not covered |
+| `app.filezilla.recent` | Quickconnect history, with any password saved only there (moderate, dataloss) | Sites, bookmarks, the queue, settings |
+| `app.everything.history` | Search history and run counts | Bookmarks, filters, settings, the index |
+| `app.mpchc.history` | Recent files and playlists with their resume positions; recent dub files | Favorites, the saved playlist, settings |
+| `app.mpcbe.history` | The history file with resume positions; last dialog folders | Favorites, playlists, saved logins, settings |
+| `app.gimp.history` | Action search history, for each version | Document History (a file shared with other apps), settings, resources |
+| `app.jetbrains.recent` | Recent projects, with the project groups made on the Welcome screen (moderate) | Projects, settings, Local History |
+| `app.acrobat.recent` | Recent files and folders and their thumbnails, for DC, 2020, 2017, 2015 and 11.0 | Settings, remembered views. Whether starred files keep their star is not yet checked |
+
+None of these apps is installed on the test PC. Every location comes from vendor source code or documentation, or for WinRAR and parts of Acrobat from community reports, and each item's notes say which and that it is not yet checked against a real install.
+
+**Never closing the app.** These apps write their lists back when they exit, and some hold unsaved work, so asking them to close and ending them 2 seconds later is not safe there. A new optional item field, `closePolicy` with the value `skip`, makes Fettle skip the item while one of its `closeApps` programs runs, even with `-CloseApps`, and keeps `-CloseLockingApps` from closing the programs that hold its files. `-Analyze` says the run will wait. The lint requires it on every app history item.
+
+**Not offered.**
+
+- Phase 2, needing an in-place edit with a backup for `-Restore`: VLC 3, Notepad++, LibreOffice, Audacity, IrfanView, XnView MP, Total Commander, the INI modes of WinRAR, WinSCP and MPC-HC, the Store Notepad and Paint (their recent lists sit in private registry hives), HandBrake and GIMP's Document History.
+- Refused: history in SQLite (VS Code, the Store Media Player, VLC 4, foobar2000); Photos, whose database is the user's albums and people; pins or favorites in the same records (SumatraPDF, PDF-XChange, Foxit); unsaved work in the same file (Sublime Text); formats Fettle cannot edit safely (Visual Studio, PeaZip). Section 6 lists them.
+- Not established: PotPlayer, AIMP and Bandizip. Paint.NET waits until its value names are seen on a real install. OBS Studio keeps no history.
+
+**winapp2 rules and unsaved work.** The research read winapp2 entries that delete Notepad's unsaved tabs, Snipping Tool captures, Notepad++ backups and its session, Sublime Text sessions and backups, Visual Studio AutoRecover files, mRemoteNG connection backups, Everything's bookmarks and filters (the entry deletes every `.csv`), VS Code's backups, local history and state, the Store Media Player's library, the Photos database, XnView MP's catalog, OBS Studio's browser sign-ins, foobar2000's autobackups and play counts, and LibreOffice's backup copies. The owner first chose to refuse them, then to allow them with a warning. `$script:FettleWinapp2DataWarn` lists them, 30 folder and file patterns with what each loses; foobar2000's file names come only from winapp2, which Fettle does not copy, so its whole profile folder counts.
+
+- **At import**, `Get-FettleWinapp2DataReach` compares each file rule with the list. It leans towards a match: paths are compared in one spelling (`%AppData%` and `%UserProfile%\AppData\Roaming` are the same folder), and two wildcard patterns differ only when their fixed starts or ends disagree. A rule that can reach the list is imported as high risk with the `dataloss` flag, and its notes name what it loses, so the window's run confirmation and the console's prompt name it.
+- **In a run**, such a rule deletes those files like any other and names each kind lost once ("loses data (Notepad unsaved tabs): ..."). A rule the import did not mark is refused them, counted and named, and the known issue `winapp2-app-data` explains it, so nothing on the list goes without a warning.
+- Catalog items are not affected. It was tested with synthetic entries; a real `winapp2.ini` was not downloaded.
+
+**Known and left as they are, by the owner's decision.** `sys.temp.appx` (on by default) deletes the `TempState` files of Store apps older than the age limit (`-AgeHours`, 24 hours by default), which includes Snipping Tool's `TempState\Snips` and `TempState\Recordings`; Microsoft Q&A answers point users there to recover recordings that were never saved [COMMUNITY: Microsoft Q&A, cited in research note 11]. Removing the Store Notepad (`bloat.ms.windowsnotepad`) also removes its unsaved tabs [INFERENCE: research note 11].
+
+**Results.**
+
+| Check | Result |
+|---|---|
+| Catalog | 446 items in 14 categories; 60 known issues (30 verified, 6 inference, 24 Fettle's own checks) |
+| `lint_catalog.py` | 0 errors, 0 warnings; 648/648 corpus cases, 75 of them app history fixture entries |
+| `ps_static_check.py`, `ps_audit.py` | 0 errors; 51 review notes, unchanged |
+| `mutation_lint.py` | 220/221 (W5) |
+| Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
+| `-SelfTest` | 1136 passed, 0 failed, in Windows PowerShell 5.1 (39 s) and PowerShell 7.7.1 (28 s). Copies with a planted bug fail: one that never marks a winapp2 rule 11 checks, one that refuses marked rules 2, one that lets unmarked rules through 4, one that ignores `closePolicy` 13 |
+| `-Analyze -Include 'app.*.history,app.*.recent'` | the 11 items, each skipped as not installed |
+| `-List -All` | 464 items, including the 11 |
+| `-Run -Force -CloseApps` on a throwaway catalog item whose app was a `ping` the test started | with `closePolicy` skip: skipped ("PING is running (close it first; Fettle never closes it for this item)"), `ping` still running, the file kept. Without it: `ping` closed and the file deleted, as before |
+
+The README's catalog chart was redrawn from the catalog.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
@@ -775,7 +835,7 @@ Fettle hides what cannot matter on the PC it runs on and says why. Hidden items 
 | How visibility is decided | Items |
 |---|---|
 | Limited by Windows build or edition beyond "Windows 7 SP1 and later" (catalog `os`, `editions`) | 260 |
-| Explicit detection: shown only when the app, package, feature, service or file exists | 314 |
+| Explicit detection: shown only when the app, package, feature, service or file exists | 325 |
 | Implicit detection: hidden when a run would change nothing | 72 (32 files, 21 regvalue, 12 regkey, 5 files + regkey, 1 regkey + regvalue, 1 task) |
 | Always shown (commands and procedures that cannot be checked without running them, and per-user values also written for new accounts) | 49 |
 
@@ -785,22 +845,22 @@ Applicable items per Windows context, before checking what is installed (the sam
 
 | Context | Build | EditionID | Applicable | Hidden by build, edition or host |
 |---|---|---|---|---|
-| Windows 10 22H2 Home | 19045 | Core | 419 of 435 | 11 not for this Windows version, 5 not for this edition |
-| Windows 10 22H2 Pro | 19045 | Professional | 423 of 435 | 11 not for this Windows version, 1 not for this edition |
-| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 424 of 435 | 11 not for this Windows version |
-| Windows 11 23H2 Home | 22631 | Core | 420 of 435 | 9 not for this edition, 6 not for this Windows version |
-| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 420 of 435 | 11 not for this edition, 4 not for this Windows version |
-| Windows 11 24H2 Pro | 26100 | Professional | 428 of 435 | 4 not for this Windows version, 3 not for this edition |
-| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 428 of 435 | 4 not for this Windows version, 3 not for this edition |
-| Windows 11 24H2 Enterprise | 26100 | Enterprise | 431 of 435 | 4 not for this Windows version |
-| Windows 11 25H2 Education | 26200 | Education | 431 of 435 | 4 not for this Windows version |
-| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 431 of 435 | 4 not for this Windows version |
-| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 262 of 435 | 166 not available in this PowerShell host, 4 not for this Windows version, 3 not for this edition |
-| Windows 10 22H2 Pro without Reset-AppxPackage | 19045 | Professional | 420 of 435 | 14 not for this Windows version, 1 not for this edition |
-| Windows 7 SP1 Home Premium | 7601 | HomePremium | 177 of 435 | 258 not for this Windows version |
-| Windows 7 SP1 Professional | 7601 | Professional | 177 of 435 | 258 not for this Windows version |
-| Windows 8.1 | 9600 | Core | 188 of 435 | 247 not for this Windows version |
-| Windows 8.1 Pro | 9600 | Professional | 188 of 435 | 247 not for this Windows version |
+| Windows 10 22H2 Home | 19045 | Core | 430 of 446 | 11 not for this Windows version, 5 not for this edition |
+| Windows 10 22H2 Pro | 19045 | Professional | 434 of 446 | 11 not for this Windows version, 1 not for this edition |
+| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 435 of 446 | 11 not for this Windows version |
+| Windows 11 23H2 Home | 22631 | Core | 431 of 446 | 9 not for this edition, 6 not for this Windows version |
+| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 431 of 446 | 11 not for this edition, 4 not for this Windows version |
+| Windows 11 24H2 Pro | 26100 | Professional | 439 of 446 | 4 not for this Windows version, 3 not for this edition |
+| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 439 of 446 | 4 not for this Windows version, 3 not for this edition |
+| Windows 11 24H2 Enterprise | 26100 | Enterprise | 442 of 446 | 4 not for this Windows version |
+| Windows 11 25H2 Education | 26200 | Education | 442 of 446 | 4 not for this Windows version |
+| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 442 of 446 | 4 not for this Windows version |
+| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 273 of 446 | 166 not available in this PowerShell host, 4 not for this Windows version, 3 not for this edition |
+| Windows 10 22H2 Pro without Reset-AppxPackage | 19045 | Professional | 431 of 446 | 14 not for this Windows version, 1 not for this edition |
+| Windows 7 SP1 Home Premium | 7601 | HomePremium | 188 of 446 | 258 not for this Windows version |
+| Windows 7 SP1 Professional | 7601 | Professional | 188 of 446 | 258 not for this Windows version |
+| Windows 8.1 | 9600 | Core | 199 of 446 | 247 not for this Windows version |
+| Windows 8.1 Pro | 9600 | Professional | 199 of 446 | 247 not for this Windows version |
 
 **Installed or not.** Items with detection rules appear only when their browser, app, package, optional feature, service or file is present. This review added detection to eight existing items: the Paint and Notepad AI policies (their apps), the Store cache reset (the Store), the search index rebuild (the WSearch service), saved Wi-Fi profiles (the profile store), the two hibernation items (`hiberfil.sys`) and the Local Group Policy reset (a `Registry.pol` or per-user policy folder).
 
@@ -898,7 +958,7 @@ Exit codes are 0 for success; 1 for failed or partial items, a failed self-test 
 
 ### 11.2 Known issues and fixes
 
-Fettle 1.6.0 carries 59 known issues (30 verified, 6 inference, 23 Fettle's own checks). After each item that failed, finished partly or was skipped, Fettle takes the first issue in the table's order that matches the item's message. An issue can match:
+Fettle 1.7.0 carries 60 known issues (30 verified, 6 inference, 24 Fettle's own checks). After each item that failed, finished partly or was skipped, Fettle takes the first issue in the table's order that matches the item's message. An issue can match:
 
 - an HRESULT written in hex;
 - an exit code written in decimal after words such as "exit code";
@@ -934,7 +994,7 @@ Fettle stops before it reads the PC. Its earliest checks run before the table is
 | `constrained-language`: PowerShell runs in Constrained Language mode | text matching `Fettle needs FullLanguage` | WDAC or AppLocker restricts this session. Fettle does not work around it; ask IT whether it may run here. | Fettle's own check |
 | `windows-8`: Windows 8 and Windows Server 2012 are not supported | text matching `\(build 9200\) are not supported` | Install the free Windows 8.1 update, then Windows Management Framework 5.1. | verified: [1](https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf/setup/install-configure) |
 
-#### While items run (40)
+#### While items run (42)
 
 Matched after each item that failed, finished partly or was skipped; the fix is printed beside the result.
 
@@ -978,11 +1038,12 @@ Matched after each item that failed, finished partly or was skipped; the fix is 
 | `restore-needs-elevation`: That run was made as administrator | text matching `was made as administrator\. Run the undo` | Undo it from an elevated PowerShell: its journal and backups are protected, and only an elevated undo replays them. | Fettle's own check |
 | `journal-not-trusted`: The protected undo journal can be changed by other accounts | text matching `so the undo journal in it is not trusted` | Something changed the permissions on HKLM\SOFTWARE\Fettle. Find out what, reset them (SYSTEM and Administrators full control, Users read), or undo the run by hand from the exports in its registry folder. | Fettle's own check |
 | `backup-changed`: A backup changed after the run | text matching `was changed after the run` | Fettle does not restore from a backup whose SHA-256 differs from the one it recorded. Find out what changed it before restoring that file by hand. | Fettle's own check |
+| `winapp2-app-data`: A winapp2 rule reached app data it was not marked for, and Fettle left it | text matching `refused winapp2-app-data` | Nothing to fix: the rest of the rule ran. A winapp2 rule may delete unsaved work, captures, bookmarks or app libraries only when the import marked it 'loses data', so the run confirmation names it first. This rule's paths were not recognized as reaching them; report the rule's name with -BugReport. | Fettle's own check |
 | `guardrail-refused`: Fettle's guardrails refused part of the item | text matching `refused by guardrails`, `protected package` or `is a system package`; a `refused` count | This is deliberate: Fettle will not touch that location or package. If you think it should be allowed, report it with .\Fettle.ps1 -BugReport. | Fettle's own check |
 | `explorer-not-restarted`: Explorer did not restart | text matching `Explorer did not restart` | Press Ctrl+Shift+Esc, choose Run new task, enter explorer.exe and leave 'Create this task with administrative privileges' unticked; or sign out and back in. | Fettle's own check |
 | `journal-missing`: That run has no undo journal | text matching `no journal\.json` | Point -Restore at the folder of a run that changed something (its name contains -run). Analyze runs change nothing, so they have no journal. | Fettle's own check |
 
-#### Found by -Doctor (20)
+#### Found by -Doctor (7)
 
 Conditions `-Doctor` reports before anything runs.
 
@@ -1217,7 +1278,7 @@ Read the folder before you share it.
 | Opera | Crash reports | `browser.opera.crash` | 7 SP1 and later | safe |  |  | frees space | community |
 | Opera GX | Crash reports | `browser.operagx.crash` | 7 SP1 and later | safe |  |  | frees space | community |
 
-### Applications (8)
+### Applications (19)
 
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
@@ -1229,6 +1290,17 @@ Read the folder before you share it.
 | Developer caches | pip download cache | `app.dev.pip` | 7 SP1 and later | low |  |  | frees space | verified |
 | Developer caches | NuGet HTTP and plug-in caches | `app.dev.nuget` | 7 SP1 and later | low |  |  | frees space | verified |
 | Developer caches | Go build cache | `app.dev.gobuild` | 7 SP1 and later | low |  |  | frees space | verified |
+| 7-Zip | 7-Zip folder, archive and extraction history | `app.7zip.history` | 7 SP1 and later | low |  |  | none | verified |
+| WinRAR | WinRAR archive and dialog history | `app.winrar.history` | 7 SP1 and later | low |  |  | none | community |
+| PuTTY | PuTTY recent sessions | `app.putty.history` | 7 SP1 and later | low |  |  | none | verified |
+| WinSCP | WinSCP history and remote folder cache | `app.winscp.history` | 7 SP1 and later | low |  |  | none | verified |
+| FileZilla | FileZilla Quickconnect history (dataloss) | `app.filezilla.recent` | 7 SP1 and later | moderate |  |  | none | verified |
+| Everything | Everything search and run history | `app.everything.history` | 7 SP1 and later | low |  |  | none | verified |
+| MPC-HC | MPC-HC recent files and resume positions | `app.mpchc.history` | 7 SP1 and later | low |  |  | none | verified |
+| MPC-BE | MPC-BE recent files, resume positions and last folders | `app.mpcbe.history` | 7 SP1 and later | low |  |  | none | verified |
+| GIMP | GIMP action search history | `app.gimp.history` | 7 SP1 and later | low |  |  | none | verified |
+| JetBrains | JetBrains IDE recent projects | `app.jetbrains.recent` | 7 SP1 and later | moderate |  |  | none | verified |
+| Adobe Acrobat | Adobe Acrobat and Reader recent files | `app.acrobat.recent` | 7 SP1 and later | low |  |  | none | community |
 
 ### Network (12)
 
@@ -1606,15 +1678,29 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://devblogs.microsoft.com/powershell/powershell-7-coming-to-windows/
 - https://devolutions.net/blog/using-rdp-without-leaving-traces-the-mstsc-public-mode/
 - https://docs.bleachbit.org/cml/cleanerml.html
+- https://docs.gimp.org/3.0/en/gimp-prefs-help.html
 - https://docs.npmjs.com/cli/v10/commands/npm-cache
+- https://github.com/Aleksoid1978/MPC-BE/blob/master/src/DSUtil/Profile.cpp
+- https://github.com/Aleksoid1978/MPC-BE/blob/master/src/apps/mplayerc/MainFrm.cpp
+- https://github.com/Aleksoid1978/MPC-BE/tree/master/src/apps/mplayerc
 - https://github.com/DisplayXR/displayxr-runtime/pull/1793
+- https://github.com/GNOME/gimp/tree/master/app
+- https://github.com/JetBrains/intellij-community/blob/master/platform/platform-impl/src/com/intellij/ide/RecentProjectsManagerBase.kt
 - https://github.com/MoscaDotTo/Winapp2
 - https://github.com/Raphire/Win11Debloat
 - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/process_creation/proc_creation_win_csc_susp_dynamic_compilation.yml
 - https://github.com/The-Virtual-Desktop-Team/Virtual-Desktop-Optimization-Tool
 - https://github.com/bleachbit/bleachbit
+- https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/AppSettings.cpp
+- https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/Profile.cpp
+- https://github.com/clsid2/mpc-hc/blob/develop/src/mpc-hc/mplayerc.cpp
 - https://github.com/golang/go/blob/master/src/cmd/go/internal/cache/default.go
 - https://github.com/hiratinspace/ScreenTail/pull/251
+- https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ZipRegistry.cpp
+- https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/ViewSettings.cpp
+- https://github.com/ip7z/7zip/tree/main/CPP/7zip/UI/FileManager
+- https://github.com/keydet89/RegRipper3.0/blob/master/plugins/adobe.pl
+- https://github.com/winscp/winscp/tree/master/source
 - https://learn.microsoft.com/cs-cz/windows-hardware/drivers/ddi/wdm/nf-wdm-iochecklinkshareaccess
 - https://learn.microsoft.com/defender-endpoint/controlled-folders
 - https://learn.microsoft.com/defender-endpoint/troubleshoot-service-startup-problems
@@ -1758,6 +1844,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/windows/win32/appxpkg/troubleshooting
 - https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation
 - https://lightrun.com/answers/powershell-powershell-surprising-behavior-of--array-subexpression-operator-with-arrayscollections-created-with-new-o
+- https://manpages.debian.org/trixie/filezilla-common/fzdefaults.xml.5.en.html
 - https://microsoft.github.io/MIDI/kb/mmcss-task-settings/
 - https://msdn.microsoft.com/en-us/library/aa384138(v=vs.85
 - https://msdn.microsoft.com/en-us/library/ff469516.aspx
@@ -1769,6 +1856,9 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://plaso.readthedocs.io/en/stable/_modules/plaso/parsers/winreg_plugins/networks.html
 - https://research.splunk.com/endpoint/5f8671b6-07a7-425d-b3da-c39a53f2a6ae/
 - https://seclists.org/fulldisclosure/2025/Jun/13
+- https://sources.debian.org/src/filezilla/3.72.1-1/src/
+- https://sources.debian.org/src/putty/0.83-3/windows/jump-list.c
+- https://sources.debian.org/src/putty/0.83-3/windows/storage.c
 - https://support.brave.app/hc/en-us/articles/360039248271
 - https://support.microsoft.com/en-gb/windows/use-network-reset-c9131aa0-7463-427b-a13e-4a61c50708ef
 - https://support.microsoft.com/en-us/help/2860880
@@ -1806,14 +1896,22 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://technet.microsoft.com/library/dd744582(v=ws.10
 - https://technet.microsoft.com/library/hh824822.aspx
 - https://technet.microsoft.com/library/hh831536.aspx
+- https://techshelps.github.io/WinRAR/html/HELPGeneralSettings.htm
 - https://techtarget.com/searchenterprisedesktop/blog/Windows-Enterprise-Desktop/Second-Reboot-Fixes-DISM-StartComponentCleanup-Error-6824
 - https://thehackernews.com/2025/05/asus-patches-driverhub-rce-flaws.html
+- https://winreg-kb.readthedocs.io/en/latest/sources/application-keys/WinRAR.html
+- https://winscp.net/eng/docs/config
+- https://winscp.net/eng/docs/ui_cleanup
+- https://www.adobe.com/devnet-docs/acrobatetk/tools/AdminGuide/preferences.html
+- https://www.adobe.com/devnet-docs/acrobatetk/tools/PrefRef/Windows/AVGeneral.html
 - https://www.crowdstrike.com/en-us/blog/windows-restart-manager-part-1/
 - https://www.crowdstrike.com/en-us/blog/windows-restart-manager-part-2/
+- https://www.csis.com/csis-tech-blog/acrobat-reader-connector-icons
 - https://www.dell.com/support/kbdoc/000186019
 - https://www.ghacks.net/?p=205071
 - https://www.helpnetsecurity.com/2026/06/26/microsoft-windows-10-free-security-updates-esu-program/
 - https://www.hexacorn.com/blog/?p=5992
+- https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html
 - https://www.levelblue.com/blogs/spiderlabs-blog/windows-search-index-the-forensic-artifact-youve-been-searching-for/
 - https://www.microsoft.com/en-us/security/blog/2024/05/15/threat-actors-misusing-quick-assist-in-social-engineering-attacks-leading-to-ransomware/
 - https://www.microsoft.com/en-us/windows/extended-security-updates
@@ -1821,4 +1919,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://www.sans.org/white-papers/33659/
 - https://www.tweakhound.com/BadTweaks_pdfback/The%20Memory-Optimization%20Hoax%20_%20IT%20Pro.pdf
 - https://www.verboon.info/2011/11/new-defrag-options-in-windows-8/
+- https://www.voidtools.com/support/everything/options/
+- https://www.voidtools.com/support/everything/run_history/
+- https://www.voidtools.com/support/everything/search_history/
 - https://www.zerodayinitiative.com/blog/2022/3/16/abusing-arbitrary-file-deletes-to-escalate-privilege-and-other-great-tricks
