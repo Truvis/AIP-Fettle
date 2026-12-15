@@ -2,6 +2,16 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.6.0
+
+Fettle cleans, resets and debloats; it no longer hardens Windows. The `Security: hardening` category and its 12
+items, the `hardening` preset, and `-Doctor`'s security posture and persistence checks with their 13 known issues
+are gone; `-Preset hardening` now stops with exit code 2. The catalog has 435 items in 14 categories and the table
+59 known issues. The registry deny list still refuses any value that weakens security, `-Doctor` still names the
+antivirus, and `-Restore` still undoes a 1.4 to 1.5.3 run that applied a hardening item. 1.5.3's `-Doctor` and
+`-BugReport` have now run on Windows: the bug report's redaction held, and under PowerShell 7.7 with `-NoRelaunch`
+the restore point query is refused (W8). (REFERENCE.md 9.10 and 9.11)
+
 ## 1.5.3
 
 The first version that works on Windows. On a Windows 11 PC, 1.5.2's `-SelfTest` and `-Analyze` stopped with
