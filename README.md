@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.8.2 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+Version 1.8.3 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
 
 ![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
 
@@ -60,7 +60,9 @@ their settings, favorites and saved sessions alone. Each app has its own group u
 closes these apps: an item waits until you close its app. Where the history sits inside the app's settings file,
 Fettle edits that file in place: it removes only the history entries, refuses a file it cannot read exactly, keeps
 a backup for `-Restore` and checks the result. Apps whose history shares a file or database with your work or your
-library, such as VS Code, Sublime Text, the Store Media Player and SumatraPDF, are not offered.
+library, such as VS Code, Sublime Text, the Store Media Player and SumatraPDF, are not offered. Sixteen of these
+apps were installed on the Windows test PC: thirteen were used until they wrote their own history, and three got
+entries written in their own format. Fettle cleared it, and each app still started normally (REFERENCE.md 9.16).
 [docs/research](docs/research/README.md) notes 11 and 12 say where 39 apps keep their history.
 
 **It shows only what applies to the PC it runs on.** An item is hidden when Microsoft documents it for another
@@ -86,7 +88,7 @@ value is already set. The window says how many items apply and why the rest are 
 - **Honest about risk.** Items are rated safe, low, moderate or high. Items that destroy forensic evidence are
   skipped unless you explicitly acknowledge them, and 38 items are mapped to MITRE ATT&CK so defenders know what
   they overlap with.
-- **Tells you how to fix a failure.** 62 known issues (DISM waiting for a restart, apps Windows refuses to remove,
+- **Tells you how to fix a failure.** 63 known issues (DISM waiting for a restart, apps Windows refuses to remove,
   files in use, access denied and more) are matched against every failed, partial or skipped item, and each match
   prints its fix.
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
@@ -122,9 +124,10 @@ many files and how much space, and the log underneath records every step.
 ### Checking the PC first
 
 `-Doctor` changes nothing. It checks the conditions behind Fettle's known problems and prints a fix for each
-warning or failure. Here it found no restore points, so it says how to turn System Protection on.
+warning or failure. Here it found no restore points, so it says how to turn System Protection on, and little free
+space on C:, so it says how to free some.
 
-![Windows PowerShell running Fettle.ps1 -Doctor: the catalog loads 455 items, Fettle's version and SHA-256, the Windows build, then a list of checks, all OK except a warning that no restore points exist, with its fix](docs/images/doctor.png)
+![Windows PowerShell running Fettle.ps1 -Doctor: the catalog loads 455 items, Fettle's version and SHA-256, the Windows build, then a list of checks, all OK except two warnings, each with its fix: no restore points exist, and C: is 8% free](docs/images/doctor.png)
 
 ### What the catalog covers
 
@@ -158,10 +161,10 @@ warning or failure. Here it found no restore points, so it says how to turn Syst
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.8.2, in Git Bash on the Windows test
+The four checks in `dev/` run without PowerShell. This is their real output for 1.8.3, in Git Bash on the Windows test
 PC; the table under [Development](#development) says what each one checks.
 
-![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 753 of 753 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 245 of 246 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 245 of 246 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
 ## Quick start
 
@@ -363,7 +366,7 @@ A cleanup tool does several things an intruder also does. Fettle is built so you
 
 ## When something goes wrong
 
-A failed, partial or skipped item that matches one of the 62 known issues gets a `fix:` line in the console, the
+A failed, partial or skipped item that matches one of the 63 known issues gets a `fix:` line in the console, the
 window, `fettle.log` and `report.json`. `-Doctor` checks the PC for those conditions before anything runs. An
 unexpected error writes a crash log to `%LOCALAPPDATA%\Fettle\crash`.
 
@@ -376,7 +379,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.8.2): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.8.3): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -395,9 +398,9 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.8.2 |
+| Tool | What it does | Result for 1.8.3 |
 |---|---|---|
-| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 753/753 corpus cases pass |
+| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 761/761 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
 | `mutation_lint.py` | Plants 246 bugs, one at a time, and checks that the right check catches each (a few minutes) | 245/246 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
