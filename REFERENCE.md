@@ -1,6 +1,6 @@
 # Fettle reference: cleaning, resetting, wiping and debloating Windows 7 SP1, 8.1, 10 and 11
 
-Research companion to Fettle 1.8.2, current as of 2026-12-15. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
+Research companion to Fettle 1.8.3, current as of 2026-12-16. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
 
 **Claim tags.** `[VERIFIED: url]` was checked against a primary or authoritative source during this work. `[INFERENCE: basis]` is reasoned from verified facts. `[ASSUMPTION: basis]` is taken as true without verification. `[SPECULATION]` has no support beyond judgment. The catalog carries a matching `evidence` field per item: `verified` (primary source, usually Microsoft), `inference`, or `community` (used by BleachBit, winapp2 or Win11Debloat but not documented by Microsoft). Current split: 447 items: 144 verified, 24 inference, 279 community.
 
@@ -363,7 +363,7 @@ Building that rule properly (corpus, positive and negative cases, platform schem
 
 What was run, in a Linux sandbox without PowerShell:
 
-- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 455 items in 14 categories; 62 known issues; reference corpus 753/753 pass; 0 error(s), 0 warning(s). It checks:
+- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 455 items in 14 categories; 63 known issues; reference corpus 761/761 pass; 0 error(s), 0 warning(s). It checks:
   - schema and enums;
   - that every file action passes the guardrails;
   - that pre-checked items are low risk and reversible, and the cleanup presets contain no removals;
@@ -414,6 +414,7 @@ What was run, in a Linux sandbox without PowerShell:
 - **1.8.0** (section 9.13): 12 text codec, 21 INI, 17 JSON and 23 XML path cases, 13 journal cases for `appfile` entries, 3 fix-hint cases and 12 in-place fixture cases with 13 files (corpus `appFileCases`) pass against the Python reference and the engine. Eight new catalog mutants (an in-place edit whose app may be closed, a wildcard or a path outside the profile, an XML path outside the grammar, a `keepIf` without its note, a removed section where only a key should go, a JSON key left out, the wrong hive value) and nine new logic mutants (an encoding guessed instead of refused, NUL characters kept, `refuseKeys` or duplicate sections ignored, non-string JSON values accepted, a trailing comma accepted, `//` accepted, any item's files restorable, item ids not checked) each fail the check that names them. The static check also requires that the app hive helper imports only `RegLoadAppKeyW` with `REG_PROCESS_APPKEY`, that `appfile` journal entries carry a SHA-256, and that an in-place edit holds the file alone, checks its final path and backs it up before it writes (F7); five static mutants (another import, no `REG_PROCESS_APPKEY`, an `appfile` entry without its hash, the file shared while it is written, the write moved above the backup) each fail it. Mutation results: 45/45, 112/113, 74/74, 9/9 and 2/2 (W5).
 - **1.8.1** (section 9.14): static rule P3, no assignment to a script parameter through `$script:`, reports line 10053 of the 1.8.0 file and nothing in 1.8.1; one new static mutant puts the old assignment back and is caught. Mutation results: 45/45, 112/113, 75/75, 9/9, 2/2 (W5).
 - **1.8.2** (section 9.15): static rule P4, a checkbox handles `Checked` and `Unchecked` and not `Click`, reports the three `Click` handlers of the 1.8.1 file and nothing in 1.8.2; two new static mutants put a `Click` handler back and are caught. Five new `-SelfTest` checks toggle tree checkboxes through UI Automation; with the 1.8.1 handlers all five fail. Mutation results: 45/45, 112/113, 77/77, 9/9, 2/2 (W5).
+- **1.8.3** (section 9.16): app history fixtures for Audacity 4 (three file entries and an `Audacity4.ini` in-place edit), WinRAR's `LastFolder`, the MPC-HC and MPC-BE playlists and IrfanView's `OpenDir`, and a fix-hint case for `app-file-history-elsewhere`. Mutation results: 45/45, 112/113, 77/77, 9/9, 2/2 (W5).
 - **winapp2 import profile:** the table in section 2, from the 4,068-entry upstream file.
 
 What was **not** run, up to 1.5.2: any PowerShell. Section 9.10 records the first runs on Windows, for 1.5.3. PowerShell 7.7.0 was downloaded from the official GitHub release, and its SHA-256 matched the release's `hashes.sha256`. Executing it in this sandbox was blocked by the environment's safety policy in the first review and again in the second, and the later reviews, 1.4's included, respected that block rather than work around it. In 1.5.1, installing a PowerShell grammar to parse the file here was blocked by the same policy, and was not retried either. So the engine, GUI, handlers and tests have only been statically checked, and the relevance logic has been checked through its Python mirror and the shared corpus. The test suite is built into the file: `.\Fettle.ps1 -SelfTest` runs it in the current host without relaunching. Parts 1 to 6 need no Windows (including every pure relevance case) and also run under `pwsh` on macOS or Linux; part 7 exercises the file engine, registry deletes and their undo, the relevance probes against real folders, registry keys and the task scheduler, the GUI XAML, WScript.Shell shortcuts, the providers, `-Doctor` and a bug report built from a fake run folder on Windows. For 1.4 it also swaps a junction in under SafeFs, replays a journal and then one whose backup was changed, checks permissions on System32 and a temp folder, and holds a protected folder while trying to rename it and the folder above it. Before using `-Run` on a machine you care about, follow the order in section 11.1: `-Doctor`, then `-SelfTest` (on a Windows 10 and a Windows 11 machine, under Windows PowerShell 5.1 and PowerShell 7, and on Windows 8.1 and Windows 7 SP1 with WMF 5.1 if you will use it there), then `-Analyze`, then one category at a time in a VM.
@@ -961,6 +962,83 @@ Nothing was run; the window was closed.
 | Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
 | `-SelfTest` | 1394 passed, 0 failed, in both; the winapp2 parity section skipped, as before |
 
+### 9.16 Fettle 1.8.3: app history on real apps
+
+Sections 9.12 and 9.13 built the app history items from source code, documentation and fixtures, with none of the apps installed. With the owner's go-ahead, the test PC (Windows 11 Enterprise, build 26300) then got 15 apps from winget, each a silent machine-wide install: 7-Zip 26.06, VLC 3.0.24, Notepad++ 8.9.9.1, WinRAR 7.23 (evaluation), PuTTY 0.85, WinSCP 6.7.2, Everything 1.4.1.1032, IrfanView 4.76, MPC-HC 2.8.6, MPC-BE 1.9.3, Audacity 4.0.2, HandBrake 1.11.2, XnView MP 1.12.3, GIMP 3.2.8 and LibreOffice 26.8.3. The Store Notepad (11.2609) was already there.
+
+**How each app was tested.** A script used the app the way a person would, so that the app wrote its own history: it opened a test file (a sound, an image, a text, an RTF document or an archive, all in one test folder), played or showed it, and closed the app through its window. Then `-Analyze` and `-Run` of the app's item alone, a look at the history and at the file's shape (sections, keys and bytes; the XML and JSON still parse), a restart of the app, a normal close and a last look. Afterwards, every file under `%APPDATA%` and `%LOCALAPPDATA%` changed that day was searched for the test folder's name.
+
+**Results.**
+
+| App | History the app wrote | After the run | Restart |
+|---|---|---|---|
+| VLC 3.0.24 | `[RecentsMRL]` and the file dialog's folder in `vlc-qt-interface.ini` | gone; 4 sections and 13 keys became 3 and 10, the window geometry stayed | normal, empty list |
+| 7-Zip 26.06 | `FolderHistory`, `PanelPath0`, `PanelPath1` | gone | normal; the values written again, empty |
+| Notepad++ 8.9.9.1 | the file, in `config.xml`'s `History`, once its tab was closed before exit | gone; the XML parses (68 elements, then 67) | normal, empty list |
+| WinRAR 7.23 | `ArcHistory`; `General\LastFolder` | `ArcHistory` gone; `LastFolder` left (changed in 1.8.3) | normal; it opened the test folder again |
+| PuTTY 0.85 | `Recent sessions` under `Jumplist`, after a saved session was opened with `-load` | gone; the saved session stayed | normal |
+| IrfanView 4.76 | `[RecentFiles]`; `[Open] OpenDir` | the 15 recent file keys gone; `OpenDir` left (changed in 1.8.3) | normal |
+| MPC-HC 2.8.6 | `MediaHistory`, after a 30-second clip played (a 2-second clip left none); `default.mpcpl` | `MediaHistory` gone; `default.mpcpl` left (changed in 1.8.3) | normal |
+| MPC-BE 1.9.3 | `history.mpc_lst`; `Default.mpcpl` | the history and the three folder values gone; `Default.mpcpl` left (changed in 1.8.3) | normal |
+| XnView MP 1.12.3 | `[Start] RecentFiles` in `xnview.ini` | gone (518 keys, then 516) | normal |
+| GIMP 3.2.8 | its entry in `recently-used.xbel`; `action-history` | both gone | normal (it took 57 seconds to open an image) |
+| LibreOffice 26.8.3 | two history entries in `registrymodifications.xcu` | gone (460 items, then 458; it parses) | normal; no history written back |
+| Store Notepad 11.2609 | `RecentFiles` in its app hive, once a file opened from File > Open had its tab closed; a file opened from the command line was not listed | gone; the other 8 values stayed | normal, empty list |
+| Audacity 4.0.2 | `recent_files.json`; `paths\lastSavedProjectsPath` in `Audacity4.ini`, once a project was saved | not covered: the item knew only Audacity 3's `audacity.cfg` (changed in 1.8.3) | |
+
+Three apps got their history written in their own format, because the script could not make them write it:
+
+| App | Why | Entries | Result |
+|---|---|---|---|
+| WinSCP 6.7.2 | real history needs a server | `History`, `HistoryParams`, `CDCache` and the `JumpList` value, in its registry layout | gone; the 173 `Interface` values stayed; WinSCP started and closed normally |
+| HandBrake 1.11.2 | a question about update checks at start, which the script could not answer, kept it from its file dialog | `mruFileScanMru` and `mruFileSaveMru` in `settings.json` | emptied; 86 keys, the file parses; HandBrake started normally |
+| Everything 1.4.1.1032 | its search history is off by default, and opening a result from the script did not run it | `Run History.csv` | gone; `Everything.ini` stayed |
+
+Not installed, with files and keys written in each app's layout and removed afterwards: Total Commander (its start screen asks for a numbered button to be pressed, which the script does not do), FileZilla (not in winget), Adobe Acrobat Reader (its licence has to be accepted in the app), a JetBrains IDE (about 1 GB) and Microsoft Office. Each item removed what it should and kept the rest. A `wincmd.ini` whose `[LeftHistory]` holds `RedirectSection` was refused and left unchanged. pip 26.2.2's download cache (`app.dev.pip`) lost its 15 files (2.6 MB), and pip still worked.
+
+**While the app runs.** With VLC open, `-Analyze` reported the item done, with the note "vlc is running; a run skips this item until you close it" in `report.json`, and `-Run` skipped it ("vlc is running (close it first; Fettle never closes it for this item)") and left VLC running. LibreOffice was skipped the same way.
+
+**Left on purpose.**
+
+- Notepad++'s `session.xml` and the Store Notepad's `TabState`: a file still open when the app closes is reopened from there, and both also hold unsaved tabs.
+- Audacity 4's `[ActiveProjects]` in `Audacity4.ini`: the projects to recover after a crash. Audacity 4's logs also name the files it opened.
+- XnView MP's `XnView.db`: its catalog, which records the files it showed, and also holds ratings and tags.
+- The Store Notepad keeps its Open dialog's history in its package hive (`SystemAppData\Helium\User.dat`), which `exp.dialogmru` does not reach (9.13).
+
+**Windows' own traces.** The tests also left Windows' Recent items, jump lists and Open and Save dialog history, and a GIMP thumbnail: GTK keeps thumbnails in `INetCache\thumbnails` on Windows. `-Analyze` of `exp.recentdocs` (12 files, 19 values), `exp.jumplists` (22 files), `exp.dialogmru` (6 values) and `sys.inetcache` (5 files) found them. They were not run: they would clear the test account's real history.
+
+**Changes in 1.8.3.**
+
+- `app.audacity.history` covers Audacity 4: it deletes `%LOCALAPPDATA%\Audacity\Audacity4\recent_files.json`, removes `paths\lastSavedProjectsPath` from `[application]` in `%APPDATA%\Audacity\Audacity4.ini`, and also waits for `Audacity4.exe` to close. Audacity 4 has no `recent_files.json` until a project is saved, so a missing one is a state it knows. The file name was also found in the program itself; the Open recent list is in Audacity 4's manual.
+- `app.winrar.history` removes `HKCU\Software\WinRAR\General\LastFolder`, the folder WinRAR opens at start. The other values in `General` stay.
+- `app.irfanview.history` removes `[Open] OpenDir`, the folder its Open dialog starts in.
+- `app.mpchc.history` and `app.mpcbe.history` delete the playlist the player saves when it closes and shows again at start (`default.mpcpl`, `Default.mpcpl`), which lists what was last played. The 1.7.0 fixtures kept it as "the saved playlist"; the owner chose to clear it, and the descriptions say so. A playlist saved anywhere else stays.
+- A refusal for `refuse-key` has its own known issue, `app-file-history-elsewhere`: nothing is wrong, the app keeps that history in another file. It used to fall under `app-file-left`, whose fix suggests a bug report.
+- The notes of the items checked here name the version and this section. Audacity 3, Total Commander, FileZilla, Acrobat and the JetBrains IDEs are still not checked against real installs.
+
+**After the change**, on the same apps, with the first round's history still there:
+
+| Item | Before | After the run | Restart and close |
+|---|---|---|---|
+| WinRAR | `LastFolder` held the test folder | gone; one value left in `General` | WinRAR started in its working folder and saved that as `LastFolder` |
+| IrfanView | `[Open] OpenDir` held the test folder | gone, the header stayed (882 bytes, then 800) | normal; not written again |
+| MPC-HC | `default.mpcpl` listed the test sound | gone | an empty playlist (16 bytes) written at exit |
+| MPC-BE | `Default.mpcpl` listed it | gone | an empty playlist (40 bytes) written at exit |
+| Audacity 4 | `recent_files.json` listed the saved project; `lastSavedProjectsPath` held its folder | both gone; the three `[ActiveProjects]` entries stayed (800 bytes, then 740) | the Home tab's recent projects empty; neither written again |
+
+**Results.**
+
+| Check | Result |
+|---|---|
+| Catalog | 455 items in 14 categories; 63 known issues (30 verified, 6 inference, 27 Fettle's own checks) |
+| `lint_catalog.py` | 0 errors, 0 warnings; 761/761 corpus cases |
+| `ps_static_check.py`, `ps_audit.py` | 0 errors; 51 review notes, unchanged |
+| `mutation_lint.py` | 245/246 (W5) |
+| Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
+| `-SelfTest` | 1401 passed, 0 failed, in both; the winapp2 parity section skipped, as before |
+
+Not tested: the Teams, OneDrive, npm, NuGet and Go items, and the window's Run, Undo and Bug report buttons.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
@@ -1091,7 +1169,7 @@ Exit codes are 0 for success; 1 for failed or partial items, a failed self-test 
 
 ### 11.2 Known issues and fixes
 
-Fettle 1.8.0 carries 62 known issues (30 verified, 6 inference, 26 Fettle's own checks). After each item that failed, finished partly or was skipped, Fettle takes the first issue in the table's order that matches the item's message. An issue can match:
+Fettle 1.8.3 carries 63 known issues (30 verified, 6 inference, 27 Fettle's own checks). After each item that failed, finished partly or was skipped, Fettle takes the first issue in the table's order that matches the item's message. An issue can match:
 
 - an HRESULT written in hex;
 - an exit code written in decimal after words such as "exit code";
@@ -1173,7 +1251,8 @@ Matched after each item that failed, finished partly or was skipped; the fix is 
 | `journal-not-trusted`: The protected undo journal can be changed by other accounts | text matching `so the undo journal in it is not trusted` | Something changed the permissions on HKLM\SOFTWARE\Fettle. Find out what, reset them (SYSTEM and Administrators full control, Users read), or undo the run by hand from the exports in its registry folder. | Fettle's own check |
 | `backup-changed`: A backup changed after the run | text matching `was changed after the run` | Fettle does not restore from a backup whose SHA-256 differs from the one it recorded. Find out what changed it before restoring that file by hand. | Fettle's own check |
 | `winapp2-app-data`: A winapp2 rule reached app data it was not marked for, and Fettle left it | text matching `refused winapp2-app-data` | Nothing to fix: the rest of the rule ran. A winapp2 rule may delete unsaved work, captures, bookmarks or app libraries only when the import marked it 'loses data', so the run confirmation names it first. This rule's paths were not recognized as reaching them; report the rule's name with -BugReport. | Fettle's own check |
-| `app-file-left`: An app's settings file was not as expected, and Fettle left it | text matching `refused` and one of the in-place edit reasons (9.13), then `: `. The reasons are listed under in-place edits in REFERENCE.md. | Nothing changed in that file: Fettle edits an app's settings file only when it reads exactly as expected. A read-only file stays; clear its read-only attribute to have it edited. For any other reason (the word after 'refused'), report it with .\Fettle.ps1 -BugReport, which names the reason, not what the file holds. | Fettle's own check |
+| `app-file-history-elsewhere`: The app keeps that history in another file, so Fettle left it | text matching `refused refuse-key: `. The keys that mean this are the item's refuseKeys; Total Commander's RedirectSection=<file> moves a section's entries to that file. | Nothing changed, and nothing is wrong: the app keeps that history in another file, which a key in this settings file names (Total Commander's RedirectSection). Fettle edits only the files the item lists, so it left both. Clear the history in the app itself. | Fettle's own check |
+| `app-file-left`: An app's settings file was not as expected, and Fettle left it | text matching `refused` and one of the in-place edit reasons (9.13) other than `refuse-key`, then `: `. The reasons are listed under in-place edits in REFERENCE.md. | Nothing changed in that file: Fettle edits an app's settings file only when it reads exactly as expected. A read-only file stays; clear its read-only attribute to have it edited. For any other reason (the word after 'refused'), report it with .\Fettle.ps1 -BugReport, which names the reason, not what the file holds. | Fettle's own check |
 | `guardrail-refused`: Fettle's guardrails refused part of the item | text matching `refused by guardrails`, `protected package` or `is a system package`; a `refused` count | This is deliberate: Fettle will not touch that location or package. If you think it should be allowed, report it with .\Fettle.ps1 -BugReport. | Fettle's own check |
 | `explorer-not-restarted`: Explorer did not restart | text matching `Explorer did not restart` | Press Ctrl+Shift+Esc, choose Run new task, enter explorer.exe and leave 'Create this task with administrative privileges' unticked; or sign out and back in. | Fettle's own check |
 | `journal-missing`: That run has no undo journal | text matching `no journal\.json` | Point -Restore at the folder of a run that changed something (its name contains -run). Analyze runs change nothing, so they have no journal. | Fettle's own check |

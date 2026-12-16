@@ -2,6 +2,15 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.8.3
+
+App history checked against real apps: 15 were installed on the test PC and used until they wrote their history,
+and Fettle cleared it. Fixes from that: `app.audacity.history` covers Audacity 4 (its `recent_files.json` and the
+folder it last saved a project to); WinRAR's last folder, IrfanView's Open dialog folder and the playlist MPC-HC and
+MPC-BE reopen at start are removed too. A history section that Total Commander moves to another file gets its own
+fix note (`app-file-history-elsewhere`) instead of a suggestion to file a bug report. Item notes name the version
+each app was checked on. (REFERENCE.md 9.16)
+
 ## 1.8.2
 
 The window's checkboxes work with a screen reader. "Show items that do not apply here" and the tree's boxes acted
