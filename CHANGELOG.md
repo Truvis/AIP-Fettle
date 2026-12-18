@@ -2,6 +2,18 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.10.0
+
+The window shows how much disk space each part of the list would free, and what the selection would free. A new
+**Measure space** button, beside Re-check this PC, dry-runs every item the list shows that Fettle can measure,
+without changing the selection; each section, category and group then shows its size. On the test PC it measured
+53 items in about 22 seconds. The bottom bar shows the selection's total beside Analyze, as "At least" while a
+selected item is not measured or cannot be measured beforehand: Disk Cleanup, and removing apps, Windows features
+and shadow copies, free space that is counted only when they run. Analyze updates the sizes of what it measured, a
+run forgets the sizes of what it freed, and a new file age in Settings clears them all. The run confirmation gives
+the total. `-Analyze` and `-Run` log the space by category, and `report.json` gains `categories`, the items and bytes
+of each. (REFERENCE.md 9.18)
+
 ## 1.9.0
 
 The window's tree has two sections at the top: File cleanup (temp files, caches, logs, and the history Windows,
