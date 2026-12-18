@@ -1132,6 +1132,42 @@ Not tested for the third request: the download through a proxy or with no networ
 
 Not tested: a run of the new selections; the window's Run, Undo and Bug report buttons; a Windows contrast theme (the self-test checks the Contrast brushes); display scaling other than 100%; and Restart as administrator with a theme.
 
+### 9.18 Fettle 1.10.0: space by category and the selection's total
+
+The owner asked to see how much disk space each category uses, and a total of how much a run would save.
+
+**Changes.**
+
+- **Where a size comes from.** Fettle measures what an item would free with its own dry run, Analyze, so a size counts only what a run would delete: files older than the file age, outside the exclusions and within the guardrails. No second way of counting was added. Analyze can measure an item that has a `files` action or one of six handlers whose dry run counts bytes: Chromium, Firefox, the Delivery Optimization cache, the Recycle Bin, event logs and old driver packages (`Test-FettleSizable`). In the built-in catalog that is 109 of the 455 items, 48 of the 286 marked `perf: space`, and every winapp2 rule. The rest cannot be measured beforehand. Disk Cleanup works out its sizes only when it runs, and removing an app, a capability, a feature, OneDrive or shadow copies frees space that Fettle does not count. Those items show no size rather than a guess.
+- **Measure space**, beside Re-check this PC, runs Analyze on every item the list shows that can be measured: it applies to this PC and is within Max risk and the filter. The selection does not change. Like Analyze, it changes nothing, writes its log and `report.json` in an `analyze` run folder, and stops at Cancel after the current item.
+- **Headers.** Each section, category, group and letter group shows after its count what the measured items under it would free, in the theme's info blue (`Fe.Info`, which already reaches 4.5 to 1 in every theme). Its tooltip says how many of its items were measured. An item row opened after a measure shows "3.79 GB to free, as last measured".
+- **The total.** The bottom bar, beside Analyze, shows what the selection would free: "3.86 GB to free"; "At least 3.86 GB to free" while a selected item is not measured yet or cannot be measured; "Space not measured yet" before a measure; and "Nothing to free" when the measured items found nothing. Its tooltip counts each kind. The run confirmation adds the total, "as last measured".
+- **Keeping sizes current.** Analyze and Measure space keep the size of each measurable item that finished done or partial, and forget the size of one that was skipped or failed. A run forgets the sizes of the items it ran, and Measure space then finds what is left. A new file age in Settings clears every size, because it changes what counts. Sizes last until the window closes.
+- **Command line and report.** After the summary, `-Analyze` logs "Space to free by category" and `-Run` "Space freed by category", for each category with something in it. `report.json` gains `categories`: each category's items and bytes, in catalog order.
+- `-SelfTest` checks which items can be measured, and that the list of handlers is the list whose code counts bytes in a dry run. It also checks the space by category and the four wordings of the total. In the window it checks a header's size before and after a measure, the total as an app joins the selection, the row of an item opened after a measure, and that a run and a failed Analyze forget sizes.
+- `ps_audit.py` reads a variable's type by its name across the file, so a `HashSet` named `$ids` in the new code made it report the `List` of the same name in `Add-FettleTreeItems` as a leak. The new variable has its own name, and the review notes stay at 50.
+- The README's window images are captures of 1.10.0, with a new one of Measure space; the Settings image stays the 1.9.0 one, since the dialog has not changed. A capture showed a long status line running into the new total, so the total has a margin on its left too.
+
+**Tested on the test PC**, without elevation:
+
+- With the Safe cleanup preset selected, the bottom bar said "Space not measured yet". Measure space took about 22 seconds for 53 items and found 3.94 GB. File cleanup showed 3.93 GB: System cleanup 3.80 GB (Temporary files 3.80 GB, Caches 4.8 MB, Recycle Bin 0 B), Browsers 130.5 MB, Privacy: Explorer & shell 128 KB, and Logs, dumps & diagnostics and Applications 2 KB each. OS cleanup showed 7.1 MB, all in Repair & reset. Disk Cleanup and the categories whose items need an administrator showed no size.
+- For the 12 selected items the bottom bar then said "At least 3.86 GB to free": the preset includes Disk Cleanup handlers. Select all made it "At least 3.94 GB to free" for 253 items, and Select preset brought it back.
+- `-Analyze -Preset safe` in Windows PowerShell 5.1: 19 items and 3.86 GB in 20 seconds, the log line "Space to free by category: System cleanup 3.80 GB; Browsers 66.1 MB", and `categories` in `report.json` listing System cleanup, Browsers and Network.
+
+Not tested: Measure space elevated, where the items that need an administrator would be measured too; Measure space with the community rules shown; a run followed by Measure space.
+
+**Results.**
+
+| Check | Result |
+|---|---|
+| Catalog | 455 items in 14 categories and 3 sections; 63 known issues (unchanged) |
+| `lint_catalog.py` | 0 errors, 0 warnings; 761/761 corpus cases |
+| `ps_static_check.py`, `ps_audit.py` | 0 errors; 50 review notes |
+| `theme_check.py` | 0 findings |
+| `mutation_lint.py` | 261/262; the one left is `lm_literal_case_sensitive`, as before |
+| Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
+| `-SelfTest` | 1493 passed, 0 failed, in both, the winapp2 parity section skipped; with the downloaded file and its profile, 1498 passed and none skipped |
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
