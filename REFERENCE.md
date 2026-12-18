@@ -1,6 +1,6 @@
 # Fettle reference: cleaning, resetting, wiping and debloating Windows 7 SP1, 8.1, 10 and 11
 
-Research companion to Fettle 1.9.0, current as of 2026-12-17. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
+Research companion to Fettle 1.10.1, current as of 2026-12-18. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
 
 **Claim tags.** `[VERIFIED: url]` was checked against a primary or authoritative source during this work. `[INFERENCE: basis]` is reasoned from verified facts. `[ASSUMPTION: basis]` is taken as true without verification. `[SPECULATION]` has no support beyond judgment. The catalog carries a matching `evidence` field per item: `verified` (primary source, usually Microsoft), `inference`, or `community` (used by BleachBit, winapp2 or Win11Debloat but not documented by Microsoft). Current split: 447 items: 144 verified, 24 inference, 279 community.
 
@@ -1167,6 +1167,48 @@ Not tested: Measure space elevated, where the items that need an administrator w
 | `mutation_lint.py` | 261/262; the one left is `lm_literal_case_sensitive`, as before |
 | Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
 | `-SelfTest` | 1493 passed, 0 failed, in both, the winapp2 parity section skipped; with the downloaded file and its profile, 1498 passed and none skipped |
+
+### 9.19 Fettle 1.10.1: official sources only
+
+The owner asked to remove the source links that do not go to Microsoft's documentation, and to find official documentation and locations to link instead. They chose to keep Microsoft's pages, the maker's own pages for the app or device an item is about, and MITRE ATT&CK; to keep an item that no official page documents, working as before, without a link; and to change the items' sources and the known issues' sources, not this document's text.
+
+**Changes.**
+
+- **What counts as official.** Microsoft's sites: Learn, Support, www.microsoft.com, the developer blogs, the Security Response Center, and Tech Community blog articles. The maker's own site for the app or device an item is about: its help, support, documentation or newsroom pages. And MITRE ATT&CK. Microsoft Q&A answers and Tech Community discussions are forums, though Microsoft hosts them, so they do not count. Neither do code repositories (Microsoft's own Virtual Desktop Optimization Tool included), other cleaners (BleachBit, Win11Debloat), forums, blogs, news sites, CVE databases, or Debian's source browser.
+- **The catalog.** 382 of the 840 links went, and 168 items had none left. Four research passes looked for each of those in Microsoft's documentation and the maker's; every page proposed was fetched and its text checked against the item. 139 items gained an official link, 188 links in all, so the catalog has 646 links on 426 of its 455 items: 488 to Microsoft, 147 to 48 maker sites, 11 to ATT&CK.
+- **The page must name the item.** It must name the app, file, registry key or feature an item clears or removes. A general page does not count: HP's article on bloatware and Samsung's on installing and uninstalling apps name none of the apps that cited them, and Opera's GX Cleaner page is marketing, so they were left out. A maker's page that names only the app's settings or data folder counts when no page names the file: FileZilla's FAQ, XnView's FAQ and HandBrake's troubleshooting page.
+- **No official page.** 29 items: eleven Explorer and shell items (the address bar history, the other Explorer MRU lists, Shellbags, MUICache, the notification area icon cache, the Start menu layout, taskbar pins, the notification history database, network connection history, the recent files of Paint, WordPad and Media Player, and broken shortcuts); nine HP Store apps, Acer Registration, Samsung Welcome and Samsung Flux, and the Booking.com shortcut app; 7-Zip, MPC-HC and MPC-BE, whose projects publish no documentation outside their code; Brave's session files; and Internet Explorer's compatibility and feed caches. Microsoft once documented the notification area icon cache (KB 945011) and the broken-shortcut cleanup (KB 978980); both pages are retired. Of the 29, 22 are rated community, 4 inference and 3 verified: the 7-Zip, MPC-HC and MPC-BE items were checked on real installs (9.16).
+- **The details pane.** An item with no official page says so under Sources: "No official page documents this item", then what it rests on, by its evidence: community research, Fettle's check on a real install, or how Windows and the app work. Evidence ratings are unchanged: they say how a claim was established, not where its link points.
+- **Items found at run time.** Startup entries have no source, as before, and now show that text. Apps found on the PC link Microsoft's `Remove-AppxPackage` page. Community rules keep the winapp2 project's page, which its CC BY-SA 4.0 licence asks for.
+- **Known issues.** Five links went: a Microsoft Q&A answer and a Tech Community thread, TechTarget, CrowdStrike and the Zero Day Initiative. Four Microsoft pages replaced them: DISM's servicing limitations and the system error code for 6824 (`pending-restart`), Restart Manager's `RmShutdown` (`locking-app-not-closable`), and the Security Response Center's RedirectionGuard article, which describes this exact case, a SYSTEM service's temp-folder delete redirected into System32 by a junction (`delete-redirected`). Every known issue still has a source. No Microsoft page backs the advice to restart a second time right after a cumulative update; the issue is rated inference, as before.
+- **Notes corrected.** The Store reset's note said no Microsoft page documents `wsreset`; Microsoft Support does, on two pages that are now its sources, so the note is gone. Norton's removal tool is now called the Norton 360 Remover.
+- **The lint.** `lint_catalog.py` accepts an item with no source and refuses any source that is not official: a Microsoft site (not Q&A answers or Tech Community discussions), ATT&CK, or a maker's site on its list. A maker's site joins the list by hand, once its page has been checked. It refuses a source listed twice, applies the same rule to the known issues, and prints how many items have no official page. `mutation_lint.py` gains three mutants: a code repository and a Microsoft Q&A answer as an item's source, and a third-party blog as a known issue's.
+- `-SelfTest` checks the three wordings of the no-source text, and that no built-in item cites code hosting or a forum.
+- The catalog's date is 2026-12-18. The README's window images are captures of 1.10.1; the VLC item in the apps image shows its new link.
+- This document's text and Appendix B are unchanged. They record the research, community sources included, and each claim still names where it came from.
+
+**Links kept with a caveat.**
+
+- The Run dialog history cites ATT&CK T1204.004 in its v17 edition, the only one that names the RunMRU key.
+- UserAssist, the Open dialog's recent files and jump lists cite Microsoft's policy pages for the same history; the pages do not name the registry keys or files Fettle clears.
+- The GPU shader caches cite NVIDIA's, AMD's and Intel's pages, which name the cache but not its folder.
+- The WinINet cache cites Microsoft's description of the cache, which uses the Windows 7 folder; no page says plainly that INetCache is its home from Windows 8.
+- Three package names were matched to their apps by name alone: ASUS ScreenPadMaster (ScreenXpert), the LG Monitor App and MSI's Business Center (MSI Center Pro).
+- `locking-app-not-closable` says Restart Manager ends a service even when its stop fails; `RmShutdown` says a service that does not respond is forced to shut down after 20 seconds.
+
+**Tested on the test PC**, without elevation: in the window, Shellbags shows the no-source text under Sources; VLC shows the VideoLAN wiki page and the current user temp folder its Microsoft page; Analyze on the Safe cleanup preset and Measure space found 3.86 GB and 3.94 GB, as in 1.10.0.
+
+**Results.**
+
+| Check | Result |
+|---|---|
+| Catalog | 455 items in 14 categories and 3 sections; 63 known issues (unchanged); 29 items with no official page |
+| `lint_catalog.py` | 0 errors, 0 warnings; 761/761 corpus cases |
+| `ps_static_check.py`, `ps_audit.py` | 0 errors; 50 review notes |
+| `theme_check.py` | 0 findings |
+| `mutation_lint.py` | 264/265; the one left is `lm_literal_case_sensitive`, as before |
+| Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
+| `-SelfTest` | 1495 passed, 0 failed, in both, the winapp2 parity section skipped; with the downloaded file and its profile, 1500 passed and none skipped |
 
 ## 10. Relevance: what Fettle shows on a given PC
 
