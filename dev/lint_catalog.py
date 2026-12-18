@@ -56,6 +56,13 @@ HANDLERS = {'DeliveryOptimizationCache', 'RecycleBin', 'WindowsUpdateReset', 'Ev
             'BitLockerWipeFreeSpace', 'ReregisterApps', 'OneDriveUninstall', 'DiskScan', 'BrokenShortcuts'}
 SYSTEM_TOOLS = {'certutil.exe', 'dism.exe', 'netsh.exe', 'nbtstat.exe', 'netcfg.exe', 'powercfg.exe', 'compact.exe',
                 'sfc.exe', 'lodctr.exe', 'wsreset.exe', 'klist.exe'}
+# 1.9.0: categories Fettle.ps1 adds at run time, which the catalog's sections may list, and the text in Fettle.ps1 that
+# adds each (so a rename there fails the lint).
+WINAPP2_CATEGORIES = ('winapp2: Web browsers', 'winapp2: Applications', 'winapp2: Internet', 'winapp2: Multimedia',
+                      'winapp2: Utilities', 'winapp2: Games', 'winapp2: Windows', 'winapp2: Other')
+RUNTIME_CATEGORIES = {'Startup apps': "foreach ($c in @('Startup apps'))",
+                      **{c: "$script:Winapp2Categories = @(" + ', '.join(f"'{x}'" for x in WINAPP2_CATEGORIES) + ")"
+                         for c in WINAPP2_CATEGORIES}}
 # Mirror of $script:FettleSystemValueAllow: the only values allowed under a RegDeny root (with allowSystemKey).
 SYSTEM_VALUE_ALLOW = {('hklm\\system\\currentcontrolset\\control\\session manager\\memory management', 'clearpagefileatshutdown')}
 # Only SYSTEM and Administrators can write these per-user policy trees.
@@ -794,6 +801,38 @@ def main():
             for ch, name in DASHES.items():
                 if ch in s:
                     err(f'{iid}{p}: contains an {name} (house style)')
+
+    # 3a. sections (1.9.0): the window's top level. Every category, and every category Fettle adds at run time, sits
+    #     in exactly one section; a section lists only those.
+    secs = doc.get('sections')
+    if not isinstance(secs, list) or not secs:
+        err('sections must be a non-empty list')
+        secs = []
+    src = embed.read_text(ps1)
+    for c, needle in RUNTIME_CATEGORIES.items():
+        if needle not in src:
+            err(f'run-time category {c!r}: Fettle.ps1 no longer adds it with {needle!r}')
+    in_section = {}
+    for s in secs:
+        name = s.get('name') if isinstance(s, dict) else None
+        if (not isinstance(s, dict) or not name or set(s) != {'name', 'description', 'categories'}
+                or not isinstance(s['description'], str) or not s['description']
+                or not isinstance(s['categories'], list) or not s['categories']):
+            err(f'section {name!r}: needs exactly a name, a description and a non-empty categories list')
+            continue
+        for ch, what in (('\u2014', 'em dash'), ('\u2013', 'en dash')):
+            if ch in name + s['description']:
+                err(f'section {name!r}: contains an {what} (house style)')
+        for c in s['categories']:
+            if c not in cats and c not in RUNTIME_CATEGORIES:
+                err(f'section {name!r} lists unknown category {c!r}')
+            elif c in in_section:
+                err(f'category {c!r} is in two sections, {in_section[c]!r} and {name!r}')
+            else:
+                in_section[c] = name
+    for c in list(cats) + list(RUNTIME_CATEGORIES):
+        if c not in in_section:
+            err(f'category {c!r} is in no section')
 
     # 3. presets and protected list
     idset = set(ids)

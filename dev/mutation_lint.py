@@ -253,6 +253,19 @@ def m_app_hive_wrong_value(d):
     item(d, 'app.notepad.recent')['actions'][0]['names'] = ['RecentFilesEnabled']
 
 
+def m_section_misses_category(d):
+    d['sections'][1]['categories'].remove('Wipe')
+
+
+def m_section_category_twice(d):
+    d['sections'][1]['categories'].append('Browsers')
+
+
+def m_section_unknown_category(d):
+    cats = d['sections'][1]['categories']
+    cats[cats.index('Startup apps')] = 'Startup app'
+
+
 # Catalog mutants: (function that breaks one rule in a copy of the catalog, text the lint
 # must print). Each function's name says what it breaks.
 MUTANTS = [
@@ -301,6 +314,9 @@ MUTANTS = [
     (m_app_file_takes_whole_section, 'appFileCases app.vlc.history: %APPDATA%\\vlc\\vlc-qt-interface.ini does not end as after'),
     (m_app_file_json_misses_key, 'appFileCases app.handbrake.history: %APPDATA%\\HandBrake\\settings.json does not end as after'),
     (m_app_hive_wrong_value, 'appFileCases app.notepad.recent: gone must be exactly the values the action names'),
+    (m_section_misses_category, "category 'Wipe' is in no section"),
+    (m_section_category_twice, "category 'Browsers' is in two sections"),
+    (m_section_unknown_category, "section 'OS cleanup' lists unknown category 'Startup app'"),
 ]
 
 
@@ -1576,8 +1592,8 @@ STATIC_MUTANTS = [
      "known issue 'pending-reboot'"),
     ('doctor-only issue never reported', lambda t: _sub_all(t, " -Issue 'controlled-folder-access'", ''),
      "known issue 'controlled-folder-access' (phase doctor) is never named"),
-    ('a mode left out of the exclusivity check', lambda t: _sub_once(t, ", $Doctor.IsPresent, $BugReport.IsPresent)", ", $Doctor.IsPresent)"),
-     '-BugReport is missing from $modes'),
+    ('a mode left out of the exclusivity check', lambda t: _sub_once(t, ", $BugReport.IsPresent, $About.IsPresent)", ", $BugReport.IsPresent)"),
+     '-About is missing from $modes'),
     # 1.4 review findings: each rule must notice its fix being undone
     ('files engine deletes by path again', lambda t: _sub_once(t, '[Fettle.SafeFs]::Delete($full, $rootFinal, $false, $false)', '[Fettle.SafeFs]::Delete($full, $null, $false, $false)'),
      'F1: Invoke-FettleFilesInRoot must delete files through'),
@@ -1683,8 +1699,14 @@ STATIC_MUTANTS = [
     # P4 (1.8.2): checkboxes back on Click, which a UI Automation toggle does not raise.
     ('show-all box on Click', lambda t: _sub_once(t, '    $ui.ChkShowAll.Add_Checked({ Update-FettleTree })', '    $ui.ChkShowAll.Add_Click({ Update-FettleTree })'),
      'P4: $ui.ChkShowAll is a CheckBox'),
-    ('tree checkboxes on Click', lambda t: _sub_once(t, '    $Cb.Add_Checked($h)', '    $Cb.Add_Click($h)'),
+    ('tree checkboxes on Click', lambda t: _sub_once(t, '    $Cb.Add_Checked($script:FettleTreeCheckHandler)', '    $Cb.Add_Click($script:FettleTreeCheckHandler)'),
      'P4: $Cb is a CheckBox'),
+    # N1 (1.9.0): the winapp2.ini download over plain HTTP, and a network call outside it.
+    ('winapp2.ini downloaded over http', lambda t: _sub_once(t, "$script:FettleWinapp2Url = 'https://", "$script:FettleWinapp2Url = 'http://"),
+     'N1: $script:FettleWinapp2Url'),
+    ('a network call outside the winapp2 download', lambda t: _sub_once(t, '    $info = [pscustomobject]@{ Exists = $false; Version = \'\'; Entries = 0; Date = $null }\r\n',
+                                                                       '    $info = [pscustomobject]@{ Exists = $false; Version = \'\'; Entries = 0; Date = $null }\r\n    $null = Invoke-RestMethod $Path\r\n'),
+     'N1: Invoke-RestMethod outside Save-FettleWinapp2Download'),
     # 1.8.0: the app hive helper, the appfile journal entry and the in-place write.
     ('app hive helper imports another function', lambda t: _sub_once(t, 'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);',
                                                                      'private static extern int RegLoadAppKey(string file, out SafeRegistryHandle key, int sam, int options, int reserved);\r\n        [DllImport("advapi32.dll")] private static extern int RegSaveKeyW(SafeRegistryHandle key, string file, IntPtr sa);'),
@@ -1698,6 +1720,33 @@ STATIC_MUTANTS = [
      'F7: Invoke-FettleAppFile'),
     ('in-place edit writes before its backup', lambda t: _move_line(t, '        Write-FettleStreamBytes $fs $r.Bytes\r\n', '        if ($Analyze) { $Stats.Changed += $r.Count; Add-FettleMessage $Stats "${leaf}: $what"; return }\r\n'),
      'F7: Invoke-FettleAppFile'),
+    # 1.9.0: themes, the logo, Settings and About (dev/theme_check.py and dev/logo.py, through the static check).
+    ('grey text too light in the Light theme', lambda t: _sub_once(t, "    'Muted|#595959|", "    'Muted|#A0A0A0|"),
+     'T3 Light: '),
+    ('a theme key the table lacks', lambda t: _sub_once(t, "$n.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted')",
+                                                        "$n.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Grey')"),
+     'T4 the script uses Fe.Grey, which the theme table lacks'),
+    ('a theme colour nobody uses', lambda t: _sub_once(t, "$name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.NA')",
+                                                       "$name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted')"),
+     'T4 the theme table has NA, which the script never uses'),
+    ('a theme row one value short', lambda t: _sub_once(t, "    'CloseFg|#FFFFFF|", "    'CloseFg|"),
+     "T1 theme table row 'CloseFg' has 9 values, not 10"),
+    ('a colour of its own in the window code', lambda t: _sub_once(t, "$status.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted'); ",
+                                                                   "$status.Foreground = '#666666'; "),
+     'T5 the window code names the colour'),
+    ('a named colour in the window XAML', lambda t: _sub_once(t, 'x:Name="TxtRelevance" VerticalAlignment="Center" Foreground="{DynamicResource Fe.Muted}"',
+                                                              'x:Name="TxtRelevance" VerticalAlignment="Center" Foreground="Gray"'),
+     'T5 the window code sets Foreground="Gray"'),
+    ('Contrast offered on the command line', lambda t: _sub_once(t, "'Starship', 'Phosphor')][string]$Theme", "'Starship', 'Phosphor', 'Contrast')][string]$Theme"),
+     'T6 the -Theme parameter must offer Auto and every theme but Contrast'),
+    ('the logo outline edited by hand', lambda t: re.sub(r"(\$script:FettleLogoPath = 'F1 M)(\d)", lambda m: m.group(1) + str((int(m.group(2)) + 1) % 10), t, count=1),
+     'logo: $script:FettleLogoPath or $script:FettleLogoIco is not what dev/logo.py draws'),
+    ('a Settings control renamed', lambda t: _sub_once(t, 'x:Name="TxtAge"', 'x:Name="TxtAgeHours"'),
+     'Settings element TxtAge is looked up but not named in its XAML'),
+    ('#Requires straight above the help block', lambda t: _sub_once(t, '#Requires -Version 5.1\r\n\r\n<#', '#Requires -Version 5.1\r\n<#'),
+     'a comment line sits directly above the help block'),
+    ('a window without the frame of its title bar', lambda t: _sub_once(t, '<!--FE-FRAME-TAIL-->\r\n</Window>', '</Window>'),
+     'GUI main window: the window definition lacks <!--FE-FRAME-TAIL-->'),
 ]
 
 

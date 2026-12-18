@@ -168,6 +168,8 @@ def check_root(ctx, root, recurse, patterns, origin='catalog', allow_protected_r
                allow_system_path=False):
     """Return None if the action root is allowed, else a reason code string."""
     r = norm(root)
+    if r is None:
+        return 'bad-path'
     # 1. deny zones (system internals)
     if any(is_under(r, z) for z in ctx.deny_zones()):
         if origin == 'winapp2':

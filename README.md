@@ -1,15 +1,36 @@
-# Fettle
+# <img src="docs/images/logo.svg" alt="" width="40" height="40"> Fettle
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.8.3 · Windows PowerShell 5.1 · no installer, no dependencies, nothing sent anywhere · MIT licence
+Version 1.9.0 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
-![The Fettle window with the Safe cleanup preset selected, System cleanup expanded and the details of the current user temp folder item on the right](docs/images/window-start.png)
+![The Fettle window in its Light theme, not elevated, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; the tree's two sections, File cleanup and OS cleanup, with System cleanup expanded; the details of the current user temp folder item on the right; and at the bottom only the status, Analyze, Run selected and Cancel](docs/images/window-start.png)
 
 <sub>Captured on Windows 11; see [About the screenshots](#about-the-screenshots).</sub>
 
+## Run it now
+
+Paste this line into PowerShell (Windows PowerShell or PowerShell 7). It downloads `Fettle.ps1` from `main` into
+`%LOCALAPPDATA%\Fettle`, checks it against `SHA256SUMS`, and opens the window only if it matches. Nothing on the PC
+changes until you press **Run selected**, and **Analyze (dry run)** shows first what a run would do. For the system
+items, run it in an elevated PowerShell or use **Restart as administrator** in the window.
+
+```powershell
+$d="$env:LOCALAPPDATA\Fettle"; $u='https://raw.githubusercontent.com/Truvis/AIP-Fettle/main'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $null=md $d -Force; iwr "$u/Fettle.ps1" -OutFile "$d\Fettle.ps1" -UseBasicParsing; if ((Get-FileHash "$d\Fettle.ps1").Hash -eq (iwr "$u/SHA256SUMS" -UseBasicParsing).Content.Split(' ')[0]) { powershell -NoProfile -ExecutionPolicy Bypass -File "$d\Fettle.ps1" } else { Write-Warning 'Fettle.ps1 does not match SHA256SUMS; not started' }
+```
+
+The same copy from the command line, here a dry run of the Safe cleanup preset that changes nothing:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Fettle\Fettle.ps1" -Analyze -Preset safe
+```
+
+The hash check catches a broken download; both files come from this repository, so it does not prove who published
+them. [Quick start](#quick-start) does the same by hand and suggests a safe order.
+
 ## Contents
 
+- [Run it now](#run-it-now)
 - [What it does](#what-it-does)
 - [Why use Fettle](#why-use-fettle)
 - [Screenshots](#screenshots)
@@ -31,6 +52,11 @@ and AI settings. Everything it can do is an **item** in the catalog embedded in 
 categories. Each item records its risk, what it touches, whether it needs elevation, the Windows versions it was
 checked for, and the sources behind it.
 
+In the window the categories sit in two sections. **File cleanup** holds the first six: temp files, caches, logs,
+and the history Windows, browsers and apps keep. **OS cleanup** holds the other eight: network and system repair,
+storage, and removing apps, features, services and startup entries. A third section, **Community rules**, holds the
+`winapp2.ini` rules when Settings shows them (below).
+
 | Category | Items | What is in it |
 |---|---:|---|
 | System cleanup | 26 | Temporary files, Disk Cleanup handlers, caches, Recycle Bin |
@@ -49,9 +75,17 @@ checked for, and the sources behind it.
 | Debloat: Ads, AI & telemetry | 49 | Suggestions and sponsored apps, Search, AI and widgets, telemetry, browser and Office policies |
 
 At start-up Fettle also offers your enabled startup apps, enabled scheduled tasks outside `\Microsoft\`, and Store
-apps the catalog does not describe. With `-Winapp2` it imports the community `winapp2.ini` cleaning rules, under
-stricter guardrails than its own items. A rule that would also delete unsaved work, bookmarks or an app's library
-is marked high risk and "loses data", so Fettle names it before the run.
+apps the catalog does not describe.
+
+**Community rules.** Settings can download `winapp2.ini`, the community cleaning rules that CCleaner and BleachBit
+can also use, and show them in a third section: 4,068 rules for the caches, logs and history of other apps. They are
+sorted by kind (Web browsers, Applications, Internet, Multimedia, Utilities, Games, Windows), then by app, and a long
+list is split by first letter. Only the rules for apps found on this PC are listed (113 on the test PC); **Show items
+that do not apply here** lists them all. Fettle downloads the file only when you ask, checks that it is whole before
+it replaces the copy it has, and remembers whether you want the rules shown. `-Winapp2 <path>` uses a copy of your
+own instead. The rules run under stricter guardrails than Fettle's own items, and a rule that would also delete
+unsaved work (Office's AutoRecover copies among them), bookmarks or an app's library is marked high risk and "loses
+data", so Fettle names it before the run.
 
 **App history.** Twenty items, all off by default, clear the recent-file and history lists that 7-Zip, WinRAR,
 PuTTY, WinSCP, FileZilla, Everything, MPC-HC, MPC-BE, GIMP, the JetBrains IDEs, Adobe Acrobat, VLC, Notepad++,
@@ -93,8 +127,8 @@ value is already set. The window says how many items apply and why the rest are 
   prints its fix.
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
-- **Tested against a reference.** A Python reference implementation and a shared corpus of 753 test cases hold the
-  PowerShell engine to the same answers, and a mutation test plants 246 bugs to prove the checks catch them.
+- **Tested against a reference.** A Python reference implementation and a shared corpus of 761 test cases hold the
+  PowerShell engine to the same answers, and a mutation test plants 262 bugs to prove the checks catch them.
 
 ## Screenshots
 
@@ -103,31 +137,62 @@ value is already set. The window says how many items apply and why the rest are 
 Typing in **Filter** expands every match. The details pane shows the item's risk, flags (here `forensic` and
 `irreversible` in red), the ATT&CK technique it overlaps with, what it does, and its sources.
 
-![The Fettle window filtered on "event log", showing the Clear event logs item marked high risk, admin, irreversible and forensic, mapped to ATT&CK T1070.001](docs/images/window-forensic.png)
+![The Fettle window filtered on "event log": File cleanup, Logs, dumps & diagnostics and Event logs open on two items, and the Clear event logs item selected, marked high risk, admin, irreversible and forensic, mapped to ATT&CK T1070.001](docs/images/window-forensic.png)
 
 ### App history: one group per app
 
 With **Show items that do not apply here** ticked, every item appears, and the ones that do not apply are greyed
 with the reason. Each app whose history Fettle clears has its own group under Applications. The VLC item says
-which entries it removes from VLC's settings file and what stays, that it waits while VLC runs, and that it does
-not apply here because VLC is not installed.
+which entries it removes from VLC's settings file and what stays, and that a run skips it while VLC is open.
 
-![The Fettle window with hidden items shown: Applications lists one group per app, from Microsoft Teams to Notepad++, and the VLC recent media item is selected, greyed as not installed, with its details on the right](docs/images/window-apps.png)
+![The Fettle window with hidden items shown: Applications lists one group per app, from Microsoft Teams to VLC, and the VLC recent media item is selected, with its details on the right](docs/images/window-apps.png)
+
+### Community rules from winapp2.ini
+
+With the community rules shown in Settings, the third section lists the `winapp2.ini` rules for apps found on this
+PC, by kind and then by app. The details pane shows each rule's file rules in plain words and names its source. A
+rule that would also delete unsaved work is high risk and marked `dataloss`, and the run confirmation names it.
+
+![The Fettle window with the Community rules section open below File cleanup and OS cleanup: Web browsers with 23 rules and Applications with 14, open on the Adobe group and the rules for Claude, GIMP, HandBrake, LibreOffice, Microsoft Office, OneDrive, To Do and Notepad++. The Notepad++ backups and unsaved files rule is selected and marked high risk and dataloss, and its details say it also deletes Notepad++ unsaved files and that the run confirmation names it](docs/images/window-winapp2.png)
 
 ### A dry run
 
 **Analyze (dry run)** walks the selected items and changes nothing. Each item shows what a run would do, here how
-many files and how much space, and the log underneath records every step.
+many files and how much space, and the log underneath records every step. This window was not elevated, so the
+items that need an administrator were skipped, and each item that could not read everything names its fix.
 
-![The Fettle window after Analyze on the Safe cleanup preset: each item shows its result, the current user temp folder 7524 files and 4.14 GB, and the log lists 12 items and 4.38 GB in total](docs/images/window-analyze.png)
+![The Fettle window after Analyze on the Safe cleanup preset, not elevated: each item shows its result, the current user temp folder 8213 files and 4.84 GB with 14 files denied and the fix, the Windows temp folder skipped because it needs elevation, and the log lists 12 items and 4.91 GB in total](docs/images/window-analyze.png)
+
+### Settings and About
+
+The options for a run sit in **Settings**, out of the way of the item list: the safety copies made before a run,
+what to do with programs and files in use, the file age to keep, the scope of app removal, the community rules, and
+the theme. The Settings button's tooltip lists the current choices. **About** shows the version, the SHA-256 of the
+file to compare with `SHA256SUMS`, where Fettle keeps its files, the everyday command lines and the licence, and
+copies it all for a bug report, with the profile paths written as `%LOCALAPPDATA%` and `%USERPROFILE%`.
+
+<p>
+<img src="docs/images/settings.png" width="44%" alt="The Settings dialog in the Light theme: Safety copies before a run (restore point, registry backup, event log archive, all ticked), Programs and files in use (close running apps, ask programs holding files to close, and delete files in use at the next restart, greyed because the window is not elevated), Files and apps (keep files newer than 24 hours, remove apps for all users and new users), Community rules (winapp2.ini) with its box ticked, downloaded 2026-12-17, version 261121, 4,068 rules, and Download latest, Appearance (theme Light), and OK and Cancel">
+<img src="docs/images/about.png" width="54%" alt="The About Fettle dialog: the broom logo, version 1.9.0, Copyright 2026 TRUValue Information Security, the MIT licence, links to the project and its issues, and a text box with the catalog, the SHA-256, the folders written with %LOCALAPPDATA%, the settings file and the community rules file, PowerShell and Windows, the theme, the everyday command lines and the licence, with Copy and Close buttons">
+</p>
+
+### Themes
+
+Nine themes, all with the same layout. Light, Sand and Ocean are light; Graphite, Midnight, Forest, Cyberpunk,
+Starship and Phosphor are dark, with a dark title bar Fettle draws itself. By default Fettle follows Windows: Light
+or Graphite as the Windows app mode is set, and the colours of the Windows contrast theme when one is on. Pick a
+theme in Settings (it shows at once; Cancel puts the old one back) or start with `-Theme <name>`. In every theme,
+text meets the WCAG 2.2 contrast of 4.5 to 1, and icons, outlines and the focus ring 3 to 1.
+
+![The Fettle main window in each of the nine themes, in three rows: Light, Graphite and Sand; Ocean, Midnight and Forest; Cyberpunk, Starship and Phosphor. Each shows the same tree and details, with the current user temp folder item selected](docs/images/themes.png)
 
 ### Checking the PC first
 
 `-Doctor` changes nothing. It checks the conditions behind Fettle's known problems and prints a fix for each
-warning or failure. Here it found no restore points, so it says how to turn System Protection on, and little free
-space on C:, so it says how to free some.
+warning or failure. Here it runs without elevation, so it says how to run it as administrator, and it finds little
+free space on C:, so it says how to free some.
 
-![Windows PowerShell running Fettle.ps1 -Doctor: the catalog loads 455 items, Fettle's version and SHA-256, the Windows build, then a list of checks, all OK except two warnings, each with its fix: no restore points exist, and C: is 8% free](docs/images/doctor.png)
+![Windows PowerShell running Fettle.ps1 -Doctor: the catalog loads 455 items, Fettle's version and SHA-256, the Windows build, then a list of checks, all OK except two warnings, each with its fix: not running as administrator, and C: is 8% free](docs/images/doctor.png)
 
 ### What the catalog covers
 
@@ -161,10 +226,10 @@ space on C:, so it says how to free some.
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.8.3, in Git Bash on the Windows test
+The four checks in `dev/` run without PowerShell. This is their real output for 1.9.0, in Git Bash on the Windows test
 PC; the table under [Development](#development) says what each one checks.
 
-![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 51 review notes and no errors; mutation_lint 245 of 246 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 261 of 262 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
 ## Quick start
 
@@ -173,7 +238,17 @@ Windows 7 SP1 and 8.1 need Windows Management Framework 5.1 installed first. Use
 (64-bit on 64-bit Windows) in FullLanguage mode. Most system items need an elevated PowerShell; per-user items work
 without one. Started from PowerShell 7, Fettle relaunches itself in Windows PowerShell 5.1 when it is installed.
 
-**1. Get it.** Clone the repository, or download `Fettle.ps1` and `SHA256SUMS`.
+**The quickest way** is the one line under [Run it now](#run-it-now). That copy stays in `%LOCALAPPDATA%\Fettle`.
+To run the doctor, or any step below, from it, give its full path:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Fettle\Fettle.ps1" -Doctor
+```
+
+The steps below do the same by hand, from a clone or a download.
+
+**1. Get it.** Clone the repository, download `Fettle.ps1` and `SHA256SUMS`, or download a version's zip from
+[Releases](https://github.com/Truvis/AIP-Fettle/releases), which holds both with the licence and the docs.
 
 ```powershell
 git clone https://github.com/Truvis/AIP-Fettle.git
@@ -223,17 +298,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Fettle.ps1
 
 | Area | What it is for |
 |---|---|
-| **Banner** (top, only when needed) | Not elevated, elevated as another account, a managed PC, Windows without security updates or a pending restart. **Restart as administrator** relaunches Fettle elevated. |
+| **Header** | The logo, the version, the number of items and the Windows build, and the commands that are not about the selection: **Settings**, **Undo a run...** (`-Restore`), **Run folder** (every run's logs and backups), **Report a bug...** (`-BugReport`) and **About**. |
+| **Banner** (only when needed) | Not elevated, elevated as another account, a managed PC, Windows without security updates or a pending restart. **Restart as administrator** relaunches Fettle elevated. |
 | **Preset**, **Select preset** | Replaces the selection with a named preset (see the table below), within the **Max risk** limit. |
 | **Filter** | Shows items whose name, id, group, category or description contains the text, with every match expanded. |
 | **Max risk** | Hides items riskier than safe, low, moderate or high. |
+| **Select all**, **Clear selection** | Select all selects every item the tree shows that applies to this PC, within Max risk and the filter; with Max risk at high it includes high-risk items. Clear selection selects nothing. The count beside them says how many are selected. |
 | **Show items that do not apply here** | Shows hidden items greyed out, each with the reason it does not apply. **Re-check this PC** runs detection again. |
-| **Tree** (left) | Category, then group, then item. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. Category and group boxes select everything under them. Every box also works with the keyboard (space bar) and with a screen reader. |
+| **Tree** (left) | Sections, then category, then group, then item. **File cleanup** holds temp files, caches, logs, and the history Windows, browsers and apps keep; **OS cleanup** holds network and system repair, storage, and removing apps, features, services and startup entries; **Community rules**, when Settings shows them, holds the `winapp2.ini` rules by kind and app, with a long list split by first letter. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. Section, category and group boxes select everything under them that applies here, within Max risk and the filter. Every box also works with the keyboard (space bar) and with a screen reader. |
 | **Details** (right) | The selected item's description and notes, badges, ATT&CK overlap, each action in plain words, its sources, and after a run its result and the fix for any known issue. |
-| **Log** (bottom) | The live log of the current analysis or run. |
-| **Options** | Restore point, registry backup, event log archive, closing apps, asking programs that hold files to close, deleting at restart, the file age to keep, and the scope of app removal. |
-| **Undo a previous run...**, **Open run folder**, **Report a bug...** | `-Restore`, the folder with every run's logs and backups, and `-BugReport`. |
-| **Analyze (dry run)**, **Run selected**, **Cancel** | A dry run; the real run, which first lists what cannot be undone and asks; and stopping after the current step. |
+| **Log** (under the tree) | The live log of the current analysis or run. |
+| **Bottom bar** | The status and the progress of the current analysis or run, then **Analyze (dry run)**, a dry run; **Run selected**, the real run, which first lists what cannot be undone and asks; and **Cancel**, which stops after the current step. |
+| **Settings** | The options for the next Analyze or Run: a restore point, the registry backup and the event log archive; closing running apps, asking programs that hold files to close, and deleting files still in use at the next restart (elevated only); the file age to keep and the scope of app removal; whether to show the `winapp2.ini` community rules, with **Download latest**; and the theme. They start from the command line switches each time the window opens, and the Settings button's tooltip lists them. Only the theme and whether to show the community rules are remembered, in `%LOCALAPPDATA%\Fettle\settings.json`; the downloaded rules are `%LOCALAPPDATA%\Fettle\winapp2.ini`. |
+| **About** | The version, the SHA-256 of `Fettle.ps1`, its folders, the settings file and the community rules file (downloaded or not), PowerShell and Windows, the theme, the everyday command lines, the copyright and the licence, with **Copy**. `-About` prints the same text. |
 
 ## Using the command line
 
@@ -253,6 +330,7 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 | `-SelfTest` | Runs the built-in tests; parts 1 to 6 also run under `pwsh` on macOS and Linux | No (temporary files and a throwaway HKCU key, both deleted; it creates `...\Fettle\runs` if missing, for the doctor's write check, and its log stays in `...\Fettle\selftest`) |
 | `-BugReport` | Packages the newest run, redacted, with the doctor results and a `BUG.md` | No |
 | `-ExportCatalog <file.csv>` | Writes every item to a CSV file | No |
+| `-About` | Prints the version, the SHA-256 of the file, its folders, the everyday command lines and the licence, as the window's About box shows them | No |
 
 ### Choosing items
 
@@ -284,10 +362,11 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 | `-CloseLockingApps` | Ask programs holding files to close, delete the files, then reopen the programs. Nothing is forced. |
 | `-DeleteAtRestart` | Elevated only: queue files still in use for deletion at the next restart, only where only administrators can write. |
 | `-NoRestorePoint`, `-NoRegistryBackup`, `-NoEventLogArchive` | Skip the restore point, the registry export or the event log archive. Not recommended. |
-| `-Winapp2 <path>` | Import a `winapp2.ini` as extra items. |
+| `-Winapp2 <path>` | Use this `winapp2.ini` for the community rules. With `-List`, `-Analyze` and `-Run` its rules are items in the categories `winapp2: Web browsers` to `winapp2: Other` (`-Category 'winapp2*'` selects them all); in the window it takes the place of the copy Settings downloads. |
 | `-CatalogPath <path>` | Use a catalog JSON file instead of the embedded one (still bound by every guardrail). |
 | `-LogRoot <folder>` | Where run folders go (default `%LOCALAPPDATA%\Fettle\runs`). |
 | `-Force`, `-Quiet`, `-NoRelaunch` | Skip the confirmation, print less, stay in PowerShell 7. |
+| `-Theme <name>` | The window only: `Auto` (follow Windows, the default), `Light`, `Graphite`, `Sand`, `Ocean`, `Midnight`, `Forest`, `Cyberpunk`, `Starship` or `Phosphor`. Without it the window uses the theme last picked in Settings. |
 
 ### Examples
 
@@ -319,7 +398,8 @@ error; 2 usage or precondition error.
 journaled), the output of each Windows tool it starts (`proc\`) and the backups its items need: registry exports,
 event log archives, the hosts file, Local Group Policy and moved shortcuts. `-Restore` writes `fettle.log` and the
 output of the tools it starts in a `<timestamp>-restore` folder. Self-test logs go to `...\Fettle\selftest`, crash
-logs to `...\Fettle\crash`, bug reports to `...\Fettle\bugreports`.
+logs to `...\Fettle\crash`, bug reports to `...\Fettle\bugreports`. The window keeps the theme and whether the
+community rules are shown in `...\Fettle\settings.json`, and the downloaded rules in `...\Fettle\winapp2.ini`.
 
 ## How it keeps you safe
 
@@ -379,7 +459,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.8.3): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.9.0): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -398,14 +478,17 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.8.3 |
+| Tool | What it does | Result for 1.9.0 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 761/761 corpus cases pass |
-| `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the window's control names, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
-| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 51 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 246 bugs, one at a time, and checks that the right check catches each (a few minutes) | 245/246 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
+| `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
+| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 50 review notes on possible output leaks |
+| `mutation_lint.py` | Plants 262 bugs, one at a time, and checks that the right check catches each (a few minutes) | 261/262 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
+| `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |
+| `logo.py` | Draws the logo: the outline and the icon in `Fettle.ps1` (`--write`) and `docs/images/logo.svg`. `ps_static_check.py` checks that `Fettle.ps1` holds what it draws | |
 | `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
+| `package.py` | Builds a release from a commit into `dist/`: `Fettle-<version>.zip` with `Fettle.ps1`, `SHA256SUMS`, the licence and the docs, its SHA-256, and the two files on their own. It refuses a commit whose `SHA256SUMS` does not match `Fettle.ps1`, or whose version is not the newest in `CHANGELOG.md` | |
 | `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |
 | `dotnet/` | Two optional .NET checks; the header of each file says how to build and run it | |
 
@@ -419,15 +502,19 @@ stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
 
 ## About the screenshots
 
-The window images are captures of Fettle 1.8.1 on the Windows 11 test PC (Enterprise, build 26300), in Windows
-PowerShell 5.1 run as administrator, at 100% display scaling. Each is Fettle's own window only. Its run folders
-were sent outside the user profile with `-LogRoot`, which is the path in the dry-run image. The counts, sizes and
-installed apps are that PC's. The `-Doctor` and development-check images are the real console output of the same
+The window images are captures of Fettle 1.9.0 on the Windows 11 test PC (Enterprise, build 26300), in Windows
+PowerShell 5.1 without elevation, at 100% display scaling, in the Light theme (`-Theme Light`) except the theme
+gallery, whose nine views were switched in Settings. Each is Fettle's own window only. Its run folders were sent
+outside the user profile with `-LogRoot`, which is the path in the dry-run image; the About image was taken
+without it, so it shows the default folder. The Community rules image was taken with the rules downloaded from
+Settings and shown; the others with them hidden. The counts, sizes and installed apps are that PC's. The `-Doctor` and development-check images are the real console output of the same
 PC, drawn as images with the colours the console prints. The catalog chart counts the embedded catalog.
 
 ## Third-party rules and licence
 
-`winapp2.ini` is CC BY-SA 4.0 ([MoscaDotTo/Winapp2](https://github.com/MoscaDotTo/Winapp2)) and is not included;
-point `-Winapp2` at your own copy.
+`winapp2.ini` is CC BY-SA 4.0 ([MoscaDotTo/Winapp2](https://github.com/MoscaDotTo/Winapp2)) and is not included in
+Fettle. When you ask, Settings downloads the project's base file (`Non-CCleaner/Winapp2.ini`, which the project
+offers to cleaners other than CCleaner, unchanged) from GitHub into `%LOCALAPPDATA%\Fettle\winapp2.ini`. That
+download is the only network request Fettle makes. `-Winapp2` takes a copy of your own.
 
 Fettle is released under the MIT licence; see [LICENSE](LICENSE).
