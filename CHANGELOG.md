@@ -2,6 +2,36 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.9.0
+
+The window's tree has two sections at the top: File cleanup (temp files, caches, logs, and the history Windows,
+browsers and apps keep) and OS cleanup (network and system repair, storage, and removing apps, features, services
+and startup entries). A section's box selects everything under it that applies here, and a new Select all button
+selects every item shown, within Max risk and the filter. The catalog's new `sections` list says which categories
+each section holds, and the lint checks that every category sits in exactly one. The README starts with a one-line
+command that downloads Fettle, checks it against `SHA256SUMS` and starts it. (REFERENCE.md 9.17)
+
+The window has a logo, nine themes and an About box, and its bottom bar holds only the status, progress, Analyze,
+Run selected and Cancel. The run options moved to a Settings dialog, which also picks the theme; the theme is
+remembered, in `%LOCALAPPDATA%\Fettle\settings.json`. The themes are Palisade's: Light, Sand and Ocean, and the dark
+Graphite, Midnight, Forest, Cyberpunk, Starship and Phosphor with a title bar Fettle draws itself; by default Fettle
+follows the Windows app mode and contrast theme. New switches: `-Theme` for the window, and `-About`, which prints
+the About text. A new check, `dev/theme_check.py`, holds every colour pair to its WCAG 2.2 contrast in every theme,
+and `dev/logo.py` draws the logo. `Get-Help .\Fettle.ps1` shows the help again: the `#Requires` line straight above it
+made PowerShell ignore the whole block. (REFERENCE.md 9.17)
+
+Settings can download the community `winapp2.ini` (the winapp2 project's base file, CC BY-SA 4.0) into
+`%LOCALAPPDATA%\Fettle` and show its 4,068 rules in a third section, Community rules, by kind (Web browsers,
+Applications, Internet, Multimedia, Utilities, Games, Windows) and then by app, with a long list split by first
+letter. Only the rules for apps found on this PC are listed; Show items that do not apply here lists them all. The
+download is checked whole before it replaces the copy Fettle has; it is the only network request Fettle makes, and a
+new static rule (N1) keeps it that way. Whether the rules are shown is remembered with the theme. The tree builds a
+branch when it opens. The winapp2 categories are now `winapp2: <kind>`, so `-Category 'winapp2*'` selects them all.
+With today's `winapp2.ini`, `-Winapp2` took three minutes to import and then crashed on a rule with `|` in a path,
+in 1.8.3 too; the import now takes about 8 seconds, and checking which rules apply about 5. A winapp2 rule that
+deletes Office's unsaved files and AutoRecover copies is now marked high risk and loses data. `dev/package.py` builds
+the release zip from a commit. (REFERENCE.md 9.17)
+
 ## 1.8.3
 
 App history checked against real apps: 15 were installed on the test PC and used until they wrote their history,

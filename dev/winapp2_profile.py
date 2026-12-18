@@ -99,11 +99,13 @@ def main():
     unknown_tokens = Counter()
     n_file = n_file_roots = n_reg = n_reg_excluded = 0
     entries_all_refused = 0
+    entries_no_rules = 0
     entries_hklm_or_system = 0
     hives = Counter()
     for e in entries:
         files, regs, excl_file, excl_reg = map_entry(e, ctx, stats)
         ok_actions = 0
+        kept_regs = 0
         needs_admin = False
         for f in files:
             n_file += 1
@@ -118,7 +120,7 @@ def main():
                 continue
             for r in roots:
                 n_file_roots += 1
-                if not ref.is_under(r, ctx.profiles[0]):
+                if r is not None and not ref.is_under(r, ctx.profiles[0]):
                     needs_admin = True
                 why = ref.check_root(ctx, r, f['recurse'], f['patterns'], 'winapp2')
                 if why:
@@ -139,8 +141,11 @@ def main():
                 n_reg_excluded += 1
                 continue
             ok_actions += 1
+            kept_regs += 1
         if (files or regs) and ok_actions == 0:
             entries_all_refused += 1
+        if not files and kept_regs == 0:
+            entries_no_rules += 1
         if needs_admin:
             entries_hklm_or_system += 1
     total_refused = sum(refused.values())
@@ -154,6 +159,7 @@ def main():
         'regKeysSkippedByRegExclude': n_reg_excluded,
         'regHives': dict(hives),
         'entriesWithNoUsableAction': entries_all_refused,
+        'entriesWithNoRules': entries_no_rules,
         'entriesNeedingAdmin': entries_hklm_or_system,
         'unknownTokens': dict(unknown_tokens),
         'unknownKeys': dict(stats['unknown_key']),

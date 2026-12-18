@@ -872,7 +872,8 @@ def leak_pass(toks, funcs, fsorted, report):
                             'add_textchanged', 'add_selecteditemchanged', 'add_keydown', 'add_previewkeydown', 'add_tick', 'add_contentrendered',
                             'add_mouseleftbuttonup', 'add_sourceinitialized', 'add_expanded', 'add_collapsed', 'add_activated', 'add_mousedoubleclick',
                             'setaccessruleprotection', 'addaccessrule', 'setowner', 'setaccessrule', 'setsecuritydescriptorbinaryform', 'remove_click',
-                            'start', 'invoke', 'clearvalue', 'focus', 'selectall', 'copyto', 'sort', 'reverse', 'insert', 'addrange', 'savefile'):
+                            'start', 'invoke', 'clearvalue', 'focus', 'selectall', 'copyto', 'sort', 'reverse', 'insert', 'addrange', 'savefile',
+                            'freeze', 'setresourcereference', 'add_statechanged'):
                     if meth not in ('start', 'invoke', 'focus'):
                         continue
                 report('leaks-review', first.line, f'{o.name}: {"".join(x.text for x in stmt)[:90]} (unknown receiver; check {meth} returns void)')

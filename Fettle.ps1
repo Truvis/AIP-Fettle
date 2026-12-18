@@ -1,4 +1,5 @@
 ﻿#Requires -Version 5.1
+
 <#
 .SYNOPSIS
     Fettle: cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.
@@ -216,9 +217,23 @@
 .PARAMETER RunFolder
     With -BugReport, the run folder (or a file in it) to report instead of the newest run.
 
+.PARAMETER Theme
+    The look of the window. Auto (the default) follows Windows: light or dark as its apps are, and a Windows
+    contrast theme. Light, Sand and Ocean are light themes; Graphite, Midnight, Forest, Cyberpunk, Starship and
+    Phosphor are dark. Without -Theme the window takes the theme last picked in its Settings, which it keeps in
+    %LOCALAPPDATA%\Fettle\settings.json. Only for the window.
+
+.PARAMETER About
+    Print the version, the SHA-256 of this file, where Fettle keeps its files, the everyday command lines, the
+    copyright and the licence, as the window's About box shows them, and exit. Changes nothing.
+
 .EXAMPLE
     .\Fettle.ps1
     Opens the window with the Safe cleanup items pre-selected.
+
+.EXAMPLE
+    .\Fettle.ps1 -Theme Midnight
+    Opens the window in the dark Midnight theme. Settings in the window picks a theme too, and remembers it.
 
 .EXAMPLE
     .\Fettle.ps1 -List -Category 'Debloat*' -MaxRisk low
@@ -329,7 +344,9 @@ param(
     [switch]$SelfTest,
     [switch]$Doctor,
     [switch]$BugReport,
-    [string]$RunFolder
+    [string]$RunFolder,
+    [ValidateSet('Auto', 'Light', 'Graphite', 'Sand', 'Ocean', 'Midnight', 'Forest', 'Cyberpunk', 'Starship', 'Phosphor')][string]$Theme = 'Auto',
+    [switch]$About
 )
 
 # FILE MAP. Search for a region's name (for example "#region Files engine") to jump to it. In file order:
@@ -479,7 +496,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.8.3'
+$script:FettleVersion = '1.9.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -671,7 +688,9 @@ function ConvertTo-FettleNormPath([string]$Path) {
     # A second colon means an alternate data stream (file.txt:hidden) or a device name; neither is a folder.
     if ($p.IndexOf(':', 2) -ge 0) { return $null }
     $drive = $p.Substring(0, 2).ToUpperInvariant()
-    $segs = New-Object System.Collections.Generic.List[string]
+    # ::new(), not New-Object, here and in Expand-FettlePath and Resolve-FettleDirs: New-Object costs about a third of
+    # a millisecond in Windows PowerShell 5.1, and detection runs these for thousands of winapp2 paths.
+    $segs = [System.Collections.Generic.List[string]]::new()
     foreach ($seg in $p.Substring(2).Split('\')) {
         if ($seg -eq '' -or $seg -eq '.') { continue }
         if ($seg -eq '..') { if ($segs.Count -gt 0) { $segs.RemoveAt($segs.Count - 1) }; continue }
@@ -2404,9 +2423,9 @@ function Add-FettleItemRuntimeFields($Item, [string]$Origin, [int]$Order) {
 
 # Import-FettleCatalog: Loads the catalog JSON (from -CatalogPath or the embedded copy) into item objects.
 #   What:    Parses the JSON, refuses any schema other than fettle.catalog/1, adds the runtime fields and the per-user
-#            flag to each item, and collects categories, presets and the protected Store apps.
-#   In:      $Path (a file) or $Json (text). Out: [pscustomobject] @{ Path; Categories; Presets; ProtectedAppx; Items
-#            }.
+#            flag to each item, and collects categories, sections, presets and the protected Store apps.
+#   In:      $Path (a file) or $Json (text). Out: [pscustomobject] @{ Path; Generated; Categories; Sections; Presets;
+#            ProtectedAppx; Items }. Sections (1.9.0) is empty for a catalog that has none; Generated is its date.
 #   Effects: none beyond reading the file; throws on invalid JSON or schema (the catalog-invalid known issue).
 #
 # The catalog comes from -CatalogPath or from the JSON embedded at the end of this file.
@@ -2428,7 +2447,8 @@ function Import-FettleCatalog {
     $cats = New-Object System.Collections.Generic.List[string]
     foreach ($c in @($doc.categories)) { $cats.Add($c) }
     [pscustomobject]@{
-        Path = $source; Categories = $cats; Presets = @($doc.presets); ProtectedAppx = @($doc.protectedAppx); Items = $items
+        Path = $source; Generated = [string]$doc.generated; Categories = $cats; Sections = @($doc.sections | Where-Object { $_ }); Presets = @($doc.presets)
+        ProtectedAppx = @($doc.protectedAppx); Items = $items
     }
 }
 
@@ -2565,8 +2585,15 @@ function Update-FettleApplicability($Ctx, $Items) {
 #   What:    For the current account, uses the real special folders (they may be redirected); for other profiles,
 #            derives them from the profile path (AppData\Local and so on). Machine-wide tokens (WINDIR, PROGRAMFILES,
 #            PROGRAMDATA, PUBLIC...) come from the context.
-#   In:      $Ctx; $ProfileEntry @{ Sid; Path }. Out: a hashtable keyed by upper-case token names.
+#   In:      $Ctx; $ProfileEntry @{ Sid; Path }. Out: a hashtable keyed by upper-case token names; callers only read it.
+#   Why:     kept in $Ctx.Cache, keyed by the profile and every folder it uses: detection expands about 3,000 winapp2
+#            paths, and asking Windows for the shell folders each time took most of the 20 seconds that took.
 function Get-FettleTokenMap($Ctx, $ProfileEntry) {
+    $cacheKey = $null
+    if ($Ctx.Cache -is [hashtable]) {
+        $cacheKey = 'TokenMap|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}' -f $ProfileEntry.Sid, $ProfileEntry.Path, $Ctx.UserSid, $Ctx.WinDir, $Ctx.SystemDrive, $Ctx.ProgramData, $Ctx.ProgramFiles, $Ctx.ProgramFilesX86, $Ctx.UsersRoot
+        if ($Ctx.Cache.ContainsKey($cacheKey)) { return $Ctx.Cache[$cacheKey] }
+    }
     $isCurrent = ($ProfileEntry.Sid -eq $Ctx.UserSid)
     $p = $ProfileEntry.Path
     if ($isCurrent) {
@@ -2583,7 +2610,7 @@ function Get-FettleTokenMap($Ctx, $ProfileEntry) {
         $local = "$p\AppData\Local"; $roam = "$p\AppData\Roaming"; $temp = "$p\AppData\Local\Temp"
         $docs = "$p\Documents"; $low = "$p\AppData\LocalLow"; $uname = [IO.Path]::GetFileName($p)
     }
-    @{
+    $map = @{
         'TEMP' = $temp; 'TMP' = $temp; 'LOCALAPPDATA' = $local; 'APPDATA' = $roam; 'LOCALLOWAPPDATA' = $low
         'USERPROFILE' = $p; 'DOCUMENTS' = $docs; 'USERNAME' = $uname
         'WINDIR' = $Ctx.WinDir; 'SYSTEMROOT' = $Ctx.WinDir; 'SYSTEMDRIVE' = $Ctx.SystemDrive
@@ -2592,6 +2619,8 @@ function Get-FettleTokenMap($Ctx, $ProfileEntry) {
         'COMMONPROGRAMFILES' = "$($Ctx.ProgramFiles)\Common Files"; 'COMMONPROGRAMFILES(X86)' = "$($Ctx.ProgramFilesX86)\Common Files"
         'PUBLIC' = "$($Ctx.UsersRoot)\Public"
     }
+    if ($cacheKey) { $Ctx.Cache[$cacheKey] = $map }
+    return $map
 }
 
 # Expand-FettlePath: Replaces %TOKENS% in a catalog or winapp2 path with real folders, for one profile.
@@ -2610,9 +2639,9 @@ function Expand-FettlePath($Ctx, [string]$Path, $ProfileEntry, [bool]$DualProgra
         elseif ($Path -match '%CommonProgramFiles%') { $variants = @($Path, ($Path -replace '%CommonProgramFiles%', '%CommonProgramFiles(x86)%')) }
     }
     $map = Get-FettleTokenMap $Ctx $ProfileEntry
-    $out = New-Object System.Collections.Generic.List[string]
+    $out = [System.Collections.Generic.List[string]]::new()
     foreach ($v in $variants) {
-        $sb = New-Object System.Text.StringBuilder
+        $sb = [System.Text.StringBuilder]::new()
         $pos = 0
         # Copy the text between tokens as is and substitute each token; an unknown token stops the expansion.
         foreach ($m in [regex]::Matches($v, '%([A-Za-z0-9_()]+)%')) {
@@ -2642,12 +2671,12 @@ function Resolve-FettleDirs([string]$Path, $Stats) {
     $norm = ConvertTo-FettleNormPath $Path
     if (-not $norm) { return }
     $segs = $norm.Split('\')
-    $current = New-Object System.Collections.Generic.List[string]
+    $current = [System.Collections.Generic.List[string]]::new()
     $current.Add($segs[0] + '\')
     for ($i = 1; $i -lt $segs.Length; $i++) {
         $seg = $segs[$i]
         if ($seg -eq '') { continue }
-        $next = New-Object System.Collections.Generic.List[string]
+        $next = [System.Collections.Generic.List[string]]::new()
         foreach ($base in $current) {
             $cands = @()
             if ($seg -match '[\*\?]') {
@@ -2678,7 +2707,8 @@ function Resolve-FettleDirs([string]$Path, $Stats) {
 function New-FettleWildcard([string]$Pattern) {
     # winapp2/Windows patterns only know * and ?; escape PowerShell's [ ] so names with brackets match literally.
     $p = $Pattern.Replace('[', '`[').Replace(']', '`]')
-    return New-Object Management.Automation.WildcardPattern($p, [Management.Automation.WildcardOptions]::IgnoreCase)
+    # ::new(), not New-Object, which costs about a third of a millisecond each time in Windows PowerShell 5.1.
+    return [Management.Automation.WildcardPattern]::new($p, [Management.Automation.WildcardOptions]::IgnoreCase)
 }
 
 #endregion
@@ -4822,7 +4852,7 @@ function Get-FettleScheduledTaskItems($Ctx) {
 #   What, by type:
 #     path        expands the path for this account (dual: both Program Files folders, for winapp2 rules);
 #                 wildcard folders are resolved with Resolve-FettleDirs and the last segment is matched as a
-#                 pattern; any expansion error means not found
+#                 pattern; any expansion error, or a character no path may hold, means not found
 #     regkey      the key exists          regvalue    the value exists, whatever its data
 #     appx        a matching package (installed, bundle or provisioned); $null without the Appx module
 #     capability  an installed Feature on Demand matches; $null unless the slow list is already loaded
@@ -4834,9 +4864,12 @@ function Get-FettleScheduledTaskItems($Ctx) {
 function Test-FettleDetect($Ctx, $D) {
     switch ($D.type) {
         'path' {
-            $prof = @($Ctx.Profiles | Where-Object { $_.Sid -eq $Ctx.UserSid })[0]
+            $prof = $null
+            foreach ($pe in @($Ctx.Profiles)) { if ($pe.Sid -eq $Ctx.UserSid) { $prof = $pe; break } }
             try { $specs = @(Expand-FettlePath $Ctx $D.path $prof ([bool]$D.dual)) } catch { return $false }
             foreach ($s in $specs) {
+                # A path with a character Windows does not allow (| < > " or a control character) names nothing.
+                if ($s.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { continue }
                 $parent = [IO.Path]::GetDirectoryName($s); $leaf = [IO.Path]::GetFileName($s)
                 if ($s -notmatch '[\*\?]') { if ([IO.File]::Exists($s) -or [IO.Directory]::Exists($s)) { return $true }; continue }
                 foreach ($p in @(Resolve-FettleDirs $parent $null)) {
@@ -4877,7 +4910,7 @@ function Test-FettleDetect($Ctx, $D) {
 #            something makes the item present; otherwise unknown when any rule could not tell, else absent. Items
 #            without rules: probes planned from their actions (Get-FettleImplicitPlan) run until one finds something,
 #            and Resolve-FettleProbeStates combines the answers. Not elevated, absent becomes unknown where Fettle
-#            could not see everything: a file or registry rule on an admin item, or an item that
+#            could not see everything: a file or registry rule on an admin item (not a winapp2 rule), or an item that
 #            Test-FettleNeedsFullView says needs the full view. No rules and no plan gives 'n/a'. -IncludeSlow loads
 #            the Features on Demand list first, so capability rules can answer.
 function Update-FettleDetection($Ctx, $Items, [switch]$IncludeSlow) {
@@ -4896,8 +4929,10 @@ function Update-FettleDetection($Ctx, $Items, [switch]$IncludeSlow) {
                 if ($null -eq $r) { $anyUnknown = $true }
             }
             $state = if ($found) { 'present' } elseif ($anyUnknown) { 'unknown' } else { 'absent' }
-            # Without elevation, a file or registry probe for an admin item can miss what it cannot read.
-            if ($state -eq 'absent' -and $fsReg -and $it.admin -and -not $Ctx.IsAdmin) { $state = 'unknown' }
+            # Without elevation, a file or registry probe for an admin item can miss what it cannot read. Not so for
+            # winapp2 rules: their Detect and DetectFile name an app's registry key or program folder, which every
+            # account can read, and an admin item is skipped without elevation anyway. Elevated, Fettle checks again.
+            if ($state -eq 'absent' -and $fsReg -and $it.admin -and -not $Ctx.IsAdmin -and $it.origin -ne 'winapp2') { $state = 'unknown' }
             $it.detected = $state
             if ($state -eq 'absent') { $it.detectWhy = 'not-installed' }
             continue
@@ -6808,7 +6843,7 @@ function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
                 continue
             }
             if ($step -eq 'wait') { throw [Management.Automation.RuntimeException]::new("skip:$pn is running (close it first; Fettle never closes it for this item)") }
-            if ($step -eq 'skip') { throw [Management.Automation.RuntimeException]::new("skip:$app is running (enable 'Close running apps' or close it)") }
+            if ($step -eq 'skip') { throw [Management.Automation.RuntimeException]::new("skip:$app is running (close it, or tick 'Close running apps' in Settings or use -CloseApps)") }
             foreach ($p in $running) { try { $p.CloseMainWindow() | Out-Null } catch { } }
             Start-Sleep -Seconds 2
             foreach ($p in (Get-FettleSessionProcesses $Ctx $app)) { try { $p.Kill() } catch { } }
@@ -9161,9 +9196,13 @@ function Get-FettleAppxOtherItems($Ctx, $Catalog) {
 # Imported rules are origin 'winapp2': they never get allowProtectedRoot/allowSystemPath, user-data
 # roots are off limits even for specific file names, and registry deletes pass the registry guardrail.
 
-# Group names for winapp2's LangSecRef codes (CCleaner's own section numbers); an entry's Section key wins over them.
-$script:Winapp2Groups = @{ '3021' = 'Applications'; '3022' = 'Internet'; '3023' = 'Multimedia'; '3024' = 'Utilities'; '3025' = 'Windows' }
-$script:Winapp2Category = 'winapp2 (community rules)'
+# Where winapp2 entries sit in the window (1.9.0): a section of their own, Community rules, with one category per kind
+# of app (Get-FettleWinapp2Place). Every category starts with $script:Winapp2CategoryPrefix, which the tree leaves out.
+# dev/lint_catalog.py checks that the catalog's sections list exactly these. $script:Winapp2Kinds names winapp2's
+# LangSecRef codes (CCleaner's own section numbers).
+$script:Winapp2CategoryPrefix = 'winapp2: '
+$script:Winapp2Categories = @('winapp2: Web browsers', 'winapp2: Applications', 'winapp2: Internet', 'winapp2: Multimedia', 'winapp2: Utilities', 'winapp2: Games', 'winapp2: Windows', 'winapp2: Other')
+$script:Winapp2Kinds = @{ '3021' = 'Applications'; '3022' = 'Internet'; '3023' = 'Multimedia'; '3024' = 'Utilities'; '3025' = 'Windows' }
 
 # Unsaved work, captures, bookmarks, libraries and backups that some winapp2.ini entries delete. Fettle 1.7.0's app
 # history research found them. A winapp2 rule that can reach one is imported as high risk with the dataloss flag and
@@ -9172,7 +9211,12 @@ $script:Winapp2Category = 'winapp2 (community rules)'
 # nothing here goes without a warning. Catalog items are not affected. Each entry is kind|folder|file pattern|what is
 # lost, kinds as in exclusions: 'path' covers the folder and everything below it, 'file' that folder only.
 # foobar2000's autobackups and play counts have no source but winapp2, which Fettle does not copy, so its whole
-# profile folder counts.
+# profile folder counts. Office (1.9.0): the copies Recover Unsaved Documents opens and Word's .asd AutoRecover files
+# (https://learn.microsoft.com/en-us/troubleshoot/microsoft-365-apps/word/recover-lost-unsaved-corrupted-document),
+# the files in PowerPoint's AutoRecover folder itself, not its subfolders such as Sync\Temp
+# (https://support.microsoft.com/en-US/PowerPoint/recover-your-powerpoint-files), and Excel's .xar AutoRecover files,
+# which only Microsoft Q&A answers describe
+# (https://learn.microsoft.com/en-us/answers/questions/5062278/can-i-delete-old-xar-files).
 $script:FettleWinapp2DataWarn = @(
     'path|%LOCALAPPDATA%\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\TabState|*|Notepad unsaved tabs'
     'path|%LOCALAPPDATA%\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\WindowState|*|Notepad unsaved tabs'
@@ -9204,6 +9248,10 @@ $script:FettleWinapp2DataWarn = @(
     'path|%APPDATA%\foobar2000-v2|*|foobar2000 playlists, library, play counts and backups'
     'path|%APPDATA%\foobar2000|*|foobar2000 playlists, library, play counts and backups'
     'path|%APPDATA%\LibreOffice\4\user\backup|*|LibreOffice backup copies'
+    'path|%LOCALAPPDATA%\Microsoft\Office\UnsavedFiles|*|Office unsaved files and AutoRecover copies'
+    'file|%APPDATA%\Microsoft\Word|*.asd|Office unsaved files and AutoRecover copies'
+    'path|%APPDATA%\Microsoft\Excel|*.xar|Office unsaved files and AutoRecover copies'
+    'file|%APPDATA%\Microsoft\PowerPoint|*|Office unsaved files and AutoRecover copies'
 )
 
 # One spelling per folder for comparing paths without expanding them: the profile's folders under %USERPROFILE%,
@@ -9219,11 +9267,19 @@ $script:FettleTokenForms = @(
 
 # ConvertTo-FettleTokenForm: A path in $script:FettleTokenForms' spelling, upper case, without a trailing backslash.
 #   Out:     [string]. Only the leading token is rewritten; a path without one is only upper-cased.
+#   Why:     the winapp2 import calls it for 14,000 folders, so the leading token is found with one regular expression
+#            and looked up, built once from $script:FettleTokenForms.
+$script:FettleTokenFormIndex = $null
 function ConvertTo-FettleTokenForm([string]$Path) {
     $p = $Path.Trim().TrimEnd('\').ToUpperInvariant()
-    foreach ($pair in $script:FettleTokenForms) {
-        if ($p -eq $pair[0] -or $p.StartsWith($pair[0] + '\')) { return $pair[1] + $p.Substring($pair[0].Length) }
+    if ($null -eq $script:FettleTokenFormIndex) {
+        $map = @{}
+        foreach ($pair in $script:FettleTokenForms) { $map[$pair[0]] = $pair[1] }
+        $alt = @(foreach ($pair in $script:FettleTokenForms) { [regex]::Escape($pair[0]) }) -join '|'
+        $script:FettleTokenFormIndex = [pscustomobject]@{ Map = $map; Rx = [regex]::new('^(?:' + $alt + ')(?=\\|$)', [Text.RegularExpressions.RegexOptions]::CultureInvariant) }
     }
+    $m = $script:FettleTokenFormIndex.Rx.Match($p)
+    if ($m.Success) { return $script:FettleTokenFormIndex.Map[$m.Value] + $p.Substring($m.Length) }
     return $p
 }
 
@@ -9248,26 +9304,81 @@ function Test-FettleWildcardOverlap([string]$A, [string]$B) {
 #            (from the folder itself either way); a 'file' entry only from its folder, or from above it when it
 #            recurses, and only when one of the rule's patterns can match the entry's.
 #   In:      $Actions, files actions (path, patterns, recurse). Out: [string[]] what is lost, each once, in list order.
+#   Why:     the import runs it for every entry, about 4,000 of them with 14,000 folders, and almost none of those
+#            folders relate to the list. So the list is parsed once (Get-FettleWinapp2DataRules), and each folder is
+#            first tested against one regular expression that matches exactly the plain folders some entry relates
+#            to: the folder itself, or for one with a wildcard its segments before the first wildcard (an entry that
+#            does not relate to those cannot relate to the whole). Only folders that pass are compared entry by entry.
+#            In a comparison, a plain segment is matched with the entry's own matcher, which is what
+#            Test-FettleWildcardOverlap would answer.
 function Get-FettleWinapp2DataReach($Actions) {
-    $labels = [System.Collections.Generic.List[string]]::new()
-    foreach ($d in $script:FettleWinapp2DataWarn) {
-        $p = $d.Split('|')
-        if ($labels.Contains($p[3])) { continue }
-        $w = (ConvertTo-FettleTokenForm $p[1]).Split('\')
-        foreach ($a in @($Actions)) {
-            $r = (ConvertTo-FettleTokenForm ([string]$a.path)).Split('\')
+    $dr = Get-FettleWinapp2DataRules
+    $wild = [char[]]'*?'
+    $hit = $null
+    foreach ($a in @($Actions)) {
+        $tf = ConvertTo-FettleTokenForm ([string]$a.path)
+        $wi = $tf.IndexOfAny($wild)
+        $plain = if ($wi -lt 0) { $tf } elseif ($tf.LastIndexOf('\', $wi) -gt 0) { $tf.Substring(0, $tf.LastIndexOf('\', $wi)) } else { '' }
+        if ($plain -and -not $dr.Related.IsMatch($plain)) { continue }
+        $r = $tf.Split('\')
+        foreach ($d in $dr.Rules) {
+            if ($hit -and $hit.Contains($d.Label)) { continue }
+            $w = $d.Segs
             $n = [Math]::Min($r.Count, $w.Count)
             $related = $true
-            for ($k = 0; $k -lt $n; $k++) { if (-not (Test-FettleWildcardOverlap $r[$k] $w[$k])) { $related = $false; break } }
+            for ($k = 0; $k -lt $n; $k++) {
+                if ($r[$k] -ceq $w[$k]) { continue }
+                if ($r[$k].IndexOfAny($wild) -lt 0) {
+                    $wp = $d.Wild[$k]
+                    if ($null -eq $wp -or -not $wp.IsMatch($r[$k])) { $related = $false; break }
+                    continue
+                }
+                if (-not (Test-FettleWildcardOverlap $r[$k] $w[$k])) { $related = $false; break }
+            }
             if (-not $related) { continue }
-            $reach = if ($r.Count -gt $w.Count) { $p[0] -eq 'path' } else { ($r.Count -eq $w.Count) -or [bool]$a.recurse }
+            $reach = if ($r.Count -gt $w.Count) { $d.Kind -eq 'path' } else { ($r.Count -eq $w.Count) -or [bool]$a.recurse }
             if (-not $reach) { continue }
-            $pat = $false
-            foreach ($ap in @($a.patterns)) { if (Test-FettleWildcardOverlap ([string]$ap) $p[2]) { $pat = $true; break } }
-            if ($pat) { $labels.Add($p[3]); break }
+            foreach ($ap in @($a.patterns)) {
+                if (Test-FettleWildcardOverlap ([string]$ap) $d.Pattern) {
+                    if (-not $hit) { $hit = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
+                    [void]$hit.Add($d.Label); break
+                }
+            }
         }
     }
+    if (-not $hit) { return [string[]]@() }
+    $labels = [System.Collections.Generic.List[string]]::new()
+    foreach ($d in $dr.Rules) { if ($hit.Contains($d.Label) -and -not $labels.Contains($d.Label)) { $labels.Add($d.Label) } }
     return $labels.ToArray()
+}
+
+# Get-FettleWinapp2DataRules: $script:FettleWinapp2DataWarn parsed once.
+#   Out:     @{ Rules (each @{ Kind; Segs, the folder in token form split at backslashes; Wild, for each segment its
+#            New-FettleWildcard matcher when it has a wildcard, else $null; Pattern; Label, what is lost }, in list
+#            order); Related, a regular expression that matches a folder in token form, without wildcards, exactly
+#            when its segments and some entry's agree as far as the shorter goes (* and ? stay within a segment) }.
+$script:FettleWinapp2DataRules = $null
+function Get-FettleWinapp2DataRules {
+    if ($null -eq $script:FettleWinapp2DataRules) {
+        $rules = [System.Collections.Generic.List[object]]::new()
+        $alts = [System.Collections.Generic.List[string]]::new()
+        $wild = [char[]]'*?'
+        foreach ($d in $script:FettleWinapp2DataWarn) {
+            $p = $d.Split('|')
+            $segs = (ConvertTo-FettleTokenForm $p[1]).Split('\')
+            $wp = @(foreach ($g in $segs) { if ($g.IndexOfAny($wild) -ge 0) { New-FettleWildcard $g } else { $null } })
+            $rules.Add([pscustomobject]@{ Kind = $p[0]; Segs = $segs; Wild = $wp; Pattern = $p[2]; Label = $p[3] })
+            # First segment, then each further one optional in turn, then anything below the last: a folder that stops
+            # early, matches all of it, or goes deeper.
+            $rx = @(foreach ($g in $segs) { [regex]::Escape($g).Replace('\*', '[^\\]*').Replace('\?', '[^\\]') })
+            $tail = '(?:\\.*)?'
+            for ($k = $rx.Count - 1; $k -ge 1; $k--) { $tail = '(?:\\' + $rx[$k] + $tail + ')?' }
+            $alts.Add($rx[0] + $tail)
+        }
+        $related = [regex]::new('^(?:' + ($alts -join '|') + ')$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+        $script:FettleWinapp2DataRules = [pscustomobject]@{ Rules = $rules.ToArray(); Related = $related }
+    }
+    return $script:FettleWinapp2DataRules
 }
 
 # Get-FettleWinapp2DataExcludes: $script:FettleWinapp2DataWarn as exclusions for one profile: with $Warned (the rule
@@ -9313,7 +9424,7 @@ function ConvertTo-FettleSlug([string]$Text) {
 
 # ConvertTo-FettleWinapp2Item: Turns one winapp2 entry into a Fettle item, or $null when none of its rules can run.
 #   What, by key:
-#     Section, LangSecRef    the group in the window (Section wins; known LangSecRef codes have names)
+#     Section, LangSecRef    the category and group in the window (Get-FettleWinapp2Place)
 #     Warning                kept in the notes; the item becomes moderate risk
 #     (any file rule)        one that can reach $script:FettleWinapp2DataWarn (Get-FettleWinapp2DataReach) makes the
 #                            item high risk with the dataloss flag, and its notes name what is lost
@@ -9325,8 +9436,9 @@ function ConvertTo-FettleSlug([string]$Text) {
 #                            rule inside it or containing it
 #   Notes:   imported items never get allowProtectedRoot or allowSystemPath, so the stricter winapp2 guardrails apply
 #            when they run. An item needs elevation when any rule is outside the user's profile or HKCU. Ids are
-#            "winapp2." plus the slug, made unique with -2, -3 and so on. Mirror: dev/winapp2_profile.py reads the
-#            file the same way.
+#            "winapp2." plus the slug, made unique with -2, -3 and so on. The object carries the run-time fields of
+#            Add-FettleItemRuntimeFields from the start: adding them one by one took most of the import's time.
+#            Mirror: dev/winapp2_profile.py reads the file the same way.
 function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
     $name = ($Entry.Name -replace '\s*\*\s*$', '').Trim()
     $lang = $null; $section = $null; $warning = $null; $osRange = $null
@@ -9334,7 +9446,7 @@ function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
     $files = [System.Collections.Generic.List[object]]::new()
     $regs = [System.Collections.Generic.List[object]]::new()
     $exFile = [System.Collections.Generic.List[object]]::new()
-    $exReg = New-Object System.Collections.Generic.List[string]
+    $exReg = [System.Collections.Generic.List[string]]::new()
     foreach ($kv in $Entry.Keys) {
         $k = $kv.K; $v = $kv.V
         if ($k -match '^LangSecRef$') { $lang = $v }
@@ -9361,15 +9473,19 @@ function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
             $p = $v.Split('|')
             $path = $p[0].Trim()
             if (-not $path) { continue }
-            $pats = @()
-            if ($p.Count -gt 1 -and $p[1].Trim()) {
-                $pats = @($p[1].Split(';') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object { if ($_ -eq '*.*') { '*' } else { $_ } })
+            # Loops, not pipelines, and ::new(), not New-Object: there are about 14,000 FileKeys, and either cost seconds.
+            $pats = [System.Collections.Generic.List[string]]::new()
+            if ($p.Count -gt 1) {
+                foreach ($x in $p[1].Split(';')) { $x = $x.Trim(); if ($x -eq '*.*') { $x = '*' }; if ($x) { $pats.Add($x) } }
             }
-            if ($pats.Count -eq 0) { $pats = @('*') }
-            $flags = @($p | Select-Object -Skip 2 | ForEach-Object { $_.Trim().ToUpperInvariant() })
-            $self = ($flags -contains 'REMOVESELF')
-            $rec = $self -or ($flags -contains 'RECURSE')
-            $files.Add((New-FettleFilesAction -Path $path -Patterns $pats -Recurse $rec -RemoveDirs $self -RemoveSelf $self))
+            if ($pats.Count -eq 0) { $pats.Add('*') }
+            $self = $false; $rec = $false
+            for ($fi = 2; $fi -lt $p.Count; $fi++) {
+                $flag = $p[$fi].Trim().ToUpperInvariant()
+                if ($flag -eq 'REMOVESELF') { $self = $true } elseif ($flag -eq 'RECURSE') { $rec = $true }
+            }
+            $rec = $rec -or $self
+            $files.Add((New-FettleFilesAction -Path $path -Patterns $pats.ToArray() -Recurse $rec -RemoveDirs $self -RemoveSelf $self))
         }
         elseif ($k -match '^RegKey\d+$') {
             $bar = $v.IndexOf('|')
@@ -9393,12 +9509,12 @@ function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
     $admin = $false
     foreach ($f in $files) { if ($f.path -notmatch $script:PerUserTokens) { $admin = $true } }
     foreach ($r in $keptRegs) { if ($r.path -notlike 'HKCU\*') { $admin = $true } }
-    $group = if ($section) { $section } elseif ($lang -and $script:Winapp2Groups.ContainsKey($lang)) { $script:Winapp2Groups[$lang] } elseif ($lang) { "LangSecRef $lang" } else { 'Other' }
+    $place = Get-FettleWinapp2Place $section $lang
     $baseId = 'winapp2.' + (ConvertTo-FettleSlug $name)
     $id = $baseId; $n = 2
     while (-not $UsedIds.Add($id)) { $id = "$baseId-$n"; $n++ }
     $loss = @(Get-FettleWinapp2DataReach $files)
-    $notes = New-Object System.Collections.Generic.List[string]
+    $notes = [System.Collections.Generic.List[string]]::new()
     if ($loss.Count) { $notes.Add('Loses data: this rule also deletes ' + ($loss -join '; ') + '. The run confirmation names it.') }
     if ($warning) { $notes.Add("winapp2 warning: $warning") }
     if ($skippedReg) { $notes.Add("$skippedReg registry rule(s) skipped because an ExcludeKey covers them.") }
@@ -9406,35 +9522,63 @@ function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
     foreach ($f in $files) { $actions.Add($f) }
     foreach ($r in $keptRegs) { $actions.Add($r) }
     $it = [pscustomobject]@{
-        id = $id; category = $script:Winapp2Category; group = $group; name = $name
+        id = $id; category = $place.Category; group = $place.Group; name = $name
         description = ("Community rule from winapp2.ini: {0} file rule(s), {1} registry rule(s). Imported rules run under Fettle's stricter guardrails." -f $files.Count, $keptRegs.Count)
         kind = 'clean'; risk = $(if ($loss.Count) { 'high' } elseif ($warning) { 'moderate' } else { 'low' }); default = $false; admin = $admin; perf = 'space'
         flags = [string[]]@(if ($loss.Count) { 'dataloss' }); attack = @(); os = $null; editions = $null; closeApps = @(); services = @()
         detect = $(if ($detect.Count) { $detect.ToArray() } else { $null })
         actions = $actions.ToArray(); sources = @('https://github.com/MoscaDotTo/Winapp2'); evidence = 'community'
         notes = $(if ($notes.Count) { $notes -join ' ' } else { $null })
+        origin = 'winapp2'; order = $Order; detected = 'unknown'; applicable = $true; why = $null; whyCode = $null
+        detectWhy = $null; perUser = $false; osVersionRange = $osRange
     }
-    Add-FettleItemRuntimeFields $it 'winapp2' $Order
-    $it.osVersionRange = $osRange
     $it.perUser = Test-FettleItemPerUser $it
     return $it
 }
 
-# Import-FettleWinapp2: Adds every usable entry of a winapp2.ini to the catalog, with its own category.
-#   What:    Order numbers start at 300000, after the catalog and the providers.
+# Get-FettleWinapp2Place: The category and group of a winapp2 entry, from its Section and LangSecRef keys.
+#   What:    a Section that names a browser gives Web browsers, grouped by browser ("Google Chrome Web Browser" gives
+#            Google Chrome); Games gives Games; a Section that names an email client or internet suite gives Internet,
+#            any other Section Applications, each grouped by the Section. Without a Section, LangSecRef 3021 to 3025
+#            give Applications, Internet, Multimedia, Utilities and Windows, and any other value or none gives Other.
+#            Where there is no group of its own, the group is the kind's name, and the tree lists those items straight
+#            under the category.
+#   Out:     [pscustomobject] @{ Category; Group }.
+function Get-FettleWinapp2Place([string]$Section, [string]$Lang) {
+    $kind = 'Other'; $group = $null
+    if ($Section) {
+        if ($Section -match 'browser') { $kind = 'Web browsers'; $group = ($Section -replace '\s+web\s+browser\s*$', '').Trim() }
+        elseif ($Section -eq 'Games') { $kind = 'Games' }
+        elseif ($Section -match 'e-?mail|internet') { $kind = 'Internet'; $group = $Section }
+        else { $kind = 'Applications'; $group = $Section }
+    } elseif ($Lang -and $script:Winapp2Kinds.ContainsKey($Lang)) { $kind = $script:Winapp2Kinds[$Lang] }
+    if (-not $group) { $group = $kind }
+    return [pscustomobject]@{ Category = $script:Winapp2CategoryPrefix + $kind; Group = $group }
+}
+
+# Import-FettleWinapp2: Adds every usable entry of a winapp2.ini to the catalog, under the Community rules categories.
+#   What:    Order numbers start at 300000, after the catalog and the providers. The categories that got items are
+#            added in $script:Winapp2Categories order. With $Ctx, the window stays responsive (Invoke-FettlePump) and
+#            $Ctx.OnProgress hears how far it got.
 #   Out:     @{ Entries; Added; Empty } (Empty: entries with no usable rule).
-function Import-FettleWinapp2($Catalog, [string]$Path) {
+function Import-FettleWinapp2($Catalog, [string]$Path, $Ctx = $null) {
     $entries = Read-FettleWinapp2 $Path
     $used = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($it in $Catalog.Items) { [void]$used.Add($it.id) }
+    $gotCats = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $order = 300000; $added = 0; $empty = 0
     foreach ($e in $entries) {
+        if ($Ctx -and ($order % 100) -eq 0) {
+            Invoke-FettlePump $Ctx
+            if ($Ctx.OnProgress) { $null = & $Ctx.OnProgress ([int](100 * ($order - 300000) / [Math]::Max(1, $entries.Count))) ('Reading winapp2.ini: {0} of {1} rules' -f ($order - 300000), $entries.Count) }
+        }
         $it = ConvertTo-FettleWinapp2Item $e $order $used
         $order++
         if ($null -eq $it) { $empty++; continue }
         $Catalog.Items.Add($it); $added++
+        [void]$gotCats.Add($it.category)
     }
-    if (-not $Catalog.Categories.Contains($script:Winapp2Category)) { $Catalog.Categories.Add($script:Winapp2Category) }
+    foreach ($c in $script:Winapp2Categories) { if ($gotCats.Contains($c) -and -not $Catalog.Categories.Contains($c)) { $Catalog.Categories.Add($c) } }
     return [pscustomobject]@{ Entries = $entries.Count; Added = $added; Empty = $empty }
 }
 #endregion
@@ -9444,164 +9588,1270 @@ function Import-FettleWinapp2($Catalog, [string]$Path) {
 # from inside the engine (Ctx.Pump), so no runspaces are needed. Selection state lives in
 # $script:FettleGui.Sel; the tree is a view of it and is rebuilt when filters change.
 
+#region ---------------------------------------------------------------- Themes, logo and window frame (1.9.0)
+# The look of the windows, from Palisade's themes. Colours have names, and the windows refer to them by key, Fe.<name>:
+# {DynamicResource Fe.Text} in XAML, 'Fe.Muted' in code (SetResourceReference). Set-FettleWindowTheme puts one brush
+# per name into a window's resources, so a new theme shows at once on every element, without rebuilding anything.
+# $script:FettleStyles holds Fettle's own template for every control the windows use, drawn with those names only.
+# dev/theme_check.py, run by ps_static_check.py, holds the table to WCAG 2.2 contrast for every pair of colours that
+# carries text or meaning, checks that every name is used, and that the window code names no colour of its own.
+
+# The themes, in the order of the columns of the table. Contrast is last: its column holds Windows system colours, and
+# it is never asked for: it follows a Windows contrast theme.
+$script:FettleThemeNames = @('Light', 'Graphite', 'Sand', 'Ocean', 'Midnight', 'Forest', 'Cyberpunk', 'Starship', 'Phosphor', 'Contrast')
+# The dark themes get Fettle's own title bar, because Windows gives a desktop program a light one.
+$script:FettleDarkThemes = @('Graphite', 'Midnight', 'Forest', 'Cyberpunk', 'Starship', 'Phosphor')
+# name|Light|Graphite|Sand|Ocean|Midnight|Forest|Cyberpunk|Starship|Phosphor|system colour for Contrast. Palisade's
+# colours (src/05_data.ps1 there), its Untrusted renamed Banner, and a darker Sel in Midnight, Forest, Cyberpunk,
+# Starship and Phosphor: Fettle's tree keeps the risk colours and the grey status text on a selected row, where
+# Palisade's selected rows turn all text white. Hover and Pressed are tints (#AARRGGBB) laid over a control.
+$script:FettleThemeTable = @(
+    'Win|#F3F3F2|#1E1F22|#F5F0E6|#F2F5F8|#141A26|#161D19|#0C0A14|#030308|#020A04|Window'
+    'Header|#2B2B2B|#141517|#3B2F25|#1B2A3A|#0B1019|#0E1411|#06050B|#000000|#000000|Window'
+    'HeaderFg|#E6E6E6|#D8DADD|#F2E9DC|#E6EEF6|#D6DEEA|#D5E2D9|#9FF4FF|#FFCC99|#6CFF8E|WindowText'
+    'Brand|#F08236|#F08236|#F08236|#F08236|#F08236|#F08236|#FF2BD6|#FF9900|#33FF66|HotTrack'
+    'Mark|#B4510E|#F08236|#A24E12|#B4510E|#F08236|#F08236|#FF2BD6|#FF9900|#33FF66|HotTrack'
+    'Surface|#FFFFFF|#26282C|#FFFDF8|#FFFFFF|#1B2333|#1D2621|#13101E|#0B0B16|#06140A|Window'
+    'Line|#DEDEDC|#3A3D43|#E3D9C8|#D9E2EC|#2F3B52|#33413A|#3A2C5E|#2E2E4A|#1C4A28|WindowText'
+    'Text|#1A1A1A|#E8E9EB|#2A2118|#14202B|#E6ECF5|#E5EEE8|#E8F4FF|#FFE6CC|#B8FFC8|WindowText'
+    'Muted|#595959|#A7ABB1|#6B5D4F|#52606D|#9AA8BC|#9DB0A4|#A79DD0|#C3A3D6|#5ED67E|WindowText'
+    'Accent|#B4510E|#F08236|#A24E12|#1F5FA8|#6CA8FF|#6FCF97|#00E5FF|#99CCFF|#33FF66|HotTrack'
+    'PrimaryBg|#E87024|#E87024|#D9772F|#1F6FC5|#3D8BFF|#4CAF7A|#FCEE0A|#FF9900|#33FF66|Highlight'
+    'PrimaryFg|#1A1A1A|#1A1A1A|#1F1610|#FFFFFF|#0B1019|#0E1411|#0C0A14|#000000|#001A08|HighlightText'
+    'PrimaryBorder|#9A440B|#F5A26B|#8F4410|#174F8C|#8FBCFF|#8FDDB3|#FFF7A0|#FFCC99|#A6FFBA|HighlightText'
+    'BtnBg|#FFFFFF|#33363B|#FFFDF8|#FFFFFF|#263149|#27332D|#1E1934|#CC99CC|#0E2A16|Control'
+    'BtnFg|#1A1A1A|#E8E9EB|#2A2118|#14202B|#E6ECF5|#E5EEE8|#E8F4FF|#000000|#B8FFC8|ControlText'
+    'BtnBorder|#767676|#7D828A|#857563|#71808E|#7686A0|#7A8E82|#00A9BD|#9999FF|#2FBF55|ControlText'
+    'Sel|#FBE2D0|#5A3516|#F3DEC4|#D6E8FA|#203D63|#234733|#431C64|#493051|#123B1D|Highlight'
+    'SelFg|#1A1A1A|#FFFFFF|#2A2118|#14202B|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|HighlightText'
+    'Fail|#A31515|#FF8A80|#A31515|#A31515|#FF8A80|#FF8A80|#FF5C8A|#FF7A7A|#FF6B6B|WindowText'
+    'Warn|#8A4B00|#FFB74D|#8A4B00|#8A4B00|#FFB74D|#FFB74D|#FFD23F|#FFCC66|#FFC94D|WindowText'
+    'Pass|#1B5E20|#81C784|#2E6B1F|#1B5E20|#81C784|#81C784|#3DFF9A|#99DD99|#7CFF9B|WindowText'
+    'NA|#666666|#9AA0A6|#666058|#5F6B76|#9AA3AE|#9DA69F|#9089AE|#9C9CB8|#7FA88A|GrayText'
+    'Info|#0B5394|#8AB4F8|#0B5394|#0B5394|#8AB4F8|#8AB4F8|#7DF3FF|#99CCFF|#66E0FF|WindowText'
+    'Banner|#FFF1DC|#3B2C14|#FBEBD2|#FFF1DC|#3B2C14|#3B2C14|#3A1232|#2E1C08|#2A2108|Window'
+    'Focus|#1A1A1A|#FFFFFF|#2A2118|#14202B|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|Highlight'
+    'FocusEdge|#FFFFFF|#1A1A1A|#FFFFFF|#FFFFFF|#0B1019|#0E1411|#0C0A14|#000000|#000000|HighlightText'
+    'Bar|#E9E9E8|#18191B|#EDE5D6|#E4EBF2|#0F1520|#111814|#07060D|#000000|#000000|Window'
+    'Split|#8A8A88|#7D828A|#857563|#71808E|#7686A0|#7A8E82|#7A68B8|#7A7AB8|#3E8F55|WindowText'
+    'Thumb|#8A8A88|#7D828A|#857563|#71808E|#7686A0|#7A8E82|#7A68B8|#7A7AB8|#3E8F55|ControlText'
+    'CloseBg|#C42B1C|#C42B1C|#C42B1C|#C42B1C|#C42B1C|#C42B1C|#C42B1C|#C42B1C|#C42B1C|Highlight'
+    'CloseFg|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|#FFFFFF|HighlightText'
+    'Hover|#14000000|#1FFFFFFF|#14000000|#14000000|#1FFFFFFF|#1FFFFFFF|#1FFFFFFF|#1FFFFFFF|#1FFFFFFF|Transparent'
+    'Pressed|#29000000|#33FFFFFF|#29000000|#29000000|#33FFFFFF|#33FFFFFF|#33FFFFFF|#33FFFFFF|#33FFFFFF|Transparent'
+)
+# What was asked for (Auto or a theme of Get-FettleThemeChoices) and the theme drawn with; set by Initialize-FettleTheme.
+$script:FettleThemeRequested = 'Auto'
+$script:FettleTheme = ''
+
+# Get-FettleThemeColors: The colours of one theme by name, in the order of the table: #RRGGBB (#AARRGGBB for the
+#   tints), or for Contrast the name of a Windows system colour. Throws for a theme that does not exist.
+function Get-FettleThemeColors([string]$Theme) {
+    $col = [Array]::IndexOf($script:FettleThemeNames, $Theme) + 1
+    if ($col -lt 1) { throw ("Unknown theme '{0}'." -f $Theme) }
+    $map = [ordered]@{}
+    foreach ($line in $script:FettleThemeTable) {
+        $p = ([string]$line).Split('|')
+        if ($p.Length -ne $script:FettleThemeNames.Count + 1) { throw ("The theme table row '{0}' does not have {1} values." -f $line, $script:FettleThemeNames.Count) }
+        $map[$p[0]] = $p[$col]
+    }
+    return $map
+}
+
+# Get-FettleThemeChoices: The themes that can be asked for (-Theme, Settings): every theme but Contrast.
+function Get-FettleThemeChoices {
+    return [string[]]@($script:FettleThemeNames | Where-Object { $_ -ne 'Contrast' })
+}
+
+# Resolve-FettleTheme: The theme to draw with: the one asked for, or the one that fits Windows.
+#   What:    A theme of Get-FettleThemeChoices, in any letter case, is taken as asked. Anything else (Auto) follows
+#            Windows: a contrast theme gives Contrast, a dark app mode Graphite, and Light otherwise.
+#   In:      $AppsUseLight is $true (light), $false (dark) or $null (Windows does not say).
+function Resolve-FettleTheme([string]$Requested, [bool]$HighContrast, $AppsUseLight) {
+    foreach ($n in @(Get-FettleThemeChoices)) {
+        if ([string]::Equals($Requested, $n, [StringComparison]::OrdinalIgnoreCase)) { return $n }
+    }
+    if ($HighContrast) { return 'Contrast' }
+    if ($null -ne $AppsUseLight -and -not [bool]$AppsUseLight) { return 'Graphite' }
+    return 'Light'
+}
+
+# Get-FettleAppsUseLight: The Windows app mode of this account: $true for light, $false for dark, $null when unset.
+#   Why:     Settings > Personalization > Colors writes AppsUseLightTheme; SystemUsesLightTheme (the taskbar and Start)
+#            is the fallback, as in WPF's own theme code. Read-only.
+function Get-FettleAppsUseLight {
+    foreach ($name in @('AppsUseLightTheme', 'SystemUsesLightTheme')) {
+        $v = $null
+        try { $v = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', $name, $null) } catch { $v = $null }
+        if ($null -eq $v) { continue }
+        try { return ([int]$v -ne 0) } catch { continue }
+    }
+    return $null
+}
+
+# Initialize-FettleTheme: Sets the theme of this window session from what was asked for (-Theme, settings.json or
+#   Settings) and from Windows. Needs WPF loaded, for SystemParameters.HighContrast.
+function Initialize-FettleTheme([string]$Requested = 'Auto') {
+    $req = 'Auto'
+    foreach ($n in @(Get-FettleThemeChoices)) {
+        if ([string]::Equals($Requested, $n, [StringComparison]::OrdinalIgnoreCase)) { $req = $n }
+    }
+    $hc = $false
+    try { $hc = [bool][System.Windows.SystemParameters]::HighContrast } catch { $hc = $false }
+    $script:FettleThemeRequested = $req
+    $script:FettleTheme = Resolve-FettleTheme $req $hc (Get-FettleAppsUseLight)
+}
+
+# Format-FettleThemeLabel: The theme in use as a phrase, for About and the Settings tooltip.
+function Format-FettleThemeLabel {
+    if (-not $script:FettleTheme) { return 'chosen when the window opens (Auto follows the Windows app mode)' }
+    if ($script:FettleTheme -eq 'Contrast') { return 'Contrast (the colours of the Windows contrast theme)' }
+    if ($script:FettleThemeRequested -eq 'Auto') { return ($script:FettleTheme + ' (follows the Windows app mode)') }
+    return $script:FettleTheme
+}
+
+# Get-FettleThemeArguments: The arguments that carry the theme to Fettle restarted as administrator: one of the fixed
+#   theme names, never text from elsewhere.
+function Get-FettleThemeArguments([string]$Requested) {
+    foreach ($n in @(@('Auto') + @(Get-FettleThemeChoices))) {
+        if ([string]::Equals($Requested, $n, [StringComparison]::OrdinalIgnoreCase)) { return ('-Theme ' + $n) }
+    }
+    return ''
+}
+
+# New-FettleThemeBrushes: One brush per name of a theme, keyed Fe.<name>.
+#   What:    A fixed colour becomes a frozen brush. For Contrast the brush is the one Windows has for that system colour.
+function New-FettleThemeBrushes([string]$Theme) {
+    $colors = Get-FettleThemeColors $Theme
+    $conv = New-Object System.Windows.Media.BrushConverter
+    $map = @{}
+    foreach ($k in @($colors.Keys)) {
+        $v = [string]$colors[$k]
+        if ($Theme -eq 'Contrast') {
+            if ($v -eq 'Transparent') { $map['Fe.' + $k] = [System.Windows.Media.Brushes]::Transparent; continue }
+            $prop = [System.Windows.SystemColors].GetProperty($v + 'Brush')
+            if ($null -eq $prop) { throw ("No Windows system colour '{0}' (theme table, {1})." -f $v, $k) }
+            $map['Fe.' + $k] = $prop.GetValue($null, $null)
+            continue
+        }
+        $b = $conv.ConvertFromInvariantString($v)
+        if ($b.CanFreeze) { $b.Freeze() }
+        $map['Fe.' + $k] = $b
+    }
+    return $map
+}
+
+# The styles every window starts from: Fettle's own template for each control, drawn with the theme keys only.
+# Get-FettleWindowXaml puts them where a window definition says <!--FE-STYLES-->. The control templates are
+# Palisade's (src/78_theme.ps1 there); the tree's are Fettle's. A tree row shows the selection on its header only,
+# with the focus border while the tree has the keyboard, and keeps the colours of its risk badge and status.
+$script:FettleStyles = @'
+    <Style x:Key="FeFocus">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate>
+            <Grid>
+              <Rectangle Margin="-3" StrokeThickness="1" Stroke="{DynamicResource Fe.FocusEdge}" RadiusX="5" RadiusY="5" SnapsToDevicePixels="True"/>
+              <Rectangle Margin="-2" StrokeThickness="2" Stroke="{DynamicResource Fe.Focus}" RadiusX="4" RadiusY="4" SnapsToDevicePixels="True"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="FeButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.BtnFg}"/>
+      <Setter Property="Background" Value="{DynamicResource Fe.BtnBg}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.BtnBorder}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="10,4"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FeFocus}"/>
+      <Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3"/>
+              <Border x:Name="Tint" Background="{DynamicResource Fe.Hover}" CornerRadius="3" Opacity="0"/>
+              <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="1"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tint" Property="Background" Value="{DynamicResource Fe.Pressed}"/><Setter TargetName="Tint" Property="Opacity" Value="1"/></Trigger>
+              <Trigger Property="IsDefaulted" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Fe.Accent}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="Button" BasedOn="{StaticResource FeButton}"/>
+    <Style x:Key="FePrimary" TargetType="Button" BasedOn="{StaticResource FeButton}">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.PrimaryFg}"/>
+      <Setter Property="Background" Value="{DynamicResource Fe.PrimaryBg}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.PrimaryBorder}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="FeChromeButton" TargetType="Button">
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Foreground" Value="{DynamicResource Fe.HeaderFg}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid Background="{TemplateBinding Background}">
+              <Border x:Name="Tint" Background="{DynamicResource Fe.Hover}" Opacity="0"/>
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="1"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tint" Property="Background" Value="{DynamicResource Fe.Pressed}"/><Setter TargetName="Tint" Property="Opacity" Value="1"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="FeChromeClose" TargetType="Button" BasedOn="{StaticResource FeChromeButton}">
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="{DynamicResource Fe.CloseBg}"/>
+          <Setter Property="Foreground" Value="{DynamicResource Fe.CloseFg}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="FeIcon" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,0,7,0"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.Text}"/>
+      <Setter Property="Background" Value="{DynamicResource Fe.BtnBg}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.BtnBorder}"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FeFocus}"/>
+      <Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Background="Transparent">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Border x:Name="Box" Grid.Column="0" Width="14" Height="14" VerticalAlignment="Center" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="2">
+                <Grid>
+                  <Path x:Name="Mark" Data="M 2 6 L 5 9 L 10 3" Stroke="{DynamicResource Fe.BtnFg}" StrokeThickness="1.8" Visibility="Collapsed"/>
+                  <Rectangle x:Name="Half" Width="6" Height="6" Fill="{DynamicResource Fe.BtnFg}" Visibility="Collapsed"/>
+                </Grid>
+              </Border>
+              <ContentPresenter x:Name="Label" Grid.Column="1" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="HasContent" Value="True"><Setter TargetName="Label" Property="Margin" Value="6,0,0,0"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="IsChecked" Value="{x:Null}"><Setter TargetName="Half" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Fe.Accent}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.BtnFg}"/>
+      <Setter Property="Padding" Value="8,5"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="Bd" Background="Transparent" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Fe.Sel}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Fe.SelFg}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.BtnFg}"/>
+      <Setter Property="Background" Value="{DynamicResource Fe.BtnBg}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.BtnBorder}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="8,4,6,4"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FeFocus}"/>
+      <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid x:Name="Root">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="22"/></Grid.ColumnDefinitions>
+              <Popup x:Name="PART_Popup" Grid.ColumnSpan="2" AllowsTransparency="True" Placement="Bottom" Focusable="False" PopupAnimation="None" IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                <Border MinWidth="{Binding ActualWidth, ElementName=Root}" MaxHeight="{TemplateBinding MaxDropDownHeight}" Margin="0,1,0,0" Background="{DynamicResource Fe.BtnBg}" BorderBrush="{DynamicResource Fe.BtnBorder}" BorderThickness="1" CornerRadius="3">
+                  <ScrollViewer>
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                  </ScrollViewer>
+                </Border>
+              </Popup>
+              <ToggleButton x:Name="Drop" Grid.ColumnSpan="2" Focusable="False" IsTabStop="False" ClickMode="Press" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Grid>
+                      <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3"/>
+                      <Border x:Name="Tint" Background="{DynamicResource Fe.Hover}" CornerRadius="3" Opacity="0"/>
+                      <Path Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource Fe.BtnFg}" StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="1"/></Trigger>
+                      <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tint" Property="Background" Value="{DynamicResource Fe.Pressed}"/><Setter TargetName="Tint" Property="Opacity" Value="1"/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter Grid.Column="0" IsHitTestVisible="False" Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Drop" Property="BorderBrush" Value="{DynamicResource Fe.Accent}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.Text}"/>
+      <Setter Property="Background" Value="{DynamicResource Fe.Surface}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.BtnBorder}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource Fe.Text}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource Fe.Accent}"/>
+      <Setter Property="Padding" Value="5,3"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" SnapsToDevicePixels="True">
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Fe.Accent}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="FeScrollPage" TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="FeScrollThumb" TargetType="Thumb">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Thumb">
+            <Grid Background="Transparent">
+              <Border x:Name="Bar" Margin="3" CornerRadius="3" Background="{DynamicResource Fe.Thumb}"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Margin" Value="2"/></Trigger>
+              <Trigger Property="IsDragging" Value="True"><Setter TargetName="Bar" Property="Margin" Value="2"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <ControlTemplate x:Key="FeScrollV" TargetType="ScrollBar">
+      <Grid Background="{TemplateBinding Background}">
+        <Track x:Name="PART_Track" IsDirectionReversed="True">
+          <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource FeScrollPage}" Command="{x:Static ScrollBar.PageUpCommand}"/></Track.DecreaseRepeatButton>
+          <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource FeScrollPage}" Command="{x:Static ScrollBar.PageDownCommand}"/></Track.IncreaseRepeatButton>
+          <Track.Thumb><Thumb Style="{StaticResource FeScrollThumb}"/></Track.Thumb>
+        </Track>
+      </Grid>
+    </ControlTemplate>
+    <ControlTemplate x:Key="FeScrollH" TargetType="ScrollBar">
+      <Grid Background="{TemplateBinding Background}">
+        <Track x:Name="PART_Track">
+          <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource FeScrollPage}" Command="{x:Static ScrollBar.PageLeftCommand}"/></Track.DecreaseRepeatButton>
+          <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource FeScrollPage}" Command="{x:Static ScrollBar.PageRightCommand}"/></Track.IncreaseRepeatButton>
+          <Track.Thumb><Thumb Style="{StaticResource FeScrollThumb}"/></Track.Thumb>
+        </Track>
+      </Grid>
+    </ControlTemplate>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Width" Value="12"/>
+      <Setter Property="MinWidth" Value="12"/>
+      <Setter Property="Template" Value="{StaticResource FeScrollV}"/>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Width" Value="Auto"/>
+          <Setter Property="MinWidth" Value="0"/>
+          <Setter Property="Height" Value="12"/>
+          <Setter Property="MinHeight" Value="12"/>
+          <Setter Property="Template" Value="{StaticResource FeScrollH}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style TargetType="ScrollViewer">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollViewer">
+            <Grid Background="{TemplateBinding Background}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Grid.Row="0" Grid.Column="0" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" CanContentScroll="{TemplateBinding CanContentScroll}"/>
+              <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Row="0" Grid.Column="1" Cursor="Arrow" AutomationProperties.AutomationId="VerticalScrollBar" Minimum="0" Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}" Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+              <ScrollBar x:Name="PART_HorizontalScrollBar" Grid.Row="1" Grid.Column="0" Orientation="Horizontal" Cursor="Arrow" AutomationProperties.AutomationId="HorizontalScrollBar" Minimum="0" Maximum="{TemplateBinding ScrollableWidth}" ViewportSize="{TemplateBinding ViewportWidth}" Value="{Binding HorizontalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}" Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ProgressBar">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.PrimaryBg}"/>
+      <Setter Property="Background" Value="{DynamicResource Fe.Surface}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.BtnBorder}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Grid>
+              <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4"/>
+              <Rectangle x:Name="PART_Track" Margin="1"/>
+              <Border x:Name="PART_Indicator" Margin="1" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="GroupBox">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.Text}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="12,10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="GroupBox">
+            <DockPanel>
+              <ContentPresenter DockPanel.Dock="Top" ContentSource="Header" Margin="2,0,0,5" TextElement.FontWeight="SemiBold" RecognizesAccessKey="True"/>
+              <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                <ContentPresenter/>
+              </Border>
+            </DockPanel>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ToolTip">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.BtnFg}"/>
+      <Setter Property="Background" Value="{DynamicResource Fe.BtnBg}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Fe.BtnBorder}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="8,5"/>
+      <Setter Property="MaxWidth" Value="520"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToolTip">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter>
+                <ContentPresenter.Resources>
+                  <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+                </ContentPresenter.Resources>
+              </ContentPresenter>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="FeSplitV" TargetType="GridSplitter">
+      <Setter Property="Background" Value="{DynamicResource Fe.Line}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FeFocus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="GridSplitter">
+            <Grid Background="Transparent">
+              <Rectangle Width="1" HorizontalAlignment="Center" Fill="{TemplateBinding Background}"/>
+              <Rectangle Width="3" Height="36" RadiusX="1.5" RadiusY="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource Fe.Split}"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="FeSplitH" TargetType="GridSplitter">
+      <Setter Property="Background" Value="{DynamicResource Fe.Line}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FeFocus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="GridSplitter">
+            <Grid Background="Transparent">
+              <Rectangle Height="1" VerticalAlignment="Center" Fill="{TemplateBinding Background}"/>
+              <Rectangle Width="36" Height="3" RadiusX="1.5" RadiusY="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource Fe.Split}"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TreeView">
+      <Setter Property="Background" Value="{DynamicResource Fe.Surface}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Fe.Text}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style x:Key="FeExpander" TargetType="ToggleButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Width" Value="19"/>
+      <Setter Property="Height" Value="18"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border Background="Transparent">
+              <Path x:Name="Arrow" Data="M 0 0 L 4 4 L 0 8" Stroke="{DynamicResource Fe.Muted}" StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Arrow" Property="Data" Value="M 0 0 L 4 4 L 8 0"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Arrow" Property="Stroke" Value="{DynamicResource Fe.Accent}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TreeViewItem">
+      <Setter Property="Foreground" Value="{DynamicResource Fe.Text}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Padding" Value="3,2"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TreeViewItem">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" MinWidth="19"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+              <ToggleButton x:Name="Expander" Style="{StaticResource FeExpander}" ClickMode="Press" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"/>
+              <Border x:Name="Bd" Grid.Column="1" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="3" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                <ContentPresenter x:Name="PART_Header" ContentSource="Header" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+              </Border>
+              <ItemsPresenter x:Name="ItemsHost" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsExpanded" Value="False"><Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed"/></Trigger>
+              <Trigger Property="HasItems" Value="False"><Setter TargetName="Expander" Property="Visibility" Value="Hidden"/></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Fe.Sel}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Fe.SelFg}"/>
+              </Trigger>
+              <MultiTrigger>
+                <MultiTrigger.Conditions>
+                  <Condition Property="IsSelected" Value="True"/>
+                  <Condition Property="IsKeyboardFocusWithin" Value="True"/>
+                </MultiTrigger.Conditions>
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Fe.Focus}"/>
+              </MultiTrigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+'@
+
+# The title bar Fettle draws itself in a dark theme, where the one Windows gives a desktop program stays light. A
+# window definition says <!--FE-FRAME-HEAD--> before its content and <!--FE-FRAME-TAIL--> after it. The bar is
+# hidden until Set-FettleWindowChrome shows it; in a light theme the window has the title bar of Windows.
+$script:FettleChromeHead = @'
+  <Border x:Name="FeChromeFrame" BorderBrush="{DynamicResource Fe.Line}" BorderThickness="0">
+    <DockPanel>
+      <Grid x:Name="FeChromeBar" DockPanel.Dock="Top" Height="32" Background="{DynamicResource Fe.Header}" Visibility="Collapsed">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Path x:Name="ImgChromeLogo" Grid.Column="0" Width="16" Height="16" Margin="10,0,0,0" Stretch="Uniform" VerticalAlignment="Center" Fill="{DynamicResource Fe.Brand}"/>
+        <TextBlock Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Fe.HeaderFg}" TextTrimming="CharacterEllipsis" Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}"/>
+        <StackPanel Grid.Column="2" Orientation="Horizontal">
+          <Button x:Name="BtnChromeMin" Style="{StaticResource FeChromeButton}" WindowChrome.IsHitTestVisibleInChrome="True" Content="&#xE921;" ToolTip="Minimize" AutomationProperties.Name="Minimize"/>
+          <Button x:Name="BtnChromeMax" Style="{StaticResource FeChromeButton}" WindowChrome.IsHitTestVisibleInChrome="True" Content="&#xE922;" ToolTip="Maximize" AutomationProperties.Name="Maximize"/>
+          <Button x:Name="BtnChromeClose" Style="{StaticResource FeChromeClose}" WindowChrome.IsHitTestVisibleInChrome="True" Content="&#xE8BB;" ToolTip="Close" AutomationProperties.Name="Close"/>
+        </StackPanel>
+      </Grid>
+'@
+$script:FettleChromeTail = @'
+    </DockPanel>
+  </Border>
+'@
+
+# Get-FettleMaximizedInset: How far a maximized window reaches past the screen on each side, in WPF units. With
+#   Fettle's own title bar the whole window is content, so the content moves in by that much.
+function Get-FettleMaximizedInset {
+    try { return ([double][System.Windows.SystemParameters]::WindowResizeBorderThickness.Left + 4.0) }
+    catch { return 8.0 }
+}
+
+# Update-FettleChromeState: Fits Fettle's own title bar to its window: the edge, the inset when maximized, and the
+#   maximize or restore button.
+function Update-FettleChromeState($Window) {
+    if ($null -eq $Window) { return }
+    $frame = $Window.FindName('FeChromeFrame')
+    $max = $Window.FindName('BtnChromeMax')
+    if ($null -eq $frame -or $null -eq $max) { return }
+    $chrome = [System.Windows.Shell.WindowChrome]::GetWindowChrome($Window)
+    $isMax = ($Window.WindowState -eq [System.Windows.WindowState]::Maximized)
+    $pad = 0.0
+    $edge = 0.0
+    if ($null -ne $chrome) {
+        if ($isMax) { $pad = Get-FettleMaximizedInset } else { $edge = 1.0 }
+        # Windows takes the top of the window, down to the resize border (6) plus CaptionHeight, for the caption.
+        try { $chrome.CaptionHeight = 26.0 + $pad } catch { }
+    }
+    $frame.Padding = New-Object System.Windows.Thickness($pad)
+    $frame.BorderThickness = New-Object System.Windows.Thickness($edge)
+    $glyph = 0xE922
+    $name = 'Maximize'
+    if ($isMax) { $glyph = 0xE923; $name = 'Restore' }
+    $max.Content = [string][char]$glyph
+    $max.ToolTip = $name
+    [System.Windows.Automation.AutomationProperties]::SetName($max, $name)
+}
+
+# Set-FettleWindowChrome: Switches Fettle's own title bar of a window on (dark themes) or off.
+#   What:    On: the window keeps its frame for resizing and snapping, and its caption is the bar Fettle draws. Off: the
+#            title bar of Windows is back. When Windows refuses, its title bar stays; the window works either way.
+function Set-FettleWindowChrome($Window, [bool]$On) {
+    if ($null -eq $Window) { return }
+    $bar = $Window.FindName('FeChromeBar')
+    if ($null -eq $bar) { return }
+    try {
+        if ($On) {
+            $chrome = New-Object System.Windows.Shell.WindowChrome
+            $chrome.CaptionHeight = 26.0
+            $chrome.ResizeBorderThickness = New-Object System.Windows.Thickness(6.0)
+            # A frame of one pixel that the content covers: Windows then still draws the shadow around the window.
+            $chrome.GlassFrameThickness = New-Object System.Windows.Thickness(0.0, 0.0, 0.0, 1.0)
+            $chrome.CornerRadius = New-Object System.Windows.CornerRadius(0.0)
+            $chrome.UseAeroCaptionButtons = $false
+            [System.Windows.Shell.WindowChrome]::SetWindowChrome($Window, $chrome)
+            $bar.Visibility = [System.Windows.Visibility]::Visible
+        }
+        else {
+            [System.Windows.Shell.WindowChrome]::SetWindowChrome($Window, $null)
+            $bar.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+    }
+    catch {
+        $bar.Visibility = [System.Windows.Visibility]::Collapsed
+        try { [System.Windows.Shell.WindowChrome]::SetWindowChrome($Window, $null) } catch { }
+    }
+    Update-FettleChromeState $Window
+}
+
+# The logo: a broom with a sparkle (dev/logo.py, which also writes docs/images/logo.svg; ps_static_check.py fails when
+# these two lines differ from what it draws). FettleLogoPath is its outline as WPF path markup in a 24 x 24 box, which
+# the windows fill with a colour of the theme. FettleLogoIco is a Windows icon (.ico, base64) of the same outline, for
+# the title bar Windows draws, the taskbar and Alt+Tab. An icon file, as in Palisade: given any other picture, WPF
+# makes the icon by drawing it off screen, which can draw nothing in a disconnected Remote Desktop session.
+$script:FettleLogoPath = 'F1 M12.91,10.87 L20.75,1.53 L20.95,1.34 L21.19,1.21 L21.46,1.16 L21.74,1.17 L22,1.25 L22.23,1.4 L22.41,1.6 L22.54,1.84 L22.6,2.11 L22.59,2.38 L22.51,2.65 L22.36,2.88 L14.52,12.22 Z M12.16,9.2 L16.29,12.67 L15.1,14.41 L10.65,10.68 Z M10.19,11.07 L14.79,14.93 L11.8,23 L9.89,21.39 L11.67,17.4 L9.2,20.81 L7.63,19.5 L9.98,15.99 L6.94,18.92 L5.37,17.6 L8.3,14.58 L4.68,17.02 L2.76,15.42 Z M6.34,6.14 L5.6,10 L4.86,6.14 L1,5.4 L4.86,4.66 L5.6,0.8 L6.34,4.66 L10.2,5.4 Z M10.72,2.52 L10.4,4.1 L10.08,2.52 L8.5,2.2 L10.08,1.88 L10.4,0.3 L10.72,1.88 L12.3,2.2 Z'
+$script:FettleLogoIco = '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'
+$script:FettleLogoIcon = $null
+
+# Get-FettleLogoIcon: The window icon, read once from $script:FettleLogoIco; $null when it cannot be read, and the
+#   window then opens without one. WPF picks the frame that fits the size Windows asks for.
+function Get-FettleLogoIcon {
+    if ($null -eq $script:FettleLogoIcon) {
+        try {
+            $stream = New-Object System.IO.MemoryStream(, [Convert]::FromBase64String($script:FettleLogoIco))
+            $decoder = New-Object System.Windows.Media.Imaging.IconBitmapDecoder($stream, [System.Windows.Media.Imaging.BitmapCreateOptions]::None,
+                [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+            $script:FettleLogoIcon = $decoder.Frames[0]
+        }
+        catch { $script:FettleLogoIcon = $false }
+    }
+    if ($script:FettleLogoIcon -is [System.Windows.Media.ImageSource]) { return $script:FettleLogoIcon }
+    return $null
+}
+
+# Set-FettleWindowLogo: Gives a window the icon, and the outline of the logo to its logo shapes (ImgLogo,
+#   ImgChromeLogo). Each shape has its own fill, a colour of the theme.
+function Set-FettleWindowLogo($Window) {
+    $icon = Get-FettleLogoIcon
+    if ($null -ne $icon) { $Window.Icon = $icon }
+    $outline = [System.Windows.Media.Geometry]::Parse($script:FettleLogoPath)
+    $outline.Freeze()
+    foreach ($name in @('ImgLogo', 'ImgChromeLogo')) {
+        $shape = $Window.FindName($name)
+        if ($null -ne $shape) { $shape.Data = $outline }
+    }
+}
+
+# Connect-FettleChrome: Wires the buttons of Fettle's own title bar and keeps the bar in step with the window. A dialog
+#   (not in the taskbar) has no Minimize, and one that cannot be resized has no Maximize either.
+function Connect-FettleChrome($Window) {
+    $min = $Window.FindName('BtnChromeMin')
+    $max = $Window.FindName('BtnChromeMax')
+    $close = $Window.FindName('BtnChromeClose')
+    if ($null -eq $min -or $null -eq $max -or $null -eq $close) { return }
+    if (-not $Window.ShowInTaskbar) { $min.Visibility = [System.Windows.Visibility]::Collapsed }
+    if ($Window.ResizeMode -eq [System.Windows.ResizeMode]::NoResize) { $max.Visibility = [System.Windows.Visibility]::Collapsed }
+    $min.Add_Click({
+            $w = [System.Windows.Window]::GetWindow($this)
+            if ($null -ne $w) { $w.WindowState = [System.Windows.WindowState]::Minimized }
+        })
+    $max.Add_Click({
+            $w = [System.Windows.Window]::GetWindow($this)
+            if ($null -eq $w) { return }
+            if ($w.WindowState -eq [System.Windows.WindowState]::Maximized) { $w.WindowState = [System.Windows.WindowState]::Normal }
+            else { $w.WindowState = [System.Windows.WindowState]::Maximized }
+        })
+    $close.Add_Click({
+            $w = [System.Windows.Window]::GetWindow($this)
+            if ($null -ne $w) { $w.Close() }
+        })
+    $Window.Add_StateChanged({ Update-FettleChromeState $this })
+}
+
+# Set-FettleWindowTheme: Gives a window the brushes of a theme, and Fettle's own title bar in a dark theme. A later
+#   call replaces the brushes, and the window follows at once.
+function Set-FettleWindowTheme($Window, [string]$Theme) {
+    $brushes = New-FettleThemeBrushes $Theme
+    foreach ($k in @($brushes.Keys)) { $Window.Resources[$k] = $brushes[$k] }
+    Set-FettleWindowChrome $Window ($script:FettleDarkThemes -contains $Theme)
+}
+
+# Set-FettleThemeRequest: Applies a theme asked for (Auto or a theme name) to the windows given, at once.
+function Set-FettleThemeRequest([string]$Requested, $Windows) {
+    Initialize-FettleTheme $Requested
+    foreach ($w in @($Windows)) { if ($null -ne $w) { Set-FettleWindowTheme $w $script:FettleTheme } }
+}
+
+# Get-FettleWindowXaml: A window definition with the styles, and the frame of the own title bar, put in at its three
+#   markers. Throws when a marker is missing.
+function Get-FettleWindowXaml([string]$Xaml) {
+    foreach ($mark in @('<!--FE-STYLES-->', '<!--FE-FRAME-HEAD-->', '<!--FE-FRAME-TAIL-->')) {
+        if ($Xaml.IndexOf($mark, [StringComparison]::Ordinal) -lt 0) { throw ('The window definition lacks the marker {0}.' -f $mark) }
+    }
+    return $Xaml.Replace('<!--FE-STYLES-->', $script:FettleStyles).Replace('<!--FE-FRAME-HEAD-->', $script:FettleChromeHead).Replace('<!--FE-FRAME-TAIL-->', $script:FettleChromeTail)
+}
+
+# New-FettleWindow: Loads a window definition, with the logo and its own title bar wired; the caller sets the theme.
+function New-FettleWindow([string]$Xaml) {
+    $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml](Get-FettleWindowXaml $Xaml))))
+    Set-FettleWindowLogo $w
+    Connect-FettleChrome $w
+    return $w
+}
+
+# Get-FettleSettingsPath: settings.json in Fettle's data folder. It remembers the theme picked in Settings and whether
+#   the winapp2.ini community rules are shown, nothing else: the run options start from the switches each time, so a
+#   box cleared once is a choice of that session only.
+function Get-FettleSettingsPath { return (Join-Path (Get-FettleDataRoot) 'settings.json') }
+
+# Read-FettleSettings: What settings.json remembers: the theme and whether to show the winapp2.ini rules.
+#   What:    Only Auto or a theme of Get-FettleThemeChoices is taken, else Auto; winapp2 only when it is the JSON value
+#            true. A missing file or one that does not parse gives Auto and no winapp2.
+function Read-FettleSettings([string]$Path) {
+    if (-not $Path) { $Path = Get-FettleSettingsPath }
+    $theme = 'Auto'; $w2 = $false
+    try {
+        if ([IO.File]::Exists($Path)) {
+            $doc = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+            foreach ($n in @(Get-FettleThemeChoices)) {
+                if ([string]::Equals([string]$doc.theme, $n, [StringComparison]::OrdinalIgnoreCase)) { $theme = $n }
+            }
+            $w2 = ($doc.winapp2 -is [bool] -and $doc.winapp2)
+        }
+    }
+    catch { $theme = 'Auto'; $w2 = $false }
+    return [pscustomobject]@{ Theme = $theme; Winapp2 = $w2 }
+}
+
+# Save-FettleSettings: Writes the theme and the winapp2 choice to settings.json. Returns '' when it was saved, else the
+#   reason.
+function Save-FettleSettings([string]$Theme, [bool]$Winapp2, [string]$Path) {
+    if (-not $Path) { $Path = Get-FettleSettingsPath }
+    try {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+        $json = [pscustomobject]@{ schema = 'fettle.settings/1'; theme = $Theme; winapp2 = $Winapp2 } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
+        return ''
+    }
+    catch { return [string]$_.Exception.Message }
+}
+
+# Where Settings downloads winapp2.ini from: the winapp2 project's base file, the one its readme offers to cleaners
+# other than CCleaner, with no content removed or changed. HTTPS only (ps_static_check.py checks it).
+$script:FettleWinapp2Url = 'https://raw.githubusercontent.com/MoscaDotTo/Winapp2/master/Non-CCleaner/Winapp2.ini'
+# The largest winapp2.ini a download may be. The file was 1.8 MB in December 2026.
+$script:FettleWinapp2MaxBytes = 32MB
+
+# Get-FettleWinapp2Path: The downloaded winapp2.ini: winapp2.ini next to settings.json.
+function Get-FettleWinapp2Path { return (Join-Path (Get-FettleDataRoot) 'winapp2.ini') }
+
+# Get-FettleWinapp2Info: What the head of a winapp2.ini says about it, without reading the rest.
+#   Out:     @{ Exists; Version (its "; Version:" line, or ''); Entries (its "; # of entries:" line as a number, or 0);
+#            Date (when the file was written, or $null) }.
+function Get-FettleWinapp2Info([string]$Path) {
+    $info = [pscustomobject]@{ Exists = $false; Version = ''; Entries = 0; Date = $null }
+    if (-not $Path -or -not [IO.File]::Exists($Path)) { return $info }
+    $info.Exists = $true
+    try {
+        $info.Date = [IO.File]::GetLastWriteTime($Path)
+        $sr = [IO.StreamReader]::new($Path, [Text.Encoding]::UTF8)
+        try {
+            for ($i = 0; $i -lt 40; $i++) {
+                $line = $sr.ReadLine()
+                if ($null -eq $line) { break }
+                if ($line -match '^\s*;\s*Version:\s*(\S+)') { $info.Version = $Matches[1] }
+                elseif ($line -match '^\s*;\s*#\s*of\s*entries:\s*([\d,.]+)') { $info.Entries = [int]($Matches[1] -replace '[,.]', '') }
+                elseif ($line -match '^\s*\[') { break }
+            }
+        } finally { $sr.Dispose() }
+    } catch { }
+    return $info
+}
+
+# Test-FettleWinapp2File: Whether a downloaded file is a whole winapp2.ini, before it replaces the copy Fettle has.
+#   What:    It must be text that starts with a comment or a [section], as winapp2.ini does (an error page starts with
+#            <), hold at least one entry, and, when its head gives the number of entries, hold exactly that many: a
+#            download that stopped early has fewer.
+#   Out:     @{ Ok; Reason; Entries; Version }.
+function Test-FettleWinapp2File([string]$Path) {
+    $r = [pscustomobject]@{ Ok = $false; Reason = ''; Entries = 0; Version = '' }
+    try {
+        $text = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+        if ($text.IndexOf([char]0) -ge 0) { $r.Reason = 'it holds binary data'; return $r }
+        $first = $text.TrimStart([char]0xFEFF, [char]' ', [char]"`t", [char]"`r", [char]"`n")
+        if (-not $first) { $r.Reason = 'it is empty'; return $r }
+        if ($first[0] -ne [char]';' -and $first[0] -ne [char]'[') { $r.Reason = 'it is not a winapp2.ini file'; return $r }
+        $info = Get-FettleWinapp2Info $Path
+        $r.Version = $info.Version
+        $r.Entries = @(Read-FettleWinapp2 $Path).Count
+        if ($r.Entries -eq 0) { $r.Reason = 'it has no entries'; return $r }
+        if ($info.Entries -gt 0 -and $info.Entries -ne $r.Entries) { $r.Reason = ('it has {0} entries where its head says {1}, so the download is incomplete' -f $r.Entries, $info.Entries); return $r }
+        $r.Ok = $true
+    } catch { $r.Reason = [string]$_.Exception.Message }
+    return $r
+}
+
+# Install-FettleWinapp2File: Puts a checked download ($Tmp) where the winapp2.ini Fettle uses is ($Dest): in one step
+#   over the copy there (File.Replace), or moved there when there is none.
+#   Why:     [NullString]::Value, not $null: PowerShell passes $null to a .NET string as '', which File.Replace refuses
+#            as a backup path.
+function Install-FettleWinapp2File([string]$Tmp, [string]$Dest) {
+    if ([IO.File]::Exists($Dest)) { [IO.File]::Replace($Tmp, $Dest, [NullString]::Value) } else { [IO.File]::Move($Tmp, $Dest) }
+}
+
+# Save-FettleWinapp2Download: Downloads winapp2.ini from $script:FettleWinapp2Url to $Dest.
+#   What:    HTTPS with TLS 1.2 or later, through the proxy Windows is set to use, with no credentials or cookies;
+#            at most 2 minutes. The file goes to $Dest.download first and replaces $Dest only when it is at most
+#            $script:FettleWinapp2MaxBytes and Test-FettleWinapp2File accepts it, so a failed, partial or wrong download
+#            leaves the copy that was there. $Pump (the window's) keeps the window responsive while it waits.
+#   Out:     '' when it was saved, else the reason.
+#   Effects: the only network request Fettle makes, and only when Settings asks for it.
+function Save-FettleWinapp2Download([string]$Dest, [scriptblock]$Pump) {
+    $tmp = $Dest + '.download'
+    $wc = $null
+    try {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Dest))
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $wc = [Net.WebClient]::new()
+        $wc.Headers['User-Agent'] = 'Fettle/' + $script:FettleVersion
+        $task = $wc.DownloadFileTaskAsync([Uri]$script:FettleWinapp2Url, $tmp)
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $task.IsCompleted) {
+            if ($Pump) { try { $null = & $Pump } catch { } }
+            if ($watch.Elapsed.TotalSeconds -gt 120) { [void]$wc.CancelAsync(); return 'the download took longer than 2 minutes' }
+            Start-Sleep -Milliseconds 40
+        }
+        if ($task.IsCanceled) { return 'the download was cancelled' }
+        if ($task.IsFaulted) { return [string]$task.Exception.GetBaseException().Message }
+        if (([IO.FileInfo]::new($tmp)).Length -gt $script:FettleWinapp2MaxBytes) { return 'the file is larger than 32 MB, which winapp2.ini never is' }
+        $check = Test-FettleWinapp2File $tmp
+        if (-not $check.Ok) { return ('the file downloaded is not usable: {0}' -f $check.Reason) }
+        Install-FettleWinapp2File $tmp $Dest
+        return ''
+    }
+    catch { return [string]$_.Exception.Message }
+    finally {
+        if ($wc) { $wc.Dispose() }
+        if ([IO.File]::Exists($tmp)) { try { [IO.File]::Delete($tmp) } catch { } }
+    }
+}
+
+# Format-FettleWinapp2State: One line for Settings on the winapp2.ini in use: given with -Winapp2, downloaded (when,
+#   which version, how many rules), or not downloaded yet.
+function Format-FettleWinapp2State([string]$CliPath) {
+    if ($CliPath -and -not [string]::Equals($CliPath, (Get-FettleWinapp2Path), [StringComparison]::OrdinalIgnoreCase)) {
+        $i = Get-FettleWinapp2Info $CliPath
+        return ('Using {0}, given with -Winapp2{1}.' -f (Format-FettleShortPath $CliPath), $(if ($i.Entries) { (': {0:N0} rules' -f $i.Entries) } else { '' }))
+    }
+    $i = Get-FettleWinapp2Info (Get-FettleWinapp2Path)
+    if (-not $i.Exists) { return 'Not downloaded yet. Tick the box and press OK, or press Download latest.' }
+    $parts = @(('Downloaded {0:yyyy-MM-dd}' -f $i.Date))
+    if ($i.Version) { $parts += ('version {0}' -f $i.Version) }
+    if ($i.Entries) { $parts += ('{0:N0} rules' -f $i.Entries) }
+    return (($parts -join ', ') + '.')
+}
+
+# Format-FettleShortPath: A path with the local application data folder or the profile folder at its start written as
+#   %LOCALAPPDATA% or %USERPROFILE%, so it names no user.
+function Format-FettleShortPath([string]$Path) {
+    if (-not $Path) { return '' }
+    foreach ($pair in @(@('%LOCALAPPDATA%', 'LocalApplicationData'), @('%USERPROFILE%', 'UserProfile'))) {
+        $base = ''
+        try { $base = ([string][Environment]::GetFolderPath($pair[1])).TrimEnd('\') } catch { $base = '' }
+        if (-not $base) { continue }
+        if ([string]::Equals($Path.TrimEnd('\'), $base, [StringComparison]::OrdinalIgnoreCase)) { return $pair[0] }
+        if ($Path.StartsWith($base + '\', [StringComparison]::OrdinalIgnoreCase)) { return ($pair[0] + $Path.Substring($base.Length)) }
+    }
+    return $Path
+}
+
+# Get-FettleAboutText: What this copy is, as About and -About show it: the version, the catalog, the SHA-256, where
+#   Fettle keeps its files, PowerShell and Windows, the theme, the everyday command lines, the project, the copyright
+#   and the licence.
+#   In:      $ItemCount: the items of the catalog itself. $FoundCount and $Winapp2Count: the items the window adds
+#            (startup apps, scheduled tasks and other apps found on this PC; winapp2.ini entries).
+#   Privacy: paths in the profile are written with %LOCALAPPDATA% or %USERPROFILE% (Format-FettleShortPath), so the text
+#            names no user and no computer, and can go into a bug report as it is.
+function Get-FettleAboutText([int]$ItemCount, [string]$Generated, [bool]$IsAdmin, [string]$LogRoot, [int]$FoundCount = 0, [int]$Winapp2Count = 0) {
+    $hash = Get-FettleScriptHash
+    if (-not $LogRoot) { $LogRoot = Join-Path (Get-FettleDataRoot) 'runs' }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add(('Fettle {0}: cleanup, reset and debloat for Windows, in one PowerShell file' -f $script:FettleVersion))
+    $lines.Add('')
+    $added = @()
+    if ($FoundCount -gt 0) { $added += ('{0} found on this PC' -f $FoundCount) }
+    if ($Winapp2Count -gt 0) { $added += ('{0} from winapp2.ini' -f $Winapp2Count) }
+    $lines.Add(('Catalog      {0} items{1}{2}' -f $ItemCount, $(if ($Generated) { ', generated ' + $Generated } else { '' }),
+            $(if ($added.Count) { '; the window adds ' + ($added -join ' and ') } else { '' })))
+    $lines.Add(('SHA-256      {0}' -f $(if ($hash) { $hash } else { 'not available (this file could not be hashed)' })))
+    $lines.Add(('This file    {0}' -f (Format-FettleShortPath $script:FettleScriptPath)))
+    $lines.Add(('Run folders  {0}' -f (Format-FettleShortPath $LogRoot)))
+    $lines.Add(('Settings     {0} (the theme, and whether the community rules are shown)' -f (Format-FettleShortPath (Get-FettleSettingsPath))))
+    $w2 = Get-FettleWinapp2Info (Get-FettleWinapp2Path)
+    $lines.Add(('winapp2.ini  {0}: {1}' -f (Format-FettleShortPath (Get-FettleWinapp2Path)), $(if (-not $w2.Exists) { 'not downloaded' } else {
+                    (@(('downloaded {0:yyyy-MM-dd}' -f $w2.Date)) + @($(if ($w2.Version) { 'version ' + $w2.Version }), $(if ($w2.Entries) { '{0:N0} rules' -f $w2.Entries }) | Where-Object { $_ })) -join ', ' })))
+    $lines.Add(('PowerShell   {0}' -f (Get-FettlePowerShellText)))
+    $lines.Add(('Windows      {0}' -f (Get-FettleOsText)))
+    $lines.Add(('Elevated     {0}' -f $(if ($IsAdmin) { 'yes' } else { 'no' })))
+    $lines.Add(('Theme        {0}' -f (Format-FettleThemeLabel)))
+    $lines.Add('')
+    $lines.Add('Everyday command lines, from the folder that holds Fettle.ps1:')
+    foreach ($pair in @(@('.\Fettle.ps1', 'open the window'), @('.\Fettle.ps1 -Analyze -Preset safe', 'a dry run of the Safe preset; changes nothing'),
+            @('.\Fettle.ps1 -Doctor', 'check this PC for the causes of known problems'), @('.\Fettle.ps1 -SelfTest', 'run the built-in tests'),
+            @('.\Fettle.ps1 -Restore <run folder>', 'undo a run'), @('.\Fettle.ps1 -BugReport', 'package a redacted bug report'),
+            @('.\Fettle.ps1 -About', 'print this text'))) {
+        $lines.Add(('  {0,-38}{1}' -f $pair[0], $pair[1]))
+    }
+    $lines.Add('')
+    $lines.Add('Project      https://github.com/Truvis/AIP-Fettle')
+    $lines.Add('Bugs, ideas  https://github.com/Truvis/AIP-Fettle/issues')
+    $lines.Add('')
+    $lines.Add('Copyright (c) 2026 TRUValue Information Security')
+    $lines.Add('Released under the MIT License: free to use, copy, change and share, with no warranty.')
+    return ($lines -join [Environment]::NewLine)
+}
+#endregion
+
 $script:FettleXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Fettle" Width="1200" Height="780" MinWidth="920" MinHeight="560"
-        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="12">
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="12"
+        Background="{DynamicResource Fe.Win}" Foreground="{DynamicResource Fe.Text}">
+  <!--
+      Every colour is a key of the theme table, Fe.<name>, and every control draws with the styles of
+      $script:FettleStyles; Get-FettleWindowXaml puts them in at the markers, and the frame of Fettle's own title bar
+      (dark themes) around the content.
+  -->
+  <Window.Resources>
+<!--FE-STYLES-->
+  </Window.Resources>
+<!--FE-FRAME-HEAD-->
   <DockPanel LastChildFill="True">
+    <!--
+        Header: the logo, the version and Windows, and the commands that are not about the selection: Settings, undo,
+        the run folder, bug reports and About.
+    -->
+    <Border DockPanel.Dock="Top" Background="{DynamicResource Fe.Header}" Padding="16,10">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="BtnSettings" Margin="0,0,6,0" ToolTip="The options for the next Analyze or Run (restore point, backups, programs and files in use, file age, app removal) and the theme" AutomationProperties.Name="Settings"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE713;"/><TextBlock Text="Settings" VerticalAlignment="Center"/></StackPanel></Button>
+          <Button x:Name="BtnRestore" Margin="0,0,6,0" ToolTip="Undo a previous run from its journal: pick journal.json in its run folder" AutomationProperties.Name="Undo a run..."><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE7A7;"/><TextBlock Text="Undo a run..." VerticalAlignment="Center"/></StackPanel></Button>
+          <Button x:Name="BtnOpenRuns" Margin="0,0,6,0" ToolTip="Open the folder that holds every run: its log, report, journal and backups" AutomationProperties.Name="Run folder"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE838;"/><TextBlock Text="Run folder" VerticalAlignment="Center"/></StackPanel></Button>
+          <Button x:Name="BtnBugReport" Margin="0,0,6,0" ToolTip="Gathers this session&apos;s logs, the last run and a health check into one redacted folder and zip. Nothing is sent." AutomationProperties.Name="Report a bug..."><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xEBE8;"/><TextBlock Text="Report a bug..." VerticalAlignment="Center"/></StackPanel></Button>
+          <Button x:Name="BtnAbout" Margin="0" ToolTip="The version, the SHA-256 of this file, where Fettle keeps its files, the licence and the everyday command lines" AutomationProperties.Name="About"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE946;"/><TextBlock Text="About" VerticalAlignment="Center"/></StackPanel></Button>
+        </StackPanel>
+        <Path x:Name="ImgLogo" DockPanel.Dock="Left" Width="36" Height="36" Margin="0,0,12,0" Stretch="Uniform" VerticalAlignment="Center" Fill="{DynamicResource Fe.Brand}"/>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="FETTLE" Foreground="{DynamicResource Fe.Brand}" FontSize="20" FontWeight="Bold"/>
+          <TextBlock x:Name="TxtHeaderSub" Foreground="{DynamicResource Fe.HeaderFg}" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
     <!--
         Banner: what is special about this session (not elevated, elevated as another account, a managed PC, Windows
         without security updates, a pending restart); hidden when there is nothing to say. BtnElevate restarts Fettle
         as administrator.
     -->
-    <Border x:Name="Banner" DockPanel.Dock="Top" Background="#FFF4E5" BorderBrush="#E87024" BorderThickness="0,0,0,1" Padding="12,6" Visibility="Collapsed">
+    <Border x:Name="Banner" DockPanel.Dock="Top" Background="{DynamicResource Fe.Banner}" BorderBrush="{DynamicResource Fe.Brand}" BorderThickness="4,0,0,0" Padding="12,6" Visibility="Collapsed">
       <DockPanel>
-        <Button x:Name="BtnElevate" DockPanel.Dock="Right" Content="Restart as administrator" Padding="10,3" Margin="12,0,0,0"/>
+        <Button x:Name="BtnElevate" DockPanel.Dock="Right" Margin="12,0,0,0" ToolTip="Restart Fettle elevated, with the same catalog, log folder and theme" AutomationProperties.Name="Restart as administrator"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE7EF;"/><TextBlock Text="Restart as administrator" VerticalAlignment="Center"/></StackPanel></Button>
         <TextBlock x:Name="BannerText" TextWrapping="Wrap" VerticalAlignment="Center"/>
       </DockPanel>
     </Border>
     <!--
-        Top bar: presets, the text filter, the risk limit and the selection count.
+        Selection bar: presets, the text filter, the risk limit, Select all and Clear selection, and the count.
+        Each label stays with its control: the WrapPanel wraps whole groups, never a label alone.
     -->
-    <Border DockPanel.Dock="Top" Padding="12,8" BorderBrush="#DDDDDD" BorderThickness="0,0,0,1">
-      <!-- Each label stays with its control: the WrapPanel wraps whole groups, never a label alone. -->
+    <Border DockPanel.Dock="Top" Padding="12,8" BorderBrush="{DynamicResource Fe.Line}" BorderThickness="0,0,0,1">
       <WrapPanel>
-        <TextBlock Text="Fettle" FontSize="18" FontWeight="SemiBold" Foreground="#E87024" VerticalAlignment="Center" Margin="0,0,18,0"/>
         <StackPanel Orientation="Horizontal" Margin="0,2,18,2">
           <TextBlock Text="Preset" VerticalAlignment="Center" Margin="0,0,6,0"/>
-          <ComboBox x:Name="CmbPreset" Width="200" VerticalAlignment="Center"/>
-          <Button x:Name="BtnApplyPreset" Content="Select preset" Padding="10,3" Margin="6,0,0,0"/>
+          <ComboBox x:Name="CmbPreset" Width="200" VerticalAlignment="Center" AutomationProperties.Name="Preset"/>
+          <Button x:Name="BtnApplyPreset" Content="Select preset" Margin="6,0,0,0" ToolTip="Replace the selection with the preset&apos;s items, within Max risk"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,2,18,2">
           <TextBlock Text="Filter" VerticalAlignment="Center" Margin="0,0,6,0"/>
-          <TextBox x:Name="TxtFilter" Width="200" VerticalAlignment="Center"/>
+          <TextBox x:Name="TxtFilter" Width="200" VerticalAlignment="Center" AutomationProperties.Name="Filter"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,2,18,2">
           <TextBlock Text="Max risk" VerticalAlignment="Center" Margin="0,0,6,0"/>
-          <ComboBox x:Name="CmbRisk" Width="100" VerticalAlignment="Center"/>
+          <ComboBox x:Name="CmbRisk" Width="100" VerticalAlignment="Center" AutomationProperties.Name="Max risk"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,2,0,2">
-          <Button x:Name="BtnSelectNone" Content="Clear selection" Padding="10,3"/>
-          <TextBlock x:Name="TxtSelCount" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="#555555"/>
+          <Button x:Name="BtnSelectAll" Content="Select all" Margin="0,0,6,0"
+                  ToolTip="Selects every item shown that applies to this PC, within Max risk and the filter"/>
+          <Button x:Name="BtnSelectNone" Content="Clear selection"/>
+          <TextBlock x:Name="TxtSelCount" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{DynamicResource Fe.Muted}"/>
         </StackPanel>
       </WrapPanel>
     </Border>
     <!--
         Relevance bar: show or hide items that do not apply here, the summary of what is hidden, and Re-check this PC.
     -->
-    <Border DockPanel.Dock="Top" Padding="12,5" Background="#FAFAFA" BorderBrush="#DDDDDD" BorderThickness="0,0,0,1">
+    <Border DockPanel.Dock="Top" Padding="12,5" Background="{DynamicResource Fe.Bar}" BorderBrush="{DynamicResource Fe.Line}" BorderThickness="0,0,0,1">
       <DockPanel>
-        <Button x:Name="BtnRecheck" DockPanel.Dock="Right" Content="Re-check this PC" Padding="10,2" Margin="12,0,0,0"/>
+        <Button x:Name="BtnRecheck" DockPanel.Dock="Right" Content="Re-check this PC" Padding="10,2" Margin="12,0,0,0" ToolTip="Run detection again: what is installed, what is already clean, what needs administrator rights"/>
         <CheckBox x:Name="ChkShowAll" DockPanel.Dock="Left" Content="Show items that do not apply here" VerticalAlignment="Center" Margin="0,0,14,0"/>
-        <TextBlock x:Name="TxtRelevance" VerticalAlignment="Center" Foreground="#555555" TextTrimming="CharacterEllipsis"/>
+        <TextBlock x:Name="TxtRelevance" VerticalAlignment="Center" Foreground="{DynamicResource Fe.Muted}" TextTrimming="CharacterEllipsis"/>
       </DockPanel>
     </Border>
     <!--
-        Bottom bar: status line and progress, Analyze, Run selected and Cancel.
+        Bottom bar: the status line and progress, Analyze, Run selected and Cancel. Nothing else: the options for a
+        run are in Settings.
     -->
-    <Border DockPanel.Dock="Bottom" Padding="12,8" BorderBrush="#DDDDDD" BorderThickness="0,1,0,0">
+    <Border DockPanel.Dock="Bottom" Padding="12,8" Background="{DynamicResource Fe.Bar}" BorderBrush="{DynamicResource Fe.Line}" BorderThickness="0,1,0,0">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-          <Button x:Name="BtnAnalyze" Content="Analyze (dry run)" Padding="14,5" Margin="0,0,8,0"/>
-          <Button x:Name="BtnRun" Content="Run selected" Padding="14,5" Margin="0,0,8,0" Background="#E87024" Foreground="White" FontWeight="SemiBold"/>
-          <Button x:Name="BtnCancel" Content="Cancel" Padding="14,5" IsEnabled="False"/>
+          <Button x:Name="BtnAnalyze" Padding="14,5" Margin="0,0,8,0" ToolTip="What each selected item would delete or change, and how much. Changes nothing." AutomationProperties.Name="Analyze (dry run)"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE721;"/><TextBlock Text="Analyze (dry run)" VerticalAlignment="Center"/></StackPanel></Button>
+          <Button x:Name="BtnRun" Padding="14,5" Style="{StaticResource FePrimary}" Margin="0,0,8,0" ToolTip="Run the selected items. Fettle first lists what cannot be undone and asks." AutomationProperties.Name="Run selected"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE768;"/><TextBlock Text="Run selected" VerticalAlignment="Center"/></StackPanel></Button>
+          <Button x:Name="BtnCancel" Padding="14,5" IsEnabled="False" Margin="0" ToolTip="Stop after the current step" AutomationProperties.Name="Cancel"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE711;"/><TextBlock Text="Cancel" VerticalAlignment="Center"/></StackPanel></Button>
         </StackPanel>
         <StackPanel VerticalAlignment="Center">
           <TextBlock x:Name="TxtStatus" Text="Ready" TextTrimming="CharacterEllipsis"/>
-          <ProgressBar x:Name="Progress" Height="6" Margin="0,4,16,0" Minimum="0" Maximum="100"/>
+          <ProgressBar x:Name="Progress" Height="8" Margin="0,5,16,0" Minimum="0" Maximum="100" AutomationProperties.Name="Progress"/>
         </StackPanel>
       </DockPanel>
-    </Border>
-    <!--
-        Options for the next run (the same choices as the command line switches), undo, the run folder and bug
-        reports.
-    -->
-    <Border DockPanel.Dock="Bottom" Padding="12,6" Background="#FAFAFA" BorderBrush="#DDDDDD" BorderThickness="0,1,0,0">
-      <WrapPanel>
-        <CheckBox x:Name="ChkRestorePoint" Content="Create restore point" IsChecked="True" Margin="0,0,16,0" VerticalAlignment="Center"/>
-        <CheckBox x:Name="ChkRegBackup" Content="Back up registry before deleting" IsChecked="True" Margin="0,0,16,0" VerticalAlignment="Center"/>
-        <CheckBox x:Name="ChkEvtArchive" Content="Archive event logs before clearing" IsChecked="True" Margin="0,0,16,0" VerticalAlignment="Center"/>
-        <CheckBox x:Name="ChkCloseApps" Content="Close running apps (browsers, Teams)" Margin="0,0,16,0" VerticalAlignment="Center"/>
-        <CheckBox x:Name="ChkCloseLocking" Content="Ask programs holding files to close" Margin="0,0,16,0" VerticalAlignment="Center" ToolTip="When files are in use, ask the programs that hold them to close, as installers do, then delete the files. Each program can refuse; nothing is forced. Fettle asks you first."/>
-        <CheckBox x:Name="ChkRestartDelete" Content="Delete files still in use at restart" Margin="0,0,16,0" VerticalAlignment="Center" ToolTip="Needs administrator rights. Only files in folders that nobody but administrators can change; never temp folders."/>
-        <StackPanel Orientation="Horizontal" Margin="0,2,16,2">
-          <TextBlock Text="Keep files newer than (hours)" VerticalAlignment="Center" Margin="0,0,6,0"/>
-          <TextBox x:Name="TxtAge" Width="44" Text="24" VerticalAlignment="Center"/>
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,2,16,2">
-          <TextBlock Text="App removal scope" VerticalAlignment="Center" Margin="0,0,6,0"/>
-          <ComboBox x:Name="CmbScope" Width="250" VerticalAlignment="Center"/>
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,2,0,2">
-          <Button x:Name="BtnRestore" Content="Undo a previous run..." Padding="10,3" Margin="0,0,8,0"/>
-          <Button x:Name="BtnOpenRuns" Content="Open run folder" Padding="10,3" Margin="0,0,8,0"/>
-          <Button x:Name="BtnBugReport" Content="Report a bug..." Padding="10,3" ToolTip="Gathers this session's logs, the last run and a health check into one redacted folder and zip"/>
-        </StackPanel>
-      </WrapPanel>
     </Border>
     <!--
         Main area: the item tree (left), the selected item's details (right) and the log pane (bottom), with
         splitters.
     -->
-    <Grid>
+    <Grid Background="{DynamicResource Fe.Surface}">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="3*"/>
-        <ColumnDefinition Width="5"/>
+        <ColumnDefinition Width="7"/>
         <ColumnDefinition Width="2*"/>
       </Grid.ColumnDefinitions>
       <Grid.RowDefinitions>
         <RowDefinition Height="*"/>
-        <RowDefinition Height="5"/>
+        <RowDefinition Height="7"/>
         <RowDefinition Height="150"/>
       </Grid.RowDefinitions>
-      <TreeView x:Name="Tree" Grid.Row="0" Grid.Column="0" BorderThickness="0" Padding="4">
-        <!-- A light selection colour keeps the coloured risk badges and grey status text readable. -->
-        <TreeView.Resources>
-          <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#FCE3CF"/>
-          <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#222222"/>
-          <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#EFEFEF"/>
-          <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#222222"/>
-        </TreeView.Resources>
-      </TreeView>
-      <GridSplitter Grid.Row="0" Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#EEEEEE"/>
+      <TreeView x:Name="Tree" Grid.Row="0" Grid.Column="0" Padding="4" AutomationProperties.Name="Items"/>
+      <GridSplitter Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Style="{StaticResource FeSplitV}"/>
       <ScrollViewer Grid.Row="0" Grid.Column="2" VerticalScrollBarVisibility="Auto">
         <StackPanel x:Name="Details" Margin="14,10,14,10"/>
       </ScrollViewer>
-      <GridSplitter Grid.Row="1" Grid.ColumnSpan="3" Height="5" HorizontalAlignment="Stretch" Background="#EEEEEE"/>
-      <TextBox x:Name="TxtLog" Grid.Row="2" Grid.ColumnSpan="3" IsReadOnly="True" FontFamily="Consolas" FontSize="11"
+      <GridSplitter Grid.Row="1" Grid.ColumnSpan="3" HorizontalAlignment="Stretch" Style="{StaticResource FeSplitH}"/>
+      <TextBox x:Name="TxtLog" Grid.Row="2" Grid.ColumnSpan="3" IsReadOnly="True" FontFamily="Consolas" FontSize="11" AutomationProperties.Name="Log"
                VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap" BorderThickness="0" Padding="6"/>
     </Grid>
   </DockPanel>
+<!--FE-FRAME-TAIL-->
 </Window>
 '@
 
-$script:FettleUiNames = @('Banner', 'BannerText', 'BtnElevate', 'CmbPreset', 'BtnApplyPreset', 'TxtFilter', 'CmbRisk', 'ChkShowAll',
-    'TxtRelevance', 'BtnRecheck', 'BtnSelectNone', 'TxtSelCount', 'BtnAnalyze', 'BtnRun', 'BtnCancel', 'TxtStatus', 'Progress', 'ChkRestorePoint', 'ChkRegBackup',
-    'ChkEvtArchive', 'ChkCloseApps', 'ChkCloseLocking', 'ChkRestartDelete', 'TxtAge', 'CmbScope', 'BtnRestore', 'BtnOpenRuns', 'BtnBugReport', 'Tree', 'Details', 'TxtLog')
+$script:FettleUiNames = @('ImgLogo', 'TxtHeaderSub', 'BtnSettings', 'BtnRestore', 'BtnOpenRuns', 'BtnBugReport', 'BtnAbout',
+    'Banner', 'BannerText', 'BtnElevate', 'CmbPreset', 'BtnApplyPreset', 'TxtFilter', 'CmbRisk', 'BtnSelectAll', 'BtnSelectNone',
+    'TxtSelCount', 'ChkShowAll', 'TxtRelevance', 'BtnRecheck', 'BtnAnalyze', 'BtnRun', 'BtnCancel', 'TxtStatus', 'Progress', 'Tree',
+    'Details', 'TxtLog')
 
-$script:RiskColors = @{ safe = '#2E7D32'; low = '#1565C0'; moderate = '#B26A00'; high = '#C62828' }
+# The Settings dialog (Show-FettleSettings): the options for the next Analyze or Run, which were the bottom row of the
+# window before 1.9.0, and the theme. Its controls keep the names they had there.
+$script:FettleSettingsXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Fettle settings" Width="580" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="12"
+        Background="{DynamicResource Fe.Win}" Foreground="{DynamicResource Fe.Text}">
+  <Window.Resources>
+<!--FE-STYLES-->
+  </Window.Resources>
+<!--FE-FRAME-HEAD-->
+  <StackPanel Margin="18,14,18,16">
+    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Fe.Muted}" Margin="0,0,0,12"
+               Text="These apply to the next Analyze or Run in this window. Each time Fettle opens they start from its command line switches; only the theme and the community rules are remembered."/>
+    <GroupBox Header="Safety copies before a run" Margin="0,0,0,10">
+      <StackPanel>
+        <CheckBox x:Name="ChkRestorePoint" Content="Create a restore point when settings or apps change" Margin="0,0,0,7"
+                  ToolTip="Needs administrator rights; without them no restore point is made. Windows allows one restore point a day unless its frequency limit is changed."/>
+        <CheckBox x:Name="ChkRegBackup" Content="Back up registry keys before deleting them" Margin="0,0,0,7"
+                  ToolTip="Exports each key to the run folder first, so Undo a run can put it back"/>
+        <CheckBox x:Name="ChkEvtArchive" Content="Archive event logs before clearing them"
+                  ToolTip="Saves each event log to the run folder before it is cleared"/>
+      </StackPanel>
+    </GroupBox>
+    <GroupBox Header="Programs and files in use" Margin="0,0,0,10">
+      <StackPanel>
+        <CheckBox x:Name="ChkCloseApps" Content="Close running apps that an item needs closed (browsers, Teams)" Margin="0,0,0,7"
+                  ToolTip="Without it, an item whose app is open is skipped. App history items never close their app."/>
+        <CheckBox x:Name="ChkCloseLocking" Content="Ask programs holding files to close" Margin="0,0,0,7"
+                  ToolTip="When files are in use, ask the programs that hold them to close, as installers do, then delete the files. Each program is named and you are asked first; nothing is forced, and programs that support it reopen afterwards."/>
+        <CheckBox x:Name="ChkRestartDelete" Content="Delete files still in use at the next restart"
+                  ToolTip="Needs administrator rights. Only files in folders that nobody but administrators can change; never temp folders that users can write to."/>
+      </StackPanel>
+    </GroupBox>
+    <GroupBox Header="Files and apps" Margin="0,0,0,10">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" Grid.Column="0" Text="Keep files newer than (hours)" VerticalAlignment="Center" Margin="0,0,12,7"/>
+        <TextBox x:Name="TxtAge" Grid.Row="0" Grid.Column="1" Width="80" HorizontalAlignment="Left" Margin="0,0,0,7" AutomationProperties.Name="Keep files newer than (hours)"
+                 ToolTip="A whole number from 0 to 87600. Temp and cache items skip files changed in the last this many hours."/>
+        <TextBlock Grid.Row="1" Grid.Column="0" Text="Remove apps for" VerticalAlignment="Center" Margin="0,0,12,0"/>
+        <ComboBox x:Name="CmbScope" Grid.Row="1" Grid.Column="1" Width="290" HorizontalAlignment="Left" AutomationProperties.Name="Remove apps for"/>
+      </Grid>
+    </GroupBox>
+    <GroupBox Header="Community rules (winapp2.ini)" Margin="0,0,0,10">
+      <StackPanel>
+        <CheckBox x:Name="ChkWinapp2" Content="Show the winapp2.ini rules under Community rules" Margin="0,0,0,7"
+                  ToolTip="Adds the winapp2 project's cleaning rules for about 4,000 other apps as a section of the list. Only the rules for apps found on this PC are listed; 'Show items that do not apply here' lists them all. Every rule passes Fettle's stricter guardrails for community rules before it runs."/>
+        <DockPanel>
+          <Button x:Name="BtnWinapp2Download" DockPanel.Dock="Right" Content="Download latest" MinWidth="120" Margin="12,0,0,0" VerticalAlignment="Center"
+                  ToolTip="Downloads the base winapp2.ini from github.com/MoscaDotTo/Winapp2 into Fettle's folder. It replaces the copy there only when the new one is complete."/>
+          <TextBlock x:Name="TxtWinapp2State" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource Fe.Muted}"/>
+        </DockPanel>
+        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Fe.Muted}" Margin="0,7,0,0"
+                   Text="winapp2.ini comes from the winapp2 community project (CC BY-SA 4.0), not from Fettle. Fettle downloads it only when you ask."/>
+      </StackPanel>
+    </GroupBox>
+    <GroupBox Header="Appearance" Margin="0,0,0,12">
+      <StackPanel Orientation="Horizontal">
+        <TextBlock Text="Theme" VerticalAlignment="Center" Margin="0,0,12,0"/>
+        <ComboBox x:Name="CmbTheme" Width="290" AutomationProperties.Name="Theme"
+                  ToolTip="Follow Windows: light or dark as Windows apps are, or the Windows contrast theme. Light, Sand and Ocean are light; Graphite, Midnight, Forest, Cyberpunk, Starship and Phosphor are dark. A theme shows at once; Cancel puts the old one back."/>
+      </StackPanel>
+    </GroupBox>
+    <TextBlock x:Name="TxtSettingsError" Foreground="{DynamicResource Fe.Fail}" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,10"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button x:Name="BtnSettingsOk" Content="OK" Style="{StaticResource FePrimary}" IsDefault="True" Width="96" Margin="0,0,8,0"/>
+      <Button x:Name="BtnSettingsCancel" Content="Cancel" IsCancel="True" Width="96"/>
+    </StackPanel>
+  </StackPanel>
+<!--FE-FRAME-TAIL-->
+</Window>
+'@
+$script:FettleSettingsNames = @('ChkRestorePoint', 'ChkRegBackup', 'ChkEvtArchive', 'ChkCloseApps', 'ChkCloseLocking', 'ChkRestartDelete',
+    'TxtAge', 'CmbScope', 'ChkWinapp2', 'TxtWinapp2State', 'BtnWinapp2Download', 'CmbTheme', 'TxtSettingsError', 'BtnSettingsOk', 'BtnSettingsCancel')
+
+# The About window (Show-FettleAbout): what this copy is, as text that can be selected and copied (Get-FettleAboutText).
+$script:FettleAboutXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="About Fettle" Width="760" Height="680" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="12"
+        Background="{DynamicResource Fe.Win}" Foreground="{DynamicResource Fe.Text}">
+  <Window.Resources>
+<!--FE-STYLES-->
+  </Window.Resources>
+<!--FE-FRAME-HEAD-->
+  <DockPanel Margin="20,16,20,16">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+      <Path x:Name="ImgLogo" DockPanel.Dock="Left" Width="64" Height="64" Margin="0,0,18,0" Stretch="Uniform" VerticalAlignment="Top" Fill="{DynamicResource Fe.Mark}"/>
+      <StackPanel>
+        <TextBlock Text="FETTLE" Foreground="{DynamicResource Fe.Mark}" FontSize="22" FontWeight="Bold"/>
+        <TextBlock x:Name="TxtAboutSub" Foreground="{DynamicResource Fe.Muted}" TextWrapping="Wrap"/>
+        <TextBlock x:Name="TxtAboutCopyright" FontWeight="Bold" Margin="0,8,0,0" TextWrapping="Wrap"/>
+        <TextBlock x:Name="TxtAboutLicense" Foreground="{DynamicResource Fe.Muted}" TextWrapping="Wrap"/>
+        <WrapPanel x:Name="PnlAboutLinks" Margin="0,6,0,0"/>
+      </StackPanel>
+    </DockPanel>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="BtnAboutCopy" Margin="0,0,8,0" ToolTip="Copy this text, for a bug report. Paths in your profile are written as %LOCALAPPDATA% and %USERPROFILE%." AutomationProperties.Name="Copy"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource FeIcon}" Text="&#xE8C8;"/><TextBlock Text="Copy" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="BtnAboutClose" Content="Close" IsCancel="True" IsDefault="True" Width="96"/>
+      </StackPanel>
+      <TextBlock x:Name="TxtAboutHint" VerticalAlignment="Center" Foreground="{DynamicResource Fe.Muted}" TextWrapping="Wrap"
+                 Text="The text can be selected. Compare the SHA-256 with SHA256SUMS in the repository."/>
+    </DockPanel>
+    <TextBox x:Name="TxtAbout" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" Padding="8,6" AutomationProperties.Name="About Fettle"/>
+  </DockPanel>
+<!--FE-FRAME-TAIL-->
+</Window>
+'@
+$script:FettleAboutNames = @('ImgLogo', 'TxtAboutSub', 'TxtAboutCopyright', 'TxtAboutLicense', 'PnlAboutLinks', 'BtnAboutCopy', 'BtnAboutClose',
+    'TxtAboutHint', 'TxtAbout')
+# The open Settings dialog (Show-FettleSettings) and the text of the About window (Show-FettleAbout), for their handlers.
+$script:FettleSettingsDlg = $null
+$script:FettleAboutText = ''
+
+# The theme key each risk is drawn in.
+$script:RiskColors = @{ safe = 'Fe.Pass'; low = 'Fe.Info'; moderate = 'Fe.Warn'; high = 'Fe.Fail' }
 $script:ScopeChoices = [ordered]@{
     'AllUsersAndNew' = 'All users, and new users (deprovision)'
     'AllUsers'       = 'All existing users'
     'CurrentUser'    = 'Current user only'
 }
 
-# New-FettleText: A wrapping TextBlock for the details pane, with size, weight, colour and margin.
-function New-FettleText([string]$Text, [double]$Size = 12, [string]$Weight = 'Normal', [string]$Color = '#222222', [string]$Margin = '0,0,0,6') {
+# New-FettleText: A wrapping TextBlock for the details pane, with size, weight, colour (a theme key) and margin.
+function New-FettleText([string]$Text, [double]$Size = 12, [string]$Weight = 'Normal', [string]$Color = 'Fe.Text', [string]$Margin = '0,0,0,6') {
     $t = New-Object Windows.Controls.TextBlock
-    $t.Text = $Text; $t.FontSize = $Size; $t.FontWeight = $Weight; $t.Foreground = $Color
+    $t.Text = $Text; $t.FontSize = $Size; $t.FontWeight = $Weight
+    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Color)
     $t.TextWrapping = 'Wrap'; $t.Margin = $Margin
     return $t
 }
 
-# New-FettleBadge: A small outlined label (risk, kind, flags) in the given colour.
+# New-FettleBadge: A small outlined label (risk, kind, flags) in the given colour (a theme key).
+#   Why:     ::new() and sizes built as such, not New-Object and text PowerShell converts: every tree row has one.
 function New-FettleBadge([string]$Text, [string]$Color) {
-    $b = New-Object Windows.Controls.Border
-    $b.CornerRadius = 3; $b.Padding = '5,0,5,1'; $b.Margin = '0,0,6,0'; $b.VerticalAlignment = 'Center'
-    $b.BorderBrush = $Color; $b.BorderThickness = 1
-    $t = New-Object Windows.Controls.TextBlock
-    $t.Text = $Text; $t.FontSize = 10; $t.Foreground = $Color
+    $b = [Windows.Controls.Border]::new()
+    $b.CornerRadius = [Windows.CornerRadius]::new(3); $b.Padding = [Windows.Thickness]::new(5, 0, 5, 1); $b.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
+    $b.VerticalAlignment = [Windows.VerticalAlignment]::Center
+    $b.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $Color); $b.BorderThickness = [Windows.Thickness]::new(1)
+    $t = [Windows.Controls.TextBlock]::new()
+    $t.Text = $Text; $t.FontSize = 10
+    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Color)
     $b.Child = $t
     return $b
 }
@@ -9628,7 +10878,7 @@ function Update-FettleSelCount {
     $g.Ui.TxtSelCount.Text = ('{0} selected' -f $g.Sel.Count)
 }
 
-# Update-FettleGroupChecks: Sets every category and group checkbox from the selection.
+# Update-FettleGroupChecks: Sets every section, category and group checkbox from the selection.
 #   What:    Checked when every enabled item under it is selected, clear when none is, indeterminate in between.
 #            Runs with Syncing set, so the boxes it changes do not act as if someone had changed them.
 function Update-FettleGroupChecks {
@@ -9666,15 +10916,16 @@ function Set-FettleSelectedMany([string[]]$Ids, [bool]$On) {
 #   Why:     Checked and Unchecked, not Click (1.8.2). A mouse click and the space bar raise all three, but a UI
 #            Automation Toggle, a screen reader's default action, raises only Checked and Unchecked. The changes Fettle
 #            makes itself run with $script:FettleGui.Syncing set, and the handler ignores them.
+#            One handler for every box, made once.
+$script:FettleTreeCheckHandler = { param($s, $e) if (-not $script:FettleGui.Syncing) { Set-FettleSelectedMany ([string[]]@($s.Tag)) ([bool]$s.IsChecked) } }
 function Register-FettleTreeCheck($Cb) {
-    $h = { param($s, $e) if (-not $script:FettleGui.Syncing) { Set-FettleSelectedMany ([string[]]@($s.Tag)) ([bool]$s.IsChecked) } }
-    $Cb.Add_Checked($h)
-    $Cb.Add_Unchecked($h)
+    $Cb.Add_Checked($script:FettleTreeCheckHandler)
+    $Cb.Add_Unchecked($script:FettleTreeCheckHandler)
 }
 
-# New-FettleGroupHeader: A category or group header for the tree: a checkbox for the enabled items under it, and the
-#   title with a count.
-function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold) {
+# New-FettleGroupHeader: A section, category or group header for the tree: a checkbox for the enabled items under it,
+#   the title with a count and, for a section, a note in grey that says what it holds.
+function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold, [string]$Note = '', [double]$Size = 13) {
     $g = $script:FettleGui
     $sp = New-Object Windows.Controls.StackPanel
     $sp.Orientation = 'Horizontal'
@@ -9684,8 +10935,14 @@ function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold) {
     [void]$sp.Children.Add($cb)
     $t = New-Object Windows.Controls.TextBlock
     $t.Text = $Text; $t.VerticalAlignment = 'Center'
-    if ($Bold) { $t.FontWeight = 'SemiBold'; $t.FontSize = 13 }
+    if ($Bold) { $t.FontWeight = 'SemiBold'; $t.FontSize = $Size }
     [void]$sp.Children.Add($t)
+    if ($Note) {
+        $n = New-Object Windows.Controls.TextBlock
+        $n.Text = $Note; $n.VerticalAlignment = 'Center'; $n.Margin = '12,0,0,0'
+        $n.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted')
+        [void]$sp.Children.Add($n)
+    }
     $g.GroupChecks.Add($cb)
     return $sp
 }
@@ -9694,11 +10951,13 @@ function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold) {
 #   What:    A checkbox (disabled when the item does not apply), the risk badge, the name with its flags (admin,
 #            irreversible, forensic, reboot, sign-out) and a status column: why it is hidden, "needs administrator",
 #            "checked when you analyze", and later the result of the run (OnItemStatus).
+#   Why:     ::new() rather than New-Object, which costs far more per call: a branch of the community rules can hold
+#            hundreds of rows.
 function New-FettleItemNode($It) {
     $g = $script:FettleGui
-    $dp = New-Object Windows.Controls.DockPanel
+    $dp = [Windows.Controls.DockPanel]::new()
     $dp.LastChildFill = $true
-    $cb = New-Object Windows.Controls.CheckBox
+    $cb = [Windows.Controls.CheckBox]::new()
     $cb.Tag = $It.id; $cb.VerticalAlignment = 'Center'; $cb.Margin = '0,0,6,0'
     $cb.IsChecked = $g.Sel.Contains($It.id)
     $cb.IsEnabled = (Test-FettleItemEnabled $It)
@@ -9708,62 +10967,223 @@ function New-FettleItemNode($It) {
     $badge = New-FettleBadge $It.risk $script:RiskColors[$It.risk]
     [Windows.Controls.DockPanel]::SetDock($badge, [Windows.Controls.Dock]::Left)
     [void]$dp.Children.Add($badge)
-    $status = New-Object Windows.Controls.TextBlock
-    $status.Foreground = '#666666'; $status.Margin = '14,0,0,0'; $status.VerticalAlignment = 'Center'; $status.MaxWidth = 380
+    $status = [Windows.Controls.TextBlock]::new()
+    $status.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted'); $status.Margin = '14,0,0,0'; $status.VerticalAlignment = 'Center'; $status.MaxWidth = 380
     $status.TextTrimming = 'CharacterEllipsis'
     $hide = Get-FettleHideText $It
     if ($hide) { $status.Text = $hide }
     elseif ($It.admin -and -not $g.Ctx.IsAdmin) { $status.Text = 'needs administrator' }
     elseif ($It.detected -eq 'unknown') { $status.Text = 'checked when you analyze' }
+    # A row built after the run reported on it (a branch opened later) shows that report.
+    if ($g.LastStatus -and $g.LastStatus.ContainsKey($It.id)) { Set-FettleItemStatusText $status $g.LastStatus[$It.id][0] $g.LastStatus[$It.id][1] }
     [Windows.Controls.DockPanel]::SetDock($status, [Windows.Controls.Dock]::Right)
     [void]$dp.Children.Add($status)
-    $suffix = New-Object System.Collections.Generic.List[string]
+    $suffix = [System.Collections.Generic.List[string]]::new()
     if ($It.admin) { $suffix.Add('admin') }
     if (Test-FettleFlag $It 'irreversible') { $suffix.Add('irreversible') }
     if (Test-FettleFlag $It 'forensic') { $suffix.Add('forensic') }
     if (Test-FettleFlag $It 'reboot') { $suffix.Add('reboot') }
     if (Test-FettleFlag $It 'signout') { $suffix.Add('sign-out') }
-    $name = New-Object Windows.Controls.TextBlock
+    $name = [Windows.Controls.TextBlock]::new()
     $name.Text = $It.name + $(if ($suffix.Count) { '   [' + ($suffix -join ', ') + ']' } else { '' })
     $name.VerticalAlignment = 'Center'
-    if (-not $cb.IsEnabled) { $name.Foreground = '#999999' }
+    if (-not $cb.IsEnabled) { $name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.NA') }
     [void]$dp.Children.Add($name)
-    $node = New-Object Windows.Controls.TreeViewItem
+    $node = [Windows.Controls.TreeViewItem]::new()
     $node.Header = $dp; $node.Tag = $It.id
     $g.ItemChecks[$It.id] = $cb
     $g.ItemStatus[$It.id] = $status
     return $node
 }
 
-# Update-FettleTree: Rebuilds the tree: categories in catalog order, groups within them, the visible items.
-#   What:    Checkbox states come from the selection, which survives the rebuild. Every node is expanded while a
-#            filter is typed. Also refreshes the relevance summary.
+# Set-FettleItemStatusText: Shows a run's report on an item in its tree row: the text, as its tooltip too, in the colour
+#   of the state (failed red, partial amber, done green, running blue, anything else grey).
+function Set-FettleItemStatusText($Tb, [string]$Text, [string]$State) {
+    $Tb.Text = $Text
+    $Tb.ToolTip = $Text
+    $Tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(switch ($State) { 'failed' { 'Fe.Fail' } 'partial' { 'Fe.Warn' } 'done' { 'Fe.Pass' } 'running' { 'Fe.Info' } default { 'Fe.Muted' } }))
+}
+
+# Get-FettleCategoryLabel: A category's name in the tree: the Community rules categories without the 'winapp2: ' their
+#   section already says.
+function Get-FettleCategoryLabel([string]$Category) {
+    if ($Category.StartsWith($script:Winapp2CategoryPrefix, [StringComparison]::Ordinal)) { return $Category.Substring($script:Winapp2CategoryPrefix.Length) }
+    return $Category
+}
+
+# Set-FettleTreeContent: Gives a category or group node of the tree what goes under it: for a category its groups, each
+#   a node of its own, except a group named like the category, whose items sit straight under it (winapp2 rules
+#   without a group of their own); for a group its items.
+#   Why:     a node that is not expanded gets a placeholder and is filled the first time it opens
+#            (Complete-FettleTreeNode), so the tree builds only what is opened: with every winapp2 rule shown it
+#            holds over 4,000 items, and building them all took seconds each time the tree changed.
+#   In:      $Kind 'category', 'group' (its items, in letter groups when there are many: Add-FettleTreeItems) or
+#            'items' (its items as they are); $Items its items; $Label the category's name in the tree; $Expand whether
+#            new nodes open (a filter is typed).
+function Set-FettleTreeContent($Node, [string]$Kind, [object[]]$Items, [string]$Label, [bool]$Expand) {
+    $Node.Tag = [pscustomobject]@{ Kind = $Kind; Items = $Items; Label = $Label; Expand = $Expand; Filled = $false }
+    if ($Node.IsExpanded) { Complete-FettleTreeNode $Node; return }
+    $ph = [Windows.Controls.TreeViewItem]::new()
+    $ph.Header = 'Loading...'
+    [void]$Node.Items.Add($ph)
+    $Node.Add_Expanded({ param($s, $e) if ([object]::ReferenceEquals($e.OriginalSource, $s)) { Complete-FettleTreeNode $s } })
+}
+
+# Complete-FettleTreeNode: Fills, once, a node Set-FettleTreeContent left for later; its new boxes then show the
+#   selection (Update-FettleGroupChecks, which Update-FettleTree runs itself at the end of a rebuild).
+function Complete-FettleTreeNode($Node) {
+    $st = $Node.Tag
+    if ($null -eq $st -or $st -is [string] -or $st.Filled) { return }
+    $st.Filled = $true
+    $Node.Items.Clear()
+    if ($st.Kind -eq 'items') {
+        foreach ($it in $st.Items) { [void]$Node.Items.Add((New-FettleItemNode $it)) }
+    } elseif ($st.Kind -eq 'group') {
+        Add-FettleTreeItems $Node $st.Items $st.Expand
+    } else {
+        foreach ($grp in ($st.Items | Group-Object -Property group)) {
+            if ($grp.Name -eq $st.Label) { Add-FettleTreeItems $Node @($grp.Group) $st.Expand; continue }
+            $grpIds = [System.Collections.Generic.List[string]]::new()
+            foreach ($it in $grp.Group) { if (Test-FettleTreeEnabled $it) { $grpIds.Add($it.id) } }
+            $grpNode = [Windows.Controls.TreeViewItem]::new()
+            $grpNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $grp.Name, $grp.Count) $grpIds.ToArray() $false
+            $grpNode.IsExpanded = $st.Expand
+            [void]$Node.Items.Add($grpNode)
+            Set-FettleTreeContent $grpNode 'group' @($grp.Group) $grp.Name $st.Expand
+        }
+    }
+    if (-not $script:FettleGui.Building) { Update-FettleGroupChecks }
+}
+
+# Test-FettleTreeEnabled: Test-FettleItemEnabled, as the last Update-FettleTree found it (the set it keeps), for the
+#   branches built after it.
+function Test-FettleTreeEnabled($It) {
+    $e = $script:FettleGui.Enabled
+    if ($e) { return $e.Contains([string]$It.id) }
+    return (Test-FettleItemEnabled $It)
+}
+
+# Add-FettleTreeItems: Puts items under a tree node: each as a row, or, when there are more than
+#   $script:FettleTreeLetterAfter, in groups by the first letter of their names (# for one that does not start with A to
+#   Z), each built when it opens.
+#   Why:     with every winapp2 rule shown, Utilities alone holds over 900 rules and Games over 500, under no app name;
+#            letters make them easy to scan, and a letter opens at once where all of them took seconds.
+$script:FettleTreeLetterAfter = 50
+function Add-FettleTreeItems($Node, [object[]]$Items, [bool]$Expand) {
+    if ($Items.Count -le $script:FettleTreeLetterAfter) {
+        foreach ($it in $Items) { [void]$Node.Items.Add((New-FettleItemNode $it)) }
+        return
+    }
+    $by = @{}
+    foreach ($it in $Items) {
+        $n = ([string]$it.name).TrimStart()
+        $k = if ($n.Length -and [char]::ToUpperInvariant($n[0]) -ge [char]'A' -and [char]::ToUpperInvariant($n[0]) -le [char]'Z') { [string][char]::ToUpperInvariant($n[0]) } else { '#' }
+        if (-not $by.ContainsKey($k)) { $by[$k] = [System.Collections.Generic.List[object]]::new() }
+        $by[$k].Add($it)
+    }
+    foreach ($k in @('#') + @([char[]](65..90) | ForEach-Object { [string]$_ })) {
+        if (-not $by.ContainsKey($k)) { continue }
+        $part = $by[$k].ToArray()
+        $ids = [System.Collections.Generic.List[string]]::new()
+        foreach ($it in $part) { if (Test-FettleTreeEnabled $it) { $ids.Add($it.id) } }
+        $ln = [Windows.Controls.TreeViewItem]::new()
+        $ln.Header = New-FettleGroupHeader ('{0}  ({1})' -f $k, $part.Count) $ids.ToArray() $false
+        $ln.IsExpanded = $Expand
+        [void]$Node.Items.Add($ln)
+        Set-FettleTreeContent $ln 'items' $part $k $Expand
+    }
+}
+
+# Get-FettleSectionPlan: The window's top level: each section the catalog names, with its categories in catalog order.
+#   What:    A category belongs to the first section that lists it. Categories no section lists (from a -CatalogPath
+#            catalog, say) go last, under Other. A catalog with no sections gives one entry with no name, and the tree
+#            then shows its categories at the top level, as before 1.9.0.
+#   In:      $Catalog (Import-FettleCatalog). Out: [object[]] of [pscustomobject] @{ Name; Note; Categories }.
+function Get-FettleSectionPlan($Catalog) {
+    $plan = [System.Collections.Generic.List[object]]::new()
+    $owner = @{}
+    foreach ($s in @($Catalog.Sections)) {
+        if (-not $s -or -not [string]$s.name) { continue }
+        $e = [pscustomobject]@{ Name = [string]$s.name; Note = [string]$s.description; Categories = [System.Collections.Generic.List[string]]::new() }
+        foreach ($c in @($s.categories)) { if ([string]$c -and -not $owner.ContainsKey([string]$c)) { $owner[[string]$c] = $e } }
+        $plan.Add($e)
+    }
+    $rest = [pscustomobject]@{ Name = $(if ($plan.Count) { 'Other' } else { '' }); Note = ''; Categories = [System.Collections.Generic.List[string]]::new() }
+    foreach ($c in $Catalog.Categories) {
+        if ($owner.ContainsKey($c)) { $owner[$c].Categories.Add($c) } else { $rest.Categories.Add($c) }
+    }
+    if ($rest.Categories.Count) { $plan.Add($rest) }
+    return $plan.ToArray()
+}
+
+# Select-FettleAllShown: Selects every item the tree shows that applies to this PC: the visible items, within Max risk
+#   and the filter. Items already selected stay selected.
+function Select-FettleAllShown {
+    Set-FettleSelectedMany ([string[]]@($script:FettleGui.ShownIds)) $true
+}
+
+# Update-FettleTree: Rebuilds the tree: sections, categories in catalog order within them, groups, the visible items.
+#   What:    Checkbox states come from the selection, which survives the rebuild. Sections are expanded; every other
+#            node is expanded while a filter is typed, and otherwise built when it opens (Set-FettleTreeContent).
+#            Records the enabled items shown, for Select all. Also refreshes the relevance summary. Items are sorted
+#            into categories in one pass, without pipelines: with the community rules shown there are thousands.
 function Update-FettleTree {
     $g = $script:FettleGui
     $tree = $g.Ui.Tree
     $tree.Items.Clear(); $g.ItemChecks.Clear(); $g.ItemStatus.Clear(); $g.GroupChecks.Clear()
+    if ($g.LastStatus) { $g.LastStatus.Clear() }
     $filter = $g.Ui.TxtFilter.Text.Trim()
     $maxRank = $script:RiskRank[[string]$g.Ui.CmbRisk.SelectedItem]
     $showAll = [bool]$g.Ui.ChkShowAll.IsChecked
-    $visible = @($g.Catalog.Items | Where-Object { Test-FettleVisible $_ $filter $maxRank $showAll })
-    $expand = [bool]$filter
-    foreach ($cat in $g.Catalog.Categories) {
-        $catItems = @($visible | Where-Object { $_.category -eq $cat })
-        if ($catItems.Count -eq 0) { continue }
-        $enabledIds = [string[]]@($catItems | Where-Object { Test-FettleItemEnabled $_ } | ForEach-Object { $_.id })
-        $catNode = New-Object Windows.Controls.TreeViewItem
-        $catNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $cat, $catItems.Count) $enabledIds $true
-        $catNode.IsExpanded = $expand
-        foreach ($grp in ($catItems | Group-Object -Property group)) {
-            $grpIds = [string[]]@($grp.Group | Where-Object { Test-FettleItemEnabled $_ } | ForEach-Object { $_.id })
-            $grpNode = New-Object Windows.Controls.TreeViewItem
-            $grpNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $grp.Name, $grp.Count) $grpIds $false
-            $grpNode.IsExpanded = $expand
-            foreach ($it in $grp.Group) { [void]$grpNode.Items.Add((New-FettleItemNode $it)) }
-            [void]$catNode.Items.Add($grpNode)
-        }
-        [void]$tree.Items.Add($catNode)
+    $byCat = @{}
+    $enabled = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($it in $g.Catalog.Items) {
+        # Whether it applies is asked once (Test-FettleItemEnabled is this test); Test-FettleVisible then checks the
+        # risk and the filter.
+        $on = ($null -eq (Get-FettleHideCode $it))
+        if (-not $showAll -and -not $on) { continue }
+        if (-not (Test-FettleVisible $it $filter $maxRank $true)) { continue }
+        $c = [string]$it.category
+        if (-not $byCat.ContainsKey($c)) { $byCat[$c] = [System.Collections.Generic.List[object]]::new() }
+        $byCat[$c].Add($it)
+        if ($on) { [void]$enabled.Add($it.id) }
     }
+    $g.Enabled = $enabled
+    $expand = [bool]$filter
+    $shown = [System.Collections.Generic.List[string]]::new()
+    $g.Building = $true
+    try {
+        foreach ($sec in @(Get-FettleSectionPlan $g.Catalog)) {
+            $secCount = 0
+            $secIds = [System.Collections.Generic.List[string]]::new()
+            foreach ($cat in $sec.Categories) {
+                if (-not $byCat.ContainsKey($cat)) { continue }
+                foreach ($it in $byCat[$cat]) { $secCount++; if ($enabled.Contains($it.id)) { $secIds.Add($it.id) } }
+            }
+            if ($secCount -eq 0) { continue }
+            $parent = $tree.Items
+            if ($sec.Name) {
+                $secNode = [Windows.Controls.TreeViewItem]::new()
+                $secNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $sec.Name, $secCount) $secIds.ToArray() $true $sec.Note 14
+                $secNode.IsExpanded = $true
+                [void]$tree.Items.Add($secNode)
+                $parent = $secNode.Items
+            }
+            foreach ($cat in $sec.Categories) {
+                if (-not $byCat.ContainsKey($cat)) { continue }
+                $catItems = $byCat[$cat].ToArray()
+                $enabledIds = [System.Collections.Generic.List[string]]::new()
+                foreach ($it in $catItems) { if ($enabled.Contains($it.id)) { $enabledIds.Add($it.id); $shown.Add($it.id) } }
+                $label = Get-FettleCategoryLabel $cat
+                $catNode = [Windows.Controls.TreeViewItem]::new()
+                $catNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $label, $catItems.Count) $enabledIds.ToArray() $true
+                $catNode.IsExpanded = $expand
+                [void]$parent.Add($catNode)
+                Set-FettleTreeContent $catNode 'category' $catItems $label $expand
+            }
+        }
+    } finally { $g.Building = $false }
+    $g.ShownIds = $shown.ToArray()
     Update-FettleGroupChecks
     Update-FettleSelCount
     $g.Ui.TxtRelevance.Text = Format-FettleRelevanceSummary (Get-FettleRelevanceSummary $g.Catalog.Items) $showAll
@@ -9844,6 +11264,7 @@ function Add-FettleLink($Panel, [string]$Url, [string]$Text) {
     [void]$h.Inlines.Add($(if ($Text) { $Text } else { $Url }))
     $h.NavigateUri = [Uri]$Url
     $h.ToolTip = $Url
+    $h.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'Fe.Info')
     $h.Add_Click({ param($s, $e) try { Start-Process $s.NavigateUri.AbsoluteUri } catch { } })
     [void]$tb.Inlines.Add($h)
     [void]$Panel.Children.Add($tb)
@@ -9861,51 +11282,55 @@ function Show-FettleDetails([string]$Id) {
     $p = $g.Ui.Details
     $p.Children.Clear()
     if (-not $it) { return }
-    [void]$p.Children.Add((New-FettleText $it.name 16 'SemiBold' '#222222' '0,0,0,2'))
-    [void]$p.Children.Add((New-FettleText ("{0}  >  {1}    id: {2}" -f $it.category, $it.group, $it.id) 11 'Normal' '#777777' '0,0,0,8'))
+    [void]$p.Children.Add((New-FettleText $it.name 16 'SemiBold' 'Fe.Text' '0,0,0,2'))
+    # Where it sits in the tree: a Community rules category by its name there, and a group named like its category
+    # (a winapp2 rule without an app of its own) once.
+    $place = @($(if ([string]$it.category -ne (Get-FettleCategoryLabel ([string]$it.category))) { 'Community rules' }), (Get-FettleCategoryLabel ([string]$it.category)))
+    if ([string]$it.group -and [string]$it.group -ne $place[-1]) { $place += [string]$it.group }
+    [void]$p.Children.Add((New-FettleText ("{0}    id: {1}" -f ((@($place | Where-Object { $_ })) -join '  >  '), $it.id) 11 'Normal' 'Fe.Muted' '0,0,0,8'))
     $badges = New-Object Windows.Controls.WrapPanel
     $badges.Margin = '0,0,0,8'
     [void]$badges.Children.Add((New-FettleBadge "risk: $($it.risk)" $script:RiskColors[$it.risk]))
-    [void]$badges.Children.Add((New-FettleBadge "kind: $($it.kind)" '#555555'))
-    [void]$badges.Children.Add((New-FettleBadge "performance: $($it.perf)" '#555555'))
-    if ($it.admin) { [void]$badges.Children.Add((New-FettleBadge 'needs admin' '#555555')) }
-    foreach ($f in @($it.flags)) { [void]$badges.Children.Add((New-FettleBadge $f $(if (@('irreversible', 'dataloss', 'forensic', 'security-control') -contains $f) { '#C62828' } else { '#555555' }))) }
-    [void]$badges.Children.Add((New-FettleBadge "evidence: $($it.evidence)" '#555555'))
+    [void]$badges.Children.Add((New-FettleBadge "kind: $($it.kind)" 'Fe.Muted'))
+    [void]$badges.Children.Add((New-FettleBadge "performance: $($it.perf)" 'Fe.Muted'))
+    if ($it.admin) { [void]$badges.Children.Add((New-FettleBadge 'needs admin' 'Fe.Muted')) }
+    foreach ($f in @($it.flags)) { [void]$badges.Children.Add((New-FettleBadge $f $(if (@('irreversible', 'dataloss', 'forensic', 'security-control') -contains $f) { 'Fe.Fail' } else { 'Fe.Muted' }))) }
+    [void]$badges.Children.Add((New-FettleBadge "evidence: $($it.evidence)" 'Fe.Muted'))
     [void]$p.Children.Add($badges)
     [void]$p.Children.Add((New-FettleText $it.description))
-    if ($it.notes) { [void]$p.Children.Add((New-FettleText ("Note: " + $it.notes) 12 'Normal' '#8A4B00')) }
+    if ($it.notes) { [void]$p.Children.Add((New-FettleText ("Note: " + $it.notes) 12 'Normal' 'Fe.Warn')) }
     $hide = Get-FettleHideText $it
-    if ($hide) { [void]$p.Children.Add((New-FettleText ("Does not apply to this PC: " + $hide) 12 'Normal' '#C62828')) }
+    if ($hide) { [void]$p.Children.Add((New-FettleText ("Does not apply to this PC: " + $hide) 12 'Normal' 'Fe.Fail')) }
     $last = $null
     if ($g.LastReport) { foreach ($r in @($g.LastReport.items)) { if ($r.id -eq $it.id) { $last = $r; break } } }
     if ($last) {
-        [void]$p.Children.Add((New-FettleText ("Last {0}: {1}: {2}" -f $g.LastReport.mode, $last.status, (Format-FettleResultLine $last)) 12 'Normal' '#333333' '0,4,0,4'))
+        [void]$p.Children.Add((New-FettleText ("Last {0}: {1}: {2}" -f $g.LastReport.mode, $last.status, (Format-FettleResultLine $last)) 12 'Normal' 'Fe.Text' '0,4,0,4'))
         $lockedBy = @(@($last.lockedBy) | Where-Object { $_ })
         $closedApps = @(@($last.closed) | Where-Object { $_ })
-        if ($lockedBy.Count) { [void]$p.Children.Add((New-FettleText ('In use by: ' + ($lockedBy -join ', ')) 11 'Normal' '#333333' '0,0,0,2')) }
-        if ($closedApps.Count) { [void]$p.Children.Add((New-FettleText ('Closed to delete files they had open: ' + ($closedApps -join ', ')) 11 'Normal' '#333333' '0,0,0,2')) }
-        if ($last.queued) { [void]$p.Children.Add((New-FettleText ('{0} file(s) queued for deletion at the next restart' -f $last.queued) 11 'Normal' '#333333' '0,0,0,2')) }
+        if ($lockedBy.Count) { [void]$p.Children.Add((New-FettleText ('In use by: ' + ($lockedBy -join ', ')) 11 'Normal' 'Fe.Text' '0,0,0,2')) }
+        if ($closedApps.Count) { [void]$p.Children.Add((New-FettleText ('Closed to delete files they had open: ' + ($closedApps -join ', ')) 11 'Normal' 'Fe.Text' '0,0,0,2')) }
+        if ($last.queued) { [void]$p.Children.Add((New-FettleText ('{0} file(s) queued for deletion at the next restart' -f $last.queued) 11 'Normal' 'Fe.Text' '0,0,0,2')) }
         if ($last.fix) {
-            [void]$p.Children.Add((New-FettleText ("How to fix: " + $last.fix.title) 12 'SemiBold' '#8A4B00' '0,4,0,2'))
-            [void]$p.Children.Add((New-FettleText ("{0}  (known issue {1}; REFERENCE.md lists it with its sources)" -f $last.fix.fix, $last.fix.id) 12 'Normal' '#8A4B00' '0,0,0,6'))
+            [void]$p.Children.Add((New-FettleText ("How to fix: " + $last.fix.title) 12 'SemiBold' 'Fe.Warn' '0,4,0,2'))
+            [void]$p.Children.Add((New-FettleText ("{0}  (known issue {1}; REFERENCE.md lists it with its sources)" -f $last.fix.fix, $last.fix.id) 12 'Normal' 'Fe.Warn' '0,0,0,6'))
         }
     }
     if ($g.Ctx.IsManaged -and (Test-FettlePolicyItem $it)) {
-        [void]$p.Children.Add((New-FettleText 'Managed PC: your organization can overwrite this policy at the next refresh. Check with your IT team first.' 12 'Normal' '#8A4B00'))
+        [void]$p.Children.Add((New-FettleText 'Managed PC: your organization can overwrite this policy at the next refresh. Check with your IT team first.' 12 'Normal' 'Fe.Warn'))
     }
     if (@($it.attack).Count) {
-        [void]$p.Children.Add((New-FettleText 'Overlaps with MITRE ATT&CK (defenders may alert on it):' 12 'SemiBold' '#222222' '0,8,0,2'))
+        [void]$p.Children.Add((New-FettleText 'Overlaps with MITRE ATT&CK (defenders may alert on it):' 12 'SemiBold' 'Fe.Text' '0,8,0,2'))
         foreach ($t in @($it.attack)) { Add-FettleLink $p ('https://attack.mitre.org/techniques/' + ($t -replace '\.', '/') + '/') $t }
     }
-    [void]$p.Children.Add((New-FettleText 'What it does' 12 'SemiBold' '#222222' '0,8,0,2'))
+    [void]$p.Children.Add((New-FettleText 'What it does' 12 'SemiBold' 'Fe.Text' '0,8,0,2'))
     if (@($it.services).Count) { [void]$p.Children.Add((New-FettleText ('Stops and restarts: ' + (@($it.services) -join ', ')) 11)) }
     if (@($it.closeApps).Count) {
         $closeText = if (Test-FettleItemMayClosePrograms $it) { 'Needs closed: ' } else { 'Skipped while running (Fettle never closes them): ' }
         [void]$p.Children.Add((New-FettleText ($closeText + (@($it.closeApps) -join ', ')) 11))
     }
-    foreach ($a in @($it.actions)) { [void]$p.Children.Add((New-FettleText ('- ' + (Format-FettleActionSummary $a $g.Ctx)) 11 'Normal' '#333333' '0,0,0,3')) }
+    foreach ($a in @($it.actions)) { [void]$p.Children.Add((New-FettleText ('- ' + (Format-FettleActionSummary $a $g.Ctx)) 11 'Normal' 'Fe.Text' '0,0,0,3')) }
     if (@($it.sources).Count) {
-        [void]$p.Children.Add((New-FettleText 'Sources' 12 'SemiBold' '#222222' '0,8,0,2'))
+        [void]$p.Children.Add((New-FettleText 'Sources' 12 'SemiBold' 'Fe.Text' '0,8,0,2'))
         foreach ($s in @($it.sources)) { Add-FettleLink $p $s $null }
     }
 }
@@ -9914,26 +11339,264 @@ function Show-FettleDetails([string]$Id) {
 function Set-FettleBusy([bool]$Busy) {
     $g = $script:FettleGui
     $g.Busy = $Busy
-    foreach ($n in @('BtnAnalyze', 'BtnRun', 'BtnApplyPreset', 'BtnSelectNone', 'BtnRestore', 'BtnBugReport', 'BtnRecheck', 'CmbPreset', 'CmbRisk', 'TxtFilter', 'ChkShowAll', 'Tree')) { $g.Ui[$n].IsEnabled = -not $Busy }
+    foreach ($n in @('BtnAnalyze', 'BtnRun', 'BtnApplyPreset', 'BtnSelectAll', 'BtnSelectNone', 'BtnSettings', 'BtnRestore', 'BtnBugReport', 'BtnRecheck', 'CmbPreset', 'CmbRisk', 'TxtFilter', 'ChkShowAll', 'Tree')) { $g.Ui[$n].IsEnabled = -not $Busy }
     $g.Ui.BtnCancel.IsEnabled = $Busy
 }
 
-# Sync-FettleOptions: Copies the option controls into $Ctx before a run.
-#   What:    Restore point, registry backup, event log archive, close apps, ask programs holding files to close,
-#            delete at restart (elevated only), the file age (anything but a whole number of hours, 0 or more, is put
-#            back to the current value) and the app removal scope.
-function Sync-FettleOptions {
-    $g = $script:FettleGui; $c = $g.Ctx
-    $c.RestorePoint = [bool]$g.Ui.ChkRestorePoint.IsChecked
-    $c.RegistryBackup = [bool]$g.Ui.ChkRegBackup.IsChecked
-    $c.EventLogArchive = [bool]$g.Ui.ChkEvtArchive.IsChecked
-    $c.CloseApps = [bool]$g.Ui.ChkCloseApps.IsChecked
-    $c.CloseLockingApps = [bool]$g.Ui.ChkCloseLocking.IsChecked
-    $c.DeleteAtRestart = ([bool]$g.Ui.ChkRestartDelete.IsChecked -and $c.IsAdmin)
-    $h = 24
-    if ([int]::TryParse($g.Ui.TxtAge.Text.Trim(), [ref]$h) -and $h -ge 0) { $c.AgeHours = $h } else { $g.Ui.TxtAge.Text = [string]$c.AgeHours }
-    $sel = $g.Ui.CmbScope.SelectedIndex
-    $c.AppxScope = @($script:ScopeChoices.Keys)[[Math]::Max(0, $sel)]
+# Format-FettleOnOff: 'on' or 'off', for the Settings tooltip.
+function Format-FettleOnOff([bool]$On) { if ($On) { return 'on' } return 'off' }
+
+# Format-FettleSettingsSummary: The options for the next Analyze or Run and the theme, one per line, for the Settings
+#   button's tooltip.
+function Format-FettleSettingsSummary($Ctx) {
+    $lines = @(
+        'Settings for the next Analyze or Run (click to change):'
+        ('Restore point: {0}{1}' -f (Format-FettleOnOff $Ctx.RestorePoint), $(if ($Ctx.RestorePoint -and -not $Ctx.IsAdmin) { ' (made only when elevated)' } else { '' }))
+        ('Registry backup before deleting: {0}' -f (Format-FettleOnOff $Ctx.RegistryBackup))
+        ('Event log archive before clearing: {0}' -f (Format-FettleOnOff $Ctx.EventLogArchive))
+        ('Close running apps: {0}' -f (Format-FettleOnOff $Ctx.CloseApps))
+        ('Ask programs holding files to close: {0}' -f (Format-FettleOnOff $Ctx.CloseLockingApps))
+        ('Delete files in use at restart: {0}' -f (Format-FettleOnOff $Ctx.DeleteAtRestart))
+        ('Keep files newer than: {0} hours' -f $Ctx.AgeHours)
+        ('Remove apps for: {0}' -f $script:ScopeChoices[[string]$Ctx.AppxScope])
+        ('Community rules (winapp2.ini): {0}' -f $(if ($script:FettleGui -and $script:FettleGui.Winapp2) { 'shown' } else { 'hidden' }))
+        ('Theme: {0}' -f (Format-FettleThemeLabel))
+    )
+    return ($lines -join [Environment]::NewLine)
+}
+
+# Update-FettleSettingsTip: Puts the current settings in the Settings button's tooltip.
+function Update-FettleSettingsTip {
+    $g = $script:FettleGui
+    $g.Ui.BtnSettings.ToolTip = Format-FettleSettingsSummary $g.Ctx
+}
+
+# New-FettleSettingsWindow: The Settings dialog, filled from $Ctx and the theme, in the current theme; not shown.
+#   Out:     [pscustomobject] @{ Win; Ui; Busy; Downloaded } with every control of $script:FettleSettingsNames; Busy is
+#            set while a download runs, Downloaded once one succeeded.
+#   What:    Delete at restart cannot be ticked without administrator rights, as before 1.9.0. The winapp2 box shows
+#            whether the window lists the community rules now; $Winapp2Shown says so.
+function New-FettleSettingsWindow($Ctx, [bool]$Winapp2Shown = $false) {
+    $w = New-FettleWindow $script:FettleSettingsXaml
+    $ui = @{}
+    foreach ($n in $script:FettleSettingsNames) {
+        $ui[$n] = $w.FindName($n)
+        if ($null -eq $ui[$n]) { throw "Settings element '$n' missing from XAML" }
+    }
+    if ($script:FettleTheme) { Set-FettleWindowTheme $w $script:FettleTheme }
+    foreach ($v in $script:ScopeChoices.Values) { [void]$ui.CmbScope.Items.Add($v) }
+    $ui.CmbScope.SelectedIndex = [Math]::Max(0, @($script:ScopeChoices.Keys).IndexOf([string]$Ctx.AppxScope))
+    $ui.TxtAge.Text = [string]$Ctx.AgeHours
+    $ui.ChkRestorePoint.IsChecked = [bool]$Ctx.RestorePoint
+    $ui.ChkRegBackup.IsChecked = [bool]$Ctx.RegistryBackup
+    $ui.ChkEvtArchive.IsChecked = [bool]$Ctx.EventLogArchive
+    $ui.ChkCloseApps.IsChecked = [bool]$Ctx.CloseApps
+    $ui.ChkCloseLocking.IsChecked = [bool]$Ctx.CloseLockingApps
+    $ui.ChkRestartDelete.IsChecked = ([bool]$Ctx.DeleteAtRestart -and $Ctx.IsAdmin)
+    if (-not $Ctx.IsAdmin) { $ui.ChkRestartDelete.IsEnabled = $false }
+    $ui.ChkWinapp2.IsChecked = $Winapp2Shown
+    $ui.TxtWinapp2State.Text = Format-FettleWinapp2State $script:FettleWinapp2Cli
+    [void]$ui.CmbTheme.Items.Add('Follow Windows (light or dark)')
+    foreach ($n in @(Get-FettleThemeChoices)) { [void]$ui.CmbTheme.Items.Add($n) }
+    $ui.CmbTheme.SelectedIndex = [Math]::Max(0, @(@('Auto') + @(Get-FettleThemeChoices)).IndexOf([string]$script:FettleThemeRequested))
+    return [pscustomobject]@{ Win = $w; Ui = $ui; Busy = $false; Downloaded = $false }
+}
+
+# Invoke-FettleSettingsDownload: Download latest in Settings: downloads winapp2.ini while the dialog waits, with its
+#   buttons off, then ticks the box so OK shows the new rules. A failure is said in the dialog and changes nothing.
+function Invoke-FettleSettingsDownload {
+    $d = $script:FettleSettingsDlg
+    if (-not $d -or $d.Busy) { return }
+    $d.Busy = $true
+    $names = @('BtnWinapp2Download', 'BtnSettingsOk', 'BtnSettingsCancel', 'ChkWinapp2')
+    foreach ($n in $names) { $d.Ui[$n].IsEnabled = $false }
+    $d.Ui.TxtWinapp2State.Text = 'Downloading winapp2.ini from GitHub...'
+    try {
+        $err = Save-FettleWinapp2Download (Get-FettleWinapp2Path) $script:FettleGui.Ctx.Pump
+        if ($err) { $d.Ui.TxtWinapp2State.Text = ('Download failed: {0}. Nothing was changed.' -f $err.TrimEnd('.')) }
+        else {
+            $d.Downloaded = $true
+            $d.Ui.ChkWinapp2.IsChecked = $true
+            $d.Ui.TxtWinapp2State.Text = (Format-FettleWinapp2State '') + ' OK shows its rules.'
+        }
+    } finally {
+        $d.Busy = $false
+        foreach ($n in $names) { $d.Ui[$n].IsEnabled = $true }
+    }
+}
+
+# Save-FettleSettingsWindow: OK in Settings: copies the dialog's choices to $Ctx for the next Analyze or Run.
+#   What:    The file age must be a whole number of hours from 0 to 87600 (as -AgeHours); otherwise the dialog says so
+#            and nothing changes. Delete at restart needs administrator rights.
+#   Out:     $true when the choices were copied, $false when the dialog has to stay open.
+function Save-FettleSettingsWindow($Dlg, $Ctx) {
+    $ui = $Dlg.Ui
+    $h = 0
+    if (-not ([int]::TryParse(([string]$ui.TxtAge.Text).Trim(), [ref]$h) -and $h -ge 0 -and $h -le 87600)) {
+        $ui.TxtSettingsError.Text = 'Keep files newer than: enter a whole number of hours from 0 to 87600.'
+        $ui.TxtSettingsError.Visibility = 'Visible'
+        [void]$ui.TxtAge.Focus()
+        return $false
+    }
+    $Ctx.AgeHours = $h
+    $Ctx.RestorePoint = [bool]$ui.ChkRestorePoint.IsChecked
+    $Ctx.RegistryBackup = [bool]$ui.ChkRegBackup.IsChecked
+    $Ctx.EventLogArchive = [bool]$ui.ChkEvtArchive.IsChecked
+    $Ctx.CloseApps = [bool]$ui.ChkCloseApps.IsChecked
+    $Ctx.CloseLockingApps = [bool]$ui.ChkCloseLocking.IsChecked
+    $Ctx.DeleteAtRestart = ([bool]$ui.ChkRestartDelete.IsChecked -and $Ctx.IsAdmin)
+    $Ctx.AppxScope = @($script:ScopeChoices.Keys)[[Math]::Max(0, $ui.CmbScope.SelectedIndex)]
+    $ui.TxtSettingsError.Visibility = 'Collapsed'
+    return $true
+}
+
+# Show-FettleSettings: The Settings button: the options for the next Analyze or Run, and the theme, over the window.
+#   What:    A theme picked in the list shows at once on both windows; Cancel puts the old one back. OK copies the
+#            options to $Ctx (Save-FettleSettingsWindow), shows or hides the community rules (Set-FettleGuiWinapp2),
+#            and remembers a new theme, or a changed winapp2 box, in settings.json. The dialog does not close while a
+#            download runs.
+function Show-FettleSettings {
+    $g = $script:FettleGui
+    if ($g.Busy) { return }
+    $was = $script:FettleThemeRequested
+    $w2Was = [bool]$g.Winapp2
+    $script:FettleSettingsDlg = New-FettleSettingsWindow $g.Ctx $w2Was
+    $dlg = $script:FettleSettingsDlg
+    $dlg.Win.Owner = $g.Win
+    $dlg.Ui.BtnWinapp2Download.Add_Click({ Invoke-FettleSettingsDownload })
+    $dlg.Win.Add_Closing({ param($s, $e) if ($script:FettleSettingsDlg -and $script:FettleSettingsDlg.Busy) { $e.Cancel = $true } })
+    $dlg.Ui.CmbTheme.Add_SelectionChanged({
+            param($s, $e)
+            $pick = @(@('Auto') + @(Get-FettleThemeChoices))[[Math]::Max(0, $s.SelectedIndex)]
+            Set-FettleThemeRequest $pick @($script:FettleGui.Win, $script:FettleSettingsDlg.Win)
+        })
+    $dlg.Ui.BtnSettingsOk.Add_Click({ if (Save-FettleSettingsWindow $script:FettleSettingsDlg $script:FettleGui.Ctx) { $script:FettleSettingsDlg.Win.DialogResult = $true } })
+    $ok = $false; $w2Want = $w2Was; $w2New = $false
+    try { $ok = [bool]$dlg.Win.ShowDialog(); $w2Want = [bool]$dlg.Ui.ChkWinapp2.IsChecked; $w2New = [bool]$dlg.Downloaded }
+    finally { $script:FettleSettingsDlg = $null }
+    if ($ok) {
+        $note = 'Settings saved for the next Analyze or Run.'
+        $w2Note = Set-FettleGuiWinapp2 $w2Want $w2New
+        if ($w2Note) { $note = $w2Note }
+        if ($script:FettleThemeRequested -ne $was -or $w2Want -ne $w2Was) {
+            $err = Save-FettleSettings $script:FettleThemeRequested ([bool]$g.Winapp2)
+            if ($err) { $note += " The theme and the community rules choice could not be remembered: $err" }
+        }
+        $g.Ui.TxtStatus.Text = $note
+    }
+    elseif ($script:FettleThemeRequested -ne $was) { Set-FettleThemeRequest $was @($g.Win) }
+    Update-FettleSettingsTip
+}
+
+# Update-FettleHeaderText: The line under FETTLE: the version, how many items the list holds, and the Windows build.
+function Update-FettleHeaderText {
+    $g = $script:FettleGui
+    $g.Ui.TxtHeaderSub.Text = ('Version {0}  |  {1} items  |  {2}, build {3}' -f $script:FettleVersion, @($g.Catalog.Items).Count, $g.Ctx.ProductName, (Format-FettleBuildText $g.Ctx.Build $g.Ctx.UBR))
+}
+
+# Add-FettleGuiWinapp2: Loads a winapp2.ini into the window: its rules under Community rules (Import-FettleWinapp2),
+#   which apply to this Windows, and which are for apps found on this PC. Rules already loaded are replaced.
+#   What:    The status line and the progress bar say how far it got, and the window stays responsive. Nothing is
+#            selected.
+#   Out:     '' when loaded, else the reason; nothing is added then.
+function Add-FettleGuiWinapp2([string]$Path) {
+    $g = $script:FettleGui
+    Remove-FettleGuiWinapp2
+    try {
+        $res = Import-FettleWinapp2 $g.Catalog $Path $g.Ctx
+        $added = [System.Collections.Generic.List[object]]::new()
+        foreach ($it in $g.Catalog.Items) { if ($it.origin -eq 'winapp2') { $added.Add($it) } }
+        Update-FettleApplicability $g.Ctx $added
+        $g.Ui.TxtStatus.Text = ('Checking which of the {0:N0} winapp2.ini rules are for apps on this PC...' -f $added.Count)
+        $g.Ui.Progress.Value = 100
+        Invoke-FettlePump $g.Ctx -Force
+        Update-FettleDetection $g.Ctx $added
+        $g.Winapp2 = [pscustomobject]@{ Path = $Path; Entries = $res.Entries; Added = $res.Added }
+        return ''
+    } catch {
+        Remove-FettleGuiWinapp2
+        return [string]$_.Exception.Message
+    } finally { $g.Ui.Progress.Value = 0 }
+}
+
+# Remove-FettleGuiWinapp2: Takes the winapp2.ini rules out of the window's list, its categories and the selection.
+function Remove-FettleGuiWinapp2 {
+    $g = $script:FettleGui
+    $keep = [System.Collections.Generic.List[object]]::new()
+    foreach ($it in $g.Catalog.Items) { if ($it.origin -eq 'winapp2') { [void]$g.Sel.Remove($it.id) } else { $keep.Add($it) } }
+    if ($keep.Count -ne $g.Catalog.Items.Count) { $g.Catalog.Items.Clear(); foreach ($it in $keep) { $g.Catalog.Items.Add($it) } }
+    foreach ($c in $script:Winapp2Categories) { [void]$g.Catalog.Categories.Remove($c) }
+    $g.Winapp2 = $null
+}
+
+# Format-FettleWinapp2Shown: The status line once the community rules are shown: how many apply to this PC.
+function Format-FettleWinapp2Shown {
+    $g = $script:FettleGui
+    $all = 0; $here = 0
+    foreach ($it in $g.Catalog.Items) { if ($it.origin -eq 'winapp2') { $all++; if (Test-FettleItemEnabled $it) { $here++ } } }
+    return ("Community rules shown: {0:N0} of the {1:N0} winapp2.ini rules are for apps on this PC. 'Show items that do not apply here' lists them all." -f $here, $all)
+}
+
+# Set-FettleGuiWinapp2: Shows or hides the winapp2.ini rules, after OK in Settings.
+#   What:    Shown: the copy given with -Winapp2, else the one in Fettle's folder, downloaded first when there is none;
+#            $Reload (a download in the dialog) loads the downloaded copy again. Hidden: the rules leave the list and the
+#            selection. The tree and the header follow.
+#   Out:     a sentence for the status line, or '' when nothing changed.
+function Set-FettleGuiWinapp2([bool]$Want, [bool]$Reload) {
+    $g = $script:FettleGui
+    if (-not $Want) {
+        if (-not $g.Winapp2) { return '' }
+        Remove-FettleGuiWinapp2
+        Update-FettleTree; Update-FettleHeaderText; Update-FettleSelCount
+        return 'Community rules hidden.'
+    }
+    if ($g.Winapp2 -and -not $Reload) { return '' }
+    $path = if ($script:FettleWinapp2Cli -and -not $Reload) { $script:FettleWinapp2Cli } else { Get-FettleWinapp2Path }
+    Set-FettleBusy $true
+    try {
+        if (-not [IO.File]::Exists($path)) {
+            $g.Ui.TxtStatus.Text = 'Downloading winapp2.ini from GitHub...'
+            $err = Save-FettleWinapp2Download $path $g.Ctx.Pump
+            if ($err) { return ('Could not download winapp2.ini: {0}' -f $err) }
+        }
+        $err = Add-FettleGuiWinapp2 $path
+        if ($err) { return ('Could not read winapp2.ini: {0}' -f $err) }
+        Update-FettleTree; Update-FettleHeaderText
+        return (Format-FettleWinapp2Shown)
+    } finally { Set-FettleBusy $false }
+}
+
+# Show-FettleAbout: The About button: the logo, the version, the copyright, links, and Get-FettleAboutText to copy.
+function Show-FettleAbout {
+    $g = $script:FettleGui
+    $w = New-FettleWindow $script:FettleAboutXaml
+    $ui = @{}
+    foreach ($n in $script:FettleAboutNames) {
+        $ui[$n] = $w.FindName($n)
+        if ($null -eq $ui[$n]) { throw "About element '$n' missing from XAML" }
+    }
+    Set-FettleWindowTheme $w $script:FettleTheme
+    $w.Owner = $g.Win
+    $ui.TxtAboutSub.Text = ('Version {0}. Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.' -f $script:FettleVersion)
+    $ui.TxtAboutCopyright.Text = ('Copyright {0} 2026 TRUValue Information Security' -f [char]0xA9)
+    $ui.TxtAboutLicense.Text = 'Released under the MIT License. No warranty: read what each item does before you run it.'
+    Add-FettleLink $ui.PnlAboutLinks 'https://github.com/Truvis/AIP-Fettle' 'Project on GitHub'
+    Add-FettleLink $ui.PnlAboutLinks 'https://github.com/Truvis/AIP-Fettle/issues' 'Report a bug or ask for an item'
+    foreach ($c in @($ui.PnlAboutLinks.Children)) { $c.Margin = '0,0,18,0' }
+    $all = @($g.Catalog.Items)
+    $script:FettleAboutText = Get-FettleAboutText -ItemCount @($all | Where-Object { $_.origin -eq 'catalog' }).Count -Generated ([string]$g.Catalog.Generated) `
+        -IsAdmin ([bool]$g.Ctx.IsAdmin) -LogRoot $g.Ctx.LogRoot -FoundCount @($all | Where-Object { $_.origin -eq 'provider' }).Count `
+        -Winapp2Count @($all | Where-Object { $_.origin -eq 'winapp2' }).Count
+    $ui.TxtAbout.Text = $script:FettleAboutText
+    $ui.BtnAboutCopy.Add_Click({
+            try {
+                [Windows.Clipboard]::SetText([string]$script:FettleAboutText)
+                [Windows.Window]::GetWindow($this).FindName('TxtAboutHint').Text = 'Copied. Paths in your profile are written as %LOCALAPPDATA% and %USERPROFILE%.'
+            }
+            catch { [Windows.Window]::GetWindow($this).FindName('TxtAboutHint').Text = "Could not copy: $($_.Exception.Message)" }
+        })
+    $w.Add_ContentRendered({ try { [void]$this.FindName('BtnAboutClose').Focus() } catch { } })
+    [void]$w.ShowDialog()
 }
 
 # Show-FettleMessage: A message box owned by the window; returns the button pressed.
@@ -9955,7 +11618,6 @@ function Invoke-FettleGuiRun([bool]$Analyze) {
     if ($g.Busy) { return }
     $items = @(Get-FettleOrderedItems $g.Catalog $g.Sel)
     if ($items.Count -eq 0) { [void](Show-FettleMessage 'Select at least one item first.'); return }
-    Sync-FettleOptions
     $g.Ctx.AcknowledgeForensic = $false
     if (-not $Analyze) {
         $high = @($items | Where-Object { $_.risk -eq 'high' })
@@ -10056,13 +11718,15 @@ function Invoke-FettleGuiBugReport {
 #     2. Wires the engine's callbacks: Pump (runs the dispatcher, so the window stays responsive during a run),
 #        OnLog (the log pane; past 400,000 characters the oldest 200,000 go), OnItemStatus, OnProgress and
 #        OnConfirmClose (asks once per program per run, by image path).
-#     3. Fills presets, risk levels, scope and options from $Ctx, shows the banner, wires every button.
+#     3. Fills presets and risk levels, the header line and the Settings tooltip, shows the banner, wires every button.
+#        The theme comes from $script:FettleThemeRequested (-Theme, or settings.json), set before the call.
 #     4. Once the window has rendered, runs detection and selects the Safe preset's items that apply.
 #   Closing the window during a run cancels the run and waits for the current step.
 function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
-    $reader = New-Object System.Xml.XmlNodeReader ([xml]$script:FettleXaml)
-    $win = [Windows.Markup.XamlReader]::Load($reader)
+    Initialize-FettleTheme $script:FettleThemeRequested
+    $win = New-FettleWindow $script:FettleXaml
+    Set-FettleWindowTheme $win $script:FettleTheme
     $ui = @{}
     foreach ($n in $script:FettleUiNames) {
         $ui[$n] = $win.FindName($n)
@@ -10072,6 +11736,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         Win = $win; Ui = $ui; Catalog = $Catalog; Ctx = $Ctx; ScriptPath = $ScriptPath; Busy = $false; LastReport = $null
         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
         ItemChecks = @{}; ItemStatus = @{}; GroupChecks = ([System.Collections.Generic.List[object]]::new()); Syncing = $false
+        ShownIds = [string[]]@(); LastStatus = @{}; Building = $false; Winapp2 = $null; FilterTimer = $null; Enabled = $null
         LockApproved = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
     }
     $Ctx.Pump = { $script:FettleGui.Win.Dispatcher.Invoke([Action] {}, [Windows.Threading.DispatcherPriority]::Background) }
@@ -10084,11 +11749,9 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     }
     $Ctx.OnItemStatus = {
         param($id, $text, $state)
+        $script:FettleGui.LastStatus[$id] = @($text, $state)
         $t = $script:FettleGui.ItemStatus[$id]
-        if (-not $t) { return }
-        $t.Text = $text
-        $t.ToolTip = $text
-        $t.Foreground = switch ($state) { 'failed' { '#C62828' } 'partial' { '#B26A00' } 'done' { '#2E7D32' } 'running' { '#1565C0' } default { '#666666' } }
+        if ($t) { Set-FettleItemStatusText $t $text $state }
     }
     $Ctx.OnProgress = { param($pct, $label) $script:FettleGui.Ui.Progress.Value = $pct; $script:FettleGui.Ui.TxtStatus.Text = $label }
     # Before programs holding files are asked to close. A program you agreed to close once in this run is not asked
@@ -10107,16 +11770,8 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     $ui.CmbRisk.SelectedItem = 'high'
     foreach ($pr in @($Catalog.Presets)) { [void]$ui.CmbPreset.Items.Add($pr.name) }
     $ui.CmbPreset.SelectedIndex = 0
-    foreach ($v in $script:ScopeChoices.Values) { [void]$ui.CmbScope.Items.Add($v) }
-    $ui.CmbScope.SelectedIndex = [Math]::Max(0, @($script:ScopeChoices.Keys).IndexOf($Ctx.AppxScope))
-    $ui.TxtAge.Text = [string]$Ctx.AgeHours
-    $ui.ChkRestorePoint.IsChecked = $Ctx.RestorePoint
-    $ui.ChkRegBackup.IsChecked = $Ctx.RegistryBackup
-    $ui.ChkEvtArchive.IsChecked = $Ctx.EventLogArchive
-    $ui.ChkCloseApps.IsChecked = $Ctx.CloseApps
-    $ui.ChkCloseLocking.IsChecked = [bool]$Ctx.CloseLockingApps
-    $ui.ChkRestartDelete.IsChecked = ([bool]$Ctx.DeleteAtRestart -and $Ctx.IsAdmin)
-    if (-not $Ctx.IsAdmin) { $ui.ChkRestartDelete.IsEnabled = $false }
+    Update-FettleHeaderText
+    Update-FettleSettingsTip
 
     $banner = New-Object System.Collections.Generic.List[string]
     if (-not $Ctx.IsAdmin) {
@@ -10134,11 +11789,17 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     if ($banner.Count) { $ui.BannerText.Text = ($banner -join '  '); $ui.Banner.Visibility = 'Visible' }
 
     $ui.Tree.Add_SelectedItemChanged({ param($s, $e) $node = $e.NewValue; if ($node -and $node.Tag -is [string]) { Show-FettleDetails $node.Tag } })
-    $ui.TxtFilter.Add_TextChanged({ Update-FettleTree })
+    # The tree is rebuilt a moment after typing stops, not at every key: with the community rules shown it holds
+    # thousands of items.
+    $script:FettleGui.FilterTimer = [Windows.Threading.DispatcherTimer]::new()
+    $script:FettleGui.FilterTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+    $script:FettleGui.FilterTimer.Add_Tick({ $script:FettleGui.FilterTimer.Stop(); Update-FettleTree })
+    $ui.TxtFilter.Add_TextChanged({ $script:FettleGui.FilterTimer.Stop(); $script:FettleGui.FilterTimer.Start() })
     $ui.CmbRisk.Add_SelectionChanged({ if ($script:FettleGui.Ui.Tree) { Update-FettleTree } })
     # Checked and Unchecked, not Click: a UI Automation Toggle raises only these (1.8.2).
     $ui.ChkShowAll.Add_Checked({ Update-FettleTree })
     $ui.ChkShowAll.Add_Unchecked({ Update-FettleTree })
+    $ui.BtnSelectAll.Add_Click({ Select-FettleAllShown })
     $ui.BtnSelectNone.Add_Click({ $script:FettleGui.Sel.Clear(); Update-FettleTree })
     $ui.BtnRecheck.Add_Click({
         $g = $script:FettleGui
@@ -10167,6 +11828,8 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     $ui.BtnAnalyze.Add_Click({ Invoke-FettleGuiRun $true })
     $ui.BtnRun.Add_Click({ Invoke-FettleGuiRun $false })
     $ui.BtnCancel.Add_Click({ $script:FettleGui.Ctx.Cancel = $true; $script:FettleGui.Ui.TxtStatus.Text = 'Cancelling after the current step...' })
+    $ui.BtnSettings.Add_Click({ Show-FettleSettings })
+    $ui.BtnAbout.Add_Click({ Show-FettleAbout })
     $ui.BtnRestore.Add_Click({ Invoke-FettleGuiRestore })
     $ui.BtnBugReport.Add_Click({ Invoke-FettleGuiBugReport })
     $ui.BtnOpenRuns.Add_Click({
@@ -10177,8 +11840,11 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     $ui.BtnElevate.Add_Click({
         $g = $script:FettleGui
         $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        # Catalog, winapp2 and log folder go along, as absolute paths: an elevated process starts in System32.
-        $argLine = ('-NoProfile -ExecutionPolicy {0} -File {1} -Gui {2}' -f (Get-ExecutionPolicy), (ConvertTo-FettleArg $g.ScriptPath), $script:FettleGuiRelaunchArgs).TrimEnd()
+        # Catalog and log folder go along, as absolute paths: an elevated process starts in System32. So does the
+        # winapp2.ini the window shows, and the theme, by its fixed name.
+        $w2Arg = if ($g.Winapp2) { '-Winapp2 ' + (ConvertTo-FettleArg $g.Winapp2.Path) } else { '' }
+        $more = @(@($script:FettleGuiRelaunchArgs, $w2Arg, (Get-FettleThemeArguments $script:FettleThemeRequested)) | Where-Object { $_ }) -join ' '
+        $argLine = ('-NoProfile -ExecutionPolicy {0} -File {1} -Gui {2}' -f (Get-ExecutionPolicy), (ConvertTo-FettleArg $g.ScriptPath), $more).TrimEnd()
         try { Start-Process -FilePath $ps -ArgumentList $argLine -Verb RunAs; $g.Win.Close() } catch { [void](Show-FettleMessage "Elevation was cancelled or failed: $($_.Exception.Message)") }
     })
     $win.Add_Closing({
@@ -10191,10 +11857,20 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         try {
             $g.Ui.TxtStatus.Text = 'Checking what is installed...'
             Update-FettleDetection $g.Ctx $g.Catalog.Items
+            # The community rules: the winapp2.ini given with -Winapp2, else the downloaded copy when Settings shows them.
+            $w2Note = ''
+            $w2Path = if ($script:FettleWinapp2Cli) { $script:FettleWinapp2Cli } elseif ((Read-FettleSettings).Winapp2) { Get-FettleWinapp2Path } else { '' }
+            if ($w2Path -and -not [IO.File]::Exists($w2Path)) { $w2Note = ' winapp2.ini is no longer in Fettle''s folder; Settings can download it again.' }
+            elseif ($w2Path) {
+                $err = Add-FettleGuiWinapp2 $w2Path
+                $w2Note = if ($err) { " Could not read winapp2.ini: $err" } else { ' ' + (Format-FettleWinapp2Shown) }
+                Update-FettleHeaderText
+            }
             $ids = Resolve-FettleSelection -Catalog $g.Catalog -Preset 'safe'
             foreach ($it in $g.Catalog.Items) { if ($ids.Contains($it.id) -and (Test-FettleItemEnabled $it)) { [void]$g.Sel.Add($it.id) } }
             Update-FettleTree
-            $g.Ui.TxtStatus.Text = ("Ready. {0} on build {1} ({2}). Safe cleanup items are pre-selected." -f $g.Ctx.ProductName, $g.Ctx.BuildText, $g.Ctx.EditionID)
+            Update-FettleSettingsTip
+            $g.Ui.TxtStatus.Text = ("Ready. {0} on build {1} ({2}). Safe cleanup items are pre-selected." -f $g.Ctx.ProductName, $g.Ctx.BuildText, $g.Ctx.EditionID) + $w2Note
         } catch { $g.Ui.TxtStatus.Text = "Detection failed: $($_.Exception.Message)" }
         finally { Set-FettleBusy $false }
     })
@@ -10733,14 +12409,81 @@ function Invoke-FettleSelfTest {
         Assert-That ($res.Entries -eq 2 -and $res.Added -eq 1 -and $res.Empty -eq 1) "winapp2 import counts ($($res.Entries)/$($res.Added)/$($res.Empty))"
         $w = @($cat2.Items | Where-Object { $_.id -eq 'winapp2.test-app' })[0]
         Assert-That ($null -ne $w) 'winapp2 item id'
-        Assert-That ($w.group -eq 'Applications' -and $w.risk -eq 'moderate' -and -not $w.admin) 'winapp2 group, risk from Warning, per-user'
+        Assert-That ($w.category -eq 'winapp2: Applications' -and $w.group -eq 'Applications' -and $w.risk -eq 'moderate' -and -not $w.admin) 'winapp2 category and group from LangSecRef, risk from Warning, per-user'
         $fa = @($w.actions | Where-Object { $_.type -eq 'files' })
         Assert-That ($fa.Count -eq 2 -and $fa[0].recurse -and ((@($fa[0].patterns) -join ',') -eq '*.log,*')) 'winapp2 FileKey parsing (*.* -> *)'
         Assert-That (@($fa[0].exclude).Count -eq 1 -and $fa[0].exclude[0].pattern -eq 'keep.log') 'winapp2 ExcludeKey FILE attached'
         $ra = @($w.actions | Where-Object { $_.type -eq 'regkey' })
         Assert-That ($ra.Count -eq 1 -and $ra[0].mode -eq 'values' -and $ra[0].names[0] -eq 'LastRun') 'winapp2 REG exclude drops RegKey1, keeps value rule'
         Assert-That ($w.osVersionRange.min -eq '6.2' -and $null -eq $w.osVersionRange.max) 'winapp2 DetectOS parsed'
-        Assert-That ($cat2.Categories.Contains('winapp2 (community rules)')) 'winapp2 category added'
+        Assert-That ($cat2.Categories.Contains('winapp2: Applications') -and -not $cat2.Categories.Contains('winapp2: Games')) 'only the winapp2 categories that got items are added'
+
+        # 1.9.0: where a rule goes in Community rules. Section= names the app or the kind; LangSecRef the kind.
+        $pl = @(
+            @('Google Chrome Web Browser', '3022', 'winapp2: Web browsers', 'Google Chrome'),
+            @('Games', '3021', 'winapp2: Games', 'Games'),
+            @('Thunderbird Email Client', '3022', 'winapp2: Internet', 'Thunderbird Email Client'),
+            @('Microsoft PowerToys', '3021', 'winapp2: Applications', 'Microsoft PowerToys'),
+            @('', '3023', 'winapp2: Multimedia', 'Multimedia'),
+            @('', '3025', 'winapp2: Windows', 'Windows'),
+            @('', '', 'winapp2: Other', 'Other'))
+        foreach ($p in $pl) {
+            $got = Get-FettleWinapp2Place $p[0] $p[1]
+            Assert-That ($got.Category -eq $p[2] -and $got.Group -eq $p[3]) "winapp2 place of Section '$($p[0])', LangSecRef '$($p[1])': $($got.Category) / $($got.Group)"
+        }
+        Assert-That ((Get-FettleCategoryLabel 'winapp2: Games') -eq 'Games' -and (Get-FettleCategoryLabel 'Browsers') -eq 'Browsers') 'the tree names a Community rules category without its winapp2: prefix'
+        Assert-That (@($script:Winapp2Categories | Where-Object { -not $_.StartsWith($script:Winapp2CategoryPrefix) }).Count -eq 0) 'every Community rules category starts with the winapp2: prefix'
+
+        # 1.9.0: the data reach of winapp2 folders. Prefilter and cached matchers give the same answers as the full
+        # comparison: a folder under a data folder, one that holds one, one with a wildcard over one, and one apart.
+        $dr = Get-FettleWinapp2DataRules
+        Assert-That ($null -ne $dr -and @($dr.Rules).Count -gt 0) 'the data reach rules parse'
+        # Folder, patterns, recurse, what is lost.
+        $reachCases = @(
+            @('%AppData%\Notepad++\backup', '*', $false, 'Notepad++ unsaved files and session'),
+            @('%AppData%\Notepad*\backup', '*.*', $false, 'Notepad++ unsaved files and session'),
+            @('%AppData%\Sublime Text 3\Backup', '*', $false, 'Sublime Text session and backups'),
+            @('%AppData%\Notepad++', '*.xml', $false, 'Notepad++ unsaved files and session'),
+            @('%AppData%\Notepad++', '*.log', $false, ''),
+            @('%AppData%\Notepad++', '*.log', $true, 'Notepad++ unsaved files and session'),
+            @('%LocalAppData%\FettleNoSuchApp\Cache', '*', $true, ''),
+            @('%LocalAppData%\FettleNoSuch*\Cache', '*', $true, ''),
+            @('%LocalAppData%\Microsoft\Office\UnsavedFiles', '*', $true, 'Office unsaved files and AutoRecover copies'),
+            @('%AppData%\Microsoft\Word', '*', $true, 'Office unsaved files and AutoRecover copies'),
+            @('%AppData%\Microsoft\Excel', '*', $true, 'Office unsaved files and AutoRecover copies'),
+            @('%AppData%\Microsoft\Word', '*.tmp', $false, ''),
+            @('%AppData%\Microsoft\PowerPoint\Sync\Temp', '*', $false, ''),
+            @('%AppData%\Microsoft\Office', '*.tmp', $true, ''))
+        foreach ($rc in $reachCases) {
+            $hits = @(Get-FettleWinapp2DataReach @([pscustomobject]@{ type = 'files'; path = $rc[0]; patterns = @($rc[1]); recurse = $rc[2] }))
+            Assert-That (($hits -join ', ') -eq $rc[3]) "data reach of $($rc[0]) | $($rc[1])$(if ($rc[2]) { ' recursive' }): $(if ($hits.Count) { $hits -join ', ' } else { 'nothing' })"
+        }
+
+        # 1.9.0: settings.json remembers whether the community rules are shown; the downloaded file is checked whole.
+        $setW2 = Join-Path $w2dir 'settings.json'
+        Assert-That (-not (Read-FettleSettings $setW2).Winapp2) 'no settings.json: winapp2 is not shown'
+        Assert-That ((Save-FettleSettings 'Auto' $true $setW2) -eq '' -and (Read-FettleSettings $setW2).Winapp2) 'winapp2 shown is remembered in settings.json'
+        [IO.File]::WriteAllText($setW2, '{"schema":"fettle.settings/1","theme":"Auto","winapp2":"yes"}')
+        Assert-That (-not (Read-FettleSettings $setW2).Winapp2) 'only the JSON value true shows winapp2'
+        $good = Join-Path $w2dir 'good.ini'
+        [IO.File]::WriteAllText($good, (@('; Version: 261121', '; # of entries: 2', '', '[A *]', 'FileKey1=%Temp%\A|*.tmp', '', '[B *]', 'FileKey1=%Temp%\B|*.tmp') -join "`r`n"), [Text.Encoding]::UTF8)
+        $gi = Test-FettleWinapp2File $good
+        $info = Get-FettleWinapp2Info $good
+        Assert-That ($gi.Ok -and $gi.Entries -eq 2 -and $info.Version -eq '261121' -and $info.Entries -eq 2) "a whole winapp2.ini is accepted, and its head read ($($gi.Reason))"
+        $short = Join-Path $w2dir 'short.ini'
+        [IO.File]::WriteAllText($short, (@('; # of entries: 3', '[A *]', 'FileKey1=%Temp%\A|*.tmp') -join "`r`n"), [Text.Encoding]::UTF8)
+        Assert-That (-not (Test-FettleWinapp2File $short).Ok) 'a winapp2.ini with fewer entries than its head says is refused'
+        $html = Join-Path $w2dir 'page.ini'
+        [IO.File]::WriteAllText($html, '<!DOCTYPE html><html>[A *]</html>', [Text.Encoding]::UTF8)
+        Assert-That (-not (Test-FettleWinapp2File $html).Ok) 'a web page is refused'
+        $inst = Join-Path $w2dir 'winapp2.ini'
+        Copy-Item -LiteralPath $good -Destination ($inst + '.download')
+        Install-FettleWinapp2File ($inst + '.download') $inst
+        Assert-That ([IO.File]::Exists($inst) -and -not [IO.File]::Exists($inst + '.download')) 'a checked download is moved in place when there is no copy yet'
+        Copy-Item -LiteralPath $short -Destination ($inst + '.download')
+        Install-FettleWinapp2File ($inst + '.download') $inst
+        Assert-That (([IO.File]::ReadAllText($inst)).Contains('# of entries: 3') -and -not [IO.File]::Exists($inst + '.download')) 'a checked download replaces the copy there'
+        Assert-That ($script:FettleWinapp2Url.StartsWith('https://raw.githubusercontent.com/MoscaDotTo/Winapp2/', [StringComparison]::Ordinal)) 'winapp2.ini is downloaded over HTTPS from the winapp2 project'
     } finally { Remove-TempDir $w2dir }
 
     if ($env:FETTLE_WINAPP2_INI -and $env:FETTLE_WINAPP2_PROFILE) {
@@ -10753,7 +12496,9 @@ function Invoke-FettleSelfTest {
         $regActs = @($added | ForEach-Object { @($_.actions) | Where-Object { $_.type -eq 'regkey' } }).Count
         Assert-That ($res.Entries -eq $prof.entries) "winapp2 parity: entries $($res.Entries) vs $($prof.entries)"
         Assert-That (($res.Added + $res.Empty) -eq $prof.entries) "winapp2 parity: added+empty $($res.Added + $res.Empty) vs $($prof.entries)"
-        Assert-That ($res.Empty -eq $prof.entriesWithNoUsableAction) "winapp2 parity: empty $($res.Empty) vs $($prof.entriesWithNoUsableAction)"
+        # Empty: entries with no rule left once the registry exclusions apply (entriesWithNoRules). The profile's
+        # entriesWithNoUsableAction is another count: entries whose every rule the guardrails refuse when it runs.
+        Assert-That ($res.Empty -eq $prof.entriesWithNoRules) "winapp2 parity: empty $($res.Empty) vs $($prof.entriesWithNoRules)"
         Assert-That ($fileActs -eq $prof.fileKeys) "winapp2 parity: file actions $fileActs vs $($prof.fileKeys)"
         Assert-That ($regActs -eq ($prof.regKeys - $prof.regKeysSkippedByRegExclude)) "winapp2 parity: registry actions $regActs vs $($prof.regKeys - $prof.regKeysSkippedByRegExclude)"
     } else { $script:Skipped++ }
@@ -11176,15 +12921,96 @@ function Invoke-FettleSelfTest {
             $mg = Get-FettleManagement
             Assert-That ($mg.DomainJoined -is [bool] -and $mg.EntraJoined -is [bool] -and $mg.MdmEnrolled -is [bool]) "management probe returns three booleans (domain $($mg.DomainJoined), Entra $($mg.EntraJoined), Intune $($mg.MdmEnrolled))"
 
+            # 1.9.0: the window's top level. Every category, the run-time ones included, sits in one section.
+            $spCat = Import-FettleCatalog -Json $script:FettleCatalogJson
+            foreach ($c in @(@('Startup apps') + $script:Winapp2Categories)) { if (-not $spCat.Categories.Contains($c)) { $spCat.Categories.Add($c) } }
+            $plan = @(Get-FettleSectionPlan $spCat)
+            $planNames = @($plan | ForEach-Object { $_.Name }) -join ', '
+            Assert-That ($planNames -eq 'File cleanup, OS cleanup, Community rules') "the window has three sections ($planNames)"
+            $planned = @($plan | ForEach-Object { $_.Categories })
+            Assert-That ($planned.Count -eq $spCat.Categories.Count -and @($planned | Select-Object -Unique).Count -eq $planned.Count) "every category sits in one section, Startup apps and winapp2 included ($($planned.Count) of $($spCat.Categories.Count))"
+            Assert-That ($plan[0].Categories.Contains('Browsers') -and $plan[1].Categories.Contains('Debloat: Microsoft apps') -and $plan[1].Categories.Contains('Startup apps') -and ((@($plan[2].Categories) -join '|') -eq ($script:Winapp2Categories -join '|'))) 'File cleanup holds the browsers, OS cleanup the debloat categories and startup apps'
+            $pp = @(Get-FettleSectionPlan ([pscustomobject]@{ Categories = $spCat.Categories; Sections = @() }))
+            Assert-That ($pp.Count -eq 1 -and -not $pp[0].Name -and $pp[0].Categories.Count -eq $spCat.Categories.Count) 'a catalog without sections shows its categories at the top level, as before 1.9.0'
+            $po = @(Get-FettleSectionPlan ([pscustomobject]@{ Categories = $spCat.Categories; Sections = @([pscustomobject]@{ name = 'Some'; description = ''; categories = @('Browsers') }) }))
+            Assert-That ($po.Count -eq 2 -and $po[1].Name -eq 'Other' -and $po[1].Categories.Count -eq $spCat.Categories.Count - 1) 'categories that no section lists go last, under Other'
+
+            # 1.9.0: a DetectFile with a character no path may hold names nothing, rather than an error (winapp2.ini has
+            # had one: a | in place of a \), and the token map is built once per user and folders, not per path.
+            Assert-That (-not (Test-FettleDetect $ctx ([pscustomobject]@{ type = 'path'; path = '%WINDIR%|SIGVERIF.TXT' }))) 'a detect path with a character no path may hold is not there, rather than an error'
+            $tmProf = $null
+            foreach ($pe in @($ctx.Profiles)) { if ($pe.Sid -eq $ctx.UserSid) { $tmProf = $pe } }
+            Assert-That ([object]::ReferenceEquals((Get-FettleTokenMap $ctx $tmProf), (Get-FettleTokenMap $ctx $tmProf))) 'the token map is built once and kept in the context'
+
+            # 1.9.0: themes, settings.json and About. Every row of the theme table has a value per theme, every key a
+            # window uses is in it, and the theme follows what was asked for, then a Windows contrast theme, then the
+            # app mode.
+            $badRows = @($script:FettleThemeTable | Where-Object { ([string]$_).Split('|').Count -ne ($script:FettleThemeNames.Count + 1) })
+            Assert-That ($badRows.Count -eq 0) "theme table: every row has a name and a value per theme (bad: $($badRows -join '; '))"
+            $tGraphite = Get-FettleThemeColors 'Graphite'
+            Assert-That ($tGraphite['Win'] -match '^#[0-9A-F]{6}$' -and (Get-FettleThemeColors 'Contrast')['Win'] -eq 'Window') 'theme colours: Graphite has a colour, Contrast a system colour'
+            $feUsed = @([regex]::Matches(($script:FettleXaml + $script:FettleSettingsXaml + $script:FettleAboutXaml + $script:FettleStyles + $script:FettleChromeHead), 'Fe\.([A-Z][A-Za-z]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+            $feMissing = @($feUsed | Where-Object { -not $tGraphite.Contains($_) })
+            Assert-That ($feUsed.Count -gt 20 -and $feMissing.Count -eq 0) "every theme key the windows use is in the table ($($feUsed.Count) keys; missing: $($feMissing -join ', '))"
+            Assert-That ((Resolve-FettleTheme 'graphite' $true $true) -eq 'Graphite') 'a theme asked for wins, in any letter case'
+            Assert-That ((Resolve-FettleTheme 'Auto' $true $true) -eq 'Contrast') 'Auto follows a Windows contrast theme'
+            Assert-That ((Resolve-FettleTheme 'Auto' $false $false) -eq 'Graphite' -and (Resolve-FettleTheme 'Auto' $false $true) -eq 'Light' -and (Resolve-FettleTheme 'Auto' $false $null) -eq 'Light') 'Auto follows the app mode: dark gives Graphite, light or unset Light'
+            Assert-That ((Resolve-FettleTheme 'Contrast' $false $false) -eq 'Graphite' -and (Get-FettleThemeArguments 'starship') -eq '-Theme Starship' -and (Get-FettleThemeArguments 'x; calc') -eq '') 'Contrast cannot be asked for, and only a fixed theme name goes to the elevated window'
+            $setDir = New-TempDir 'settings'
+            try {
+                $setPath = Join-Path $setDir 'settings.json'
+                Assert-That ((Read-FettleSettings $setPath).Theme -eq 'Auto') 'no settings.json: the theme is Auto'
+                Assert-That ((Save-FettleSettings 'Forest' $false $setPath) -eq '' -and (Read-FettleSettings $setPath).Theme -eq 'Forest') 'a theme saved in settings.json is read back'
+                [IO.File]::WriteAllText($setPath, '{"theme":"Classic"}')
+                $setOther = (Read-FettleSettings $setPath).Theme
+                [IO.File]::WriteAllText($setPath, 'not json')
+                Assert-That ($setOther -eq 'Auto' -and (Read-FettleSettings $setPath).Theme -eq 'Auto') 'an unknown theme, or a settings.json that does not parse, gives Auto'
+            } finally { Remove-TempDir $setDir }
+            $local = [Environment]::GetFolderPath('LocalApplicationData')
+            Assert-That ((Format-FettleShortPath (Join-Path $local 'Fettle\runs')) -eq '%LOCALAPPDATA%\Fettle\runs' -and (Format-FettleShortPath 'D:\Tools\Fettle.ps1') -eq 'D:\Tools\Fettle.ps1') 'About writes paths in the profile as %LOCALAPPDATA%, others as they are'
+            $aboutText = Get-FettleAboutText -ItemCount 3 -Generated '2026-12-17' -IsAdmin $false -LogRoot (Join-Path $local 'Fettle\runs') -FoundCount 2
+            Assert-That ($aboutText -match '(?m)^winapp2\.ini  %LOCALAPPDATA%\\Fettle\\winapp2\.ini: (not downloaded|downloaded \d{4}-\d\d-\d\d)') 'About says where the community rules file is and whether it is there'
+            Assert-That ($aboutText.Contains('3 items, generated 2026-12-17; the window adds 2 found on this PC') -and -not (Get-FettleAboutText -ItemCount 3).Contains('the window adds')) 'About counts the catalog and, apart, the items the window found on this PC'
+            Assert-That ($aboutText.Contains('Fettle ' + $script:FettleVersion) -and $aboutText.Contains('Copyright (c) 2026 TRUValue Information Security') -and $aboutText.Contains('MIT License') -and $aboutText.Contains('%LOCALAPPDATA%\Fettle\runs')) 'About names the version, the copyright, the licence and the run folder'
+            Assert-That (-not $aboutText.Contains($local) -and -not $aboutText.Contains([Environment]::UserName + '\')) 'About names no user'
+            # Get-Help reads the help block: a comment line straight above it (#Requires) made it drop the whole block.
+            if ($script:FettleScriptPath -and [IO.File]::Exists($script:FettleScriptPath)) {
+                $selfHelp = Get-Help $script:FettleScriptPath -ErrorAction SilentlyContinue
+                Assert-That ([string]$selfHelp.Synopsis -like 'Fettle:*' -and @($selfHelp.parameters.parameter).Count -ge 30) 'Get-Help reads the help block of this file'
+            }
+
             # The GUI XAML loads and every named element exists (needs an STA thread, as the GUI itself does).
             if ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA') {
                 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-                $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$script:FettleXaml)))
+                $win = New-FettleWindow $script:FettleXaml
                 $missingUi = @($script:FettleUiNames | Where-Object { $null -eq $win.FindName($_) })
                 Assert-That ($missingUi.Count -eq 0) "XAML names resolve (missing: $($missingUi -join ', '))"
-                $treeRes = $win.FindName('Tree').Resources
-                Assert-That ($treeRes.Contains([Windows.SystemColors]::HighlightBrushKey)) 'tree overrides the selection brush'
+                Set-FettleWindowTheme $win 'Graphite'
+                Assert-That ($win.Resources['Fe.Win'].Color.ToString() -eq ('#FF' + $tGraphite['Win'].Substring(1)) -and $win.FindName('FeChromeBar').Visibility -eq 'Visible') 'a dark theme sets its brushes and Fettle''s own title bar'
+                Set-FettleWindowTheme $win 'Light'
+                Assert-That ($win.FindName('FeChromeBar').Visibility -eq 'Collapsed' -and $null -ne $win.FindName('ImgLogo').Data -and $null -ne $win.Icon) 'a light theme has the title bar of Windows; the logo and the icon are drawn'
+                Set-FettleWindowTheme $win 'Contrast'
+                Assert-That ($win.Resources['Fe.Text'].Color -eq [Windows.SystemColors]::WindowTextColor -and $win.Resources['Fe.Win'].Color -eq [Windows.SystemColors]::WindowColor) 'Contrast draws with the Windows system colours'
                 $win.Close()
+                foreach ($pair in @(@('Settings', $script:FettleSettingsXaml, $script:FettleSettingsNames), @('About', $script:FettleAboutXaml, $script:FettleAboutNames))) {
+                    $dw = New-FettleWindow $pair[1]
+                    $dMissing = @($pair[2] | Where-Object { $null -eq $dw.FindName($_) })
+                    Assert-That ($dMissing.Count -eq 0) "$($pair[0]) XAML names resolve (missing: $($dMissing -join ', '))"
+                    $dw.Close()
+                }
+                # Settings: OK copies the choices to the run options; a file age that is not a whole number of hours
+                # keeps the dialog open and changes nothing.
+                Initialize-FettleTheme 'Auto'
+                $sCtx = [pscustomobject]@{ RestorePoint = $true; RegistryBackup = $true; EventLogArchive = $true; CloseApps = $false; CloseLockingApps = $false; DeleteAtRestart = $false; IsAdmin = $false; AgeHours = 24; AppxScope = 'AllUsersAndNew' }
+                $sDlg = New-FettleSettingsWindow $sCtx
+                Assert-That ($sDlg.Ui.TxtAge.Text -eq '24' -and $sDlg.Ui.ChkRestorePoint.IsChecked -eq $true -and -not $sDlg.Ui.ChkRestartDelete.IsEnabled -and $sDlg.Ui.CmbTheme.SelectedIndex -eq 0) 'Settings opens with the run options, Delete at restart locked when not elevated, and the theme'
+                $sDlg.Ui.ChkRestorePoint.IsChecked = $false; $sDlg.Ui.TxtAge.Text = ' 48 '; $sDlg.Ui.CmbScope.SelectedIndex = 2; $sDlg.Ui.ChkCloseLocking.IsChecked = $true
+                Assert-That ((Save-FettleSettingsWindow $sDlg $sCtx) -and -not $sCtx.RestorePoint -and $sCtx.AgeHours -eq 48 -and $sCtx.AppxScope -eq 'CurrentUser' -and $sCtx.CloseLockingApps) 'OK in Settings copies the choices to the run options'
+                $sDlg.Ui.TxtAge.Text = '1.5'; $sDlg.Ui.ChkRegBackup.IsChecked = $false
+                Assert-That (-not (Save-FettleSettingsWindow $sDlg $sCtx) -and $sCtx.AgeHours -eq 48 -and $sCtx.RegistryBackup -and $sDlg.Ui.TxtSettingsError.Visibility -eq 'Visible') 'a file age that is not a whole number keeps Settings open and changes nothing'
+                $sDlg.Ui.TxtAge.Text = '87601'
+                Assert-That (-not (Save-FettleSettingsWindow $sDlg $sCtx)) 'a file age above 87600 hours is refused, as -AgeHours refuses it'
+                $sDlg.Win.Close()
 
                 # 1.8.2: the tree's checkboxes answer a UI Automation Toggle, a screen reader's default action, which
                 # raises Checked and Unchecked but not Click. Two made-up items under one group header.
@@ -11215,6 +13041,41 @@ function Invoke-FettleSelfTest {
                     Assert-That ($tSel.Count -eq 2 -and $tChecks['selftest.b'].IsChecked -eq $true -and $tGroup.IsChecked -eq $true) 'a UI Automation toggle on a clear group selects all its items'
                     $null = & $uiaToggle $tChecks['selftest.b']
                     Assert-That ($tSel.Count -eq 1 -and -not $tSel.Contains('selftest.b') -and $null -eq $tGroup.IsChecked) 'a UI Automation toggle clears an item, and its group shows a partial selection'
+
+                    # 1.9.0: a section's box selects every item under it, through its groups, and Select all selects the
+                    # enabled items the tree shows (here a and c), and only those.
+                    $script:FettleGui = [pscustomobject]@{
+                        Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ShownIds = [string[]]@('selftest.a', 'selftest.c')
+                        Ui = @{ TxtSelCount = (New-Object Windows.Controls.TextBlock) }
+                        Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
+                        GroupChecks = ([System.Collections.Generic.List[object]]::new())
+                    }
+                    $sItems = @(foreach ($n in 'a', 'b', 'c') { [pscustomobject]@{ id = "selftest.$n"; name = "Self-test $n"; risk = 'safe'; admin = $false; flags = @(); applicable = $true; detected = 'present' } })
+                    $sSection = (New-FettleGroupHeader 'Section  (3)' ([string[]]@($sItems | ForEach-Object { $_.id })) $true 'what it holds' 14).Children[0]
+                    $sGroup = (New-FettleGroupHeader 'Group  (2)' ([string[]]@('selftest.a', 'selftest.b')) $false).Children[0]
+                    foreach ($it in $sItems) { [void](New-FettleItemNode $it) }
+                    Update-FettleGroupChecks
+                    $sSel = $script:FettleGui.Sel
+                    $null = & $uiaToggle $sSection
+                    Assert-That ($sSel.Count -eq 3 -and $sGroup.IsChecked -eq $true -and $script:FettleGui.ItemChecks['selftest.c'].IsChecked -eq $true) 'a UI Automation toggle on a section selects every item under it, and its groups show it'
+                    $null = & $uiaToggle $sSection
+                    Assert-That ($sSel.Count -eq 0 -and $sGroup.IsChecked -eq $false) 'a second toggle on the section clears them'
+                    # 1.9.0: a long list is shown in letter groups, each built when it opens, and a section's box
+                    # selects the items of groups not built yet.
+                    $lItems = @(foreach ($n in 1..60) { [pscustomobject]@{ id = "selftest.l$n"; name = $(if ($n -le 30) { "alpha $n" } elseif ($n -le 59) { "Beta $n" } else { "3D $n" }); risk = 'safe'; admin = $false; flags = @(); applicable = $true; detected = 'present'; group = 'G'; category = 'C' } })
+                    $lNode = [Windows.Controls.TreeViewItem]::new()
+                    Add-FettleTreeItems $lNode $lItems $false
+                    $lHeads = @(foreach ($c in $lNode.Items) { @($c.Header.Children)[1].Text })
+                    Assert-That (($lHeads -join '|') -eq '#  (1)|A  (30)|B  (29)') "more than 50 items go in letter groups, # first ($($lHeads -join ', '))"
+                    $lA = $lNode.Items[1]
+                    Assert-That ($lA.Items.Count -eq 1 -and -not $script:FettleGui.ItemChecks.ContainsKey('selftest.l1')) 'a letter group is not built until it opens'
+                    Complete-FettleTreeNode $lA
+                    Assert-That ($lA.Items.Count -eq 30 -and $script:FettleGui.ItemChecks.ContainsKey('selftest.l1')) 'opened, it holds its items'
+                    $sNode = [Windows.Controls.TreeViewItem]::new()
+                    Add-FettleTreeItems $sNode @($lItems | Select-Object -First 50) $false
+                    Assert-That ($sNode.Items.Count -eq 50 -and $sNode.Items[0].Tag -eq 'selftest.l1') '50 items or fewer are rows of their own'
+                    Select-FettleAllShown
+                    Assert-That ($sSel.Count -eq 2 -and -not $sSel.Contains('selftest.b') -and $null -eq $sGroup.IsChecked -and $null -eq $sSection.IsChecked -and $script:FettleGui.Ui.TxtSelCount.Text -eq '2 selected') 'Select all selects the items shown, and only those'
                 } finally { $script:FettleGui = $guiWas }
             } else { Write-TestLine 'XAML check needs an STA thread; skipped.' 'Yellow' }
 
@@ -11380,7 +13241,8 @@ function Invoke-FettleSelfTest {
                         Assert-That ($null -ne $v) "Fettle never asks its own process to close ($v)"
                     }
                     Assert-That ([Fettle.SafeFs]::QueueDeleteAtRestart((Join-Path $lockDir 'missing.tmp')) -eq 2) 'a file that is not there is not queued for restart'
-                    Assert-That ([Fettle.SafeFs]::QueueDeleteAtRestart("$scratch\link\o.tmp") -eq -2) 'a path through a junction is not queued for restart'
+                    $viaLink = [Fettle.SafeFs]::QueueDeleteAtRestart("$scratch\link\o.tmp")
+                    Assert-That ($viaLink -eq -2) "a path through a junction is not queued for restart (got $viaLink)"
                     $ls = New-FettleStats
                     $lockAction = New-FettleFilesAction -Path $lockDir -Patterns @('*.tmp') -Recurse $true -RemoveDirs $true
                     Invoke-FettleFilesInRoot $ctx $lockDir $lockAction $false $ls 'catalog' @()
@@ -11472,8 +13334,9 @@ function Invoke-FettleSelfTest {
 $script:FettleCatalogJson = @'
 {
  "schema": "fettle.catalog/1",
- "generated": "2026-12-16",
+ "generated": "2026-12-17",
  "categories": ["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization","Wipe","Debloat: Microsoft apps","Debloat: Third-party & OEM","Debloat: Optional features","Debloat: Ads, AI & telemetry"],
+ "sections": [{"name":"File cleanup","description":"temp files, caches, logs, and the history Windows, browsers and apps keep","categories":["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications"]},{"name":"OS cleanup","description":"network and system repair, storage, and removing apps, features, services and startup entries","categories":["Network","Repair & reset","Storage & optimization","Wipe","Debloat: Microsoft apps","Debloat: Third-party & OEM","Debloat: Optional features","Debloat: Ads, AI & telemetry","Startup apps"]},{"name":"Community rules","description":"winapp2.ini rules for the caches, logs and history of other apps","categories":["winapp2: Web browsers","winapp2: Applications","winapp2: Internet","winapp2: Multimedia","winapp2: Utilities","winapp2: Games","winapp2: Windows","winapp2: Other"]}],
  "presets": [
   {"id":"safe","name":"Safe cleanup","description":"Pre-checked cleanup items only: regenerating caches and temp files. No apps removed, no settings changed.","rule":"default","categories":["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization"]},
   {"id":"deep","name":"Deep cleanup","description":"Safe cleanup plus servicing cleanup, shader caches, logs and Disk Cleanup extras.","rule":"default","categories":["System cleanup","Windows Update & servicing","Logs, dumps & diagnostics","Privacy: Explorer & shell","Browsers","Applications","Network","Repair & reset","Storage & optimization"],"add":["wu.download","wu.cleanmgr.update","wu.componentcleanup","sys.d3dscache","sys.gpu.nvidia","sys.gpu.amd","sys.gpu.intel","sys.cleanmgr.syncfiles","sys.cleanmgr.contentindexer","sys.cleanmgr.dpf","log.cbs","log.windowsupdate","sto.cleanmgr.upgradelogs","sto.cleanmgr.upgradediscarded","sto.cleanmgr.resetlogs"]},
@@ -12821,7 +14684,7 @@ $script:FettleIssuesJson = @'
   {"id":"restart-delete-refused","phase":"run","title":"Files in use were not queued for deletion at restart","fix":"Queuing needs Fettle to run as administrator, and covers only files where nobody but administrators can change the file or a folder above it. Temp folders never qualify, because Windows deletes queued files by path at startup with full rights. Restart Windows, then run the item again before opening anything else.","match":{"codes":[],"text":["not queued for deletion at restart","could not be queued for deletion at restart"],"counters":[]},"note":"MoveFileEx with MOVEFILE_DELAY_UNTIL_REBOOT records the path in PendingFileRenameOperations, for administrators and LocalSystem only; Windows deletes it right after AUTOCHK, by path.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw"]},
   {"id":"restart-manager-failed","phase":"run","title":"Restart Manager could not answer","fix":"Another installer may be using Restart Manager, it may have too many sessions open (Win32 error 353), or Windows may need a restart (Win32 error 121). Let running installs finish or restart Windows, then run the item again.","match":{"codes":[],"text":["Restart Manager could not"],"counters":[]},"note":"A user session can have at most 64 Restart Manager sessions open. ERROR_SEM_TIMEOUT (121) means Restart Manager could not get its registry mutex.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmstartsession"]},
   {"id":"app-file-in-use","phase":"run","title":"An app's settings file is in use, so its history stayed","fix":"The app, or Windows for it, has the file open. Close the app and run the item again: Fettle never closes it for an app history item. If Notepad is closed and its settings are still in use, sign out and back in, then run the item again.","match":{"codes":[],"text":["in use: .* \\(close the app and run the item again\\)"],"counters":[]},"note":"The file is opened alone (no sharing) to be edited; a sharing violation (32) means another program has it open.","evidence":"fettle","sources":[]},
-  {"id":"files-in-use","phase":"run","title":"Files are in use","fix":"Fettle names the programs that hold them. Close those (often a browser, Teams or Office) and run the item again, or tick 'Ask programs holding files to close' (-CloseLockingApps). Where only administrators can change the files, 'Delete files still in use at restart' (-DeleteAtRestart) finishes the job at the next restart. Otherwise restart Windows and run the item before opening anything else.","match":{"codes":["0x80070020","0x80070021"],"text":["being used by another process"],"counters":["locked"]},"note":"32 is ERROR_SHARING_VIOLATION and 33 is ERROR_LOCK_VIOLATION. Fettle asks Restart Manager (RmGetList) which programs hold the files.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-","https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist"]},
+  {"id":"files-in-use","phase":"run","title":"Files are in use","fix":"Fettle names the programs that hold them. Close those (often a browser, Teams or Office) and run the item again, or tick 'Ask programs holding files to close' in Settings (-CloseLockingApps). Where only administrators can change the files, -DeleteAtRestart (also in Settings) deletes them at the next restart. Otherwise restart Windows and run the item before opening anything else.","match":{"codes":["0x80070020","0x80070021"],"text":["being used by another process"],"counters":["locked"]},"note":"32 is ERROR_SHARING_VIOLATION and 33 is ERROR_LOCK_VIOLATION. Fettle asks Restart Manager (RmGetList) which programs hold the files.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-","https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist"]},
   {"id":"log-folder","phase":"startup","title":"Fettle cannot write its run folder","fix":"Pass -LogRoot with a folder you can write to, for example -LogRoot \"$env:TEMP\\Fettle\".","match":{"codes":[],"text":["cannot create the run folder","cannot write to the log folder"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"access-denied","phase":"run","title":"Windows denied access","fix":"Run Fettle as administrator for system items. If it already runs elevated, the files are protected by their owner, by antivirus or by Controlled folder access; Windows Security > Protection history shows blocks.","match":{"codes":["0x80070005"],"text":["access is denied","access to the path .* is denied"],"counters":["denied"]},"note":"5 is ERROR_ACCESS_DENIED.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-","https://learn.microsoft.com/defender-endpoint/controlled-folders"]},
   {"id":"needs-admin","phase":"run","title":"The item needs administrator rights","fix":"Run Fettle as administrator: right-click Windows PowerShell and choose 'Run as administrator', or use 'Restart as administrator' in the window.","match":{"codes":[],"text":["needs? elevation","elevated permissions are required"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
@@ -12881,19 +14744,24 @@ $Category = @(Split-FettleCliList $Category -Category)
 
 if ($All -and -not $List) { Exit-Fettle 2 '-All only applies to -List.' }
 if ($RunFolder -and -not $BugReport) { Exit-Fettle 2 '-RunFolder only applies to -BugReport.' }
+if ($PSBoundParameters.ContainsKey('Theme') -and ($List -or $Analyze -or $Run -or $Restore -or $ExportCatalog -or $SelfTest -or $Doctor -or $BugReport -or $About)) {
+    Exit-Fettle 2 '-Theme only applies to the window.'
+}
 if (($CloseLockingApps -or $DeleteAtRestart) -and ($List -or $Analyze -or $Restore -or $ExportCatalog -or $SelfTest -or $Doctor -or $BugReport)) {
     Exit-Fettle 2 '-CloseLockingApps and -DeleteAtRestart only apply to -Run and the window.'
 }
 # At most one mode. With none (and no -List, -Analyze or -Run), Fettle opens the window.
-$modes = @($Gui.IsPresent, $List.IsPresent, $Analyze.IsPresent, $Run.IsPresent, [bool]$Restore, [bool]$ExportCatalog, $SelfTest.IsPresent, $Doctor.IsPresent, $BugReport.IsPresent) | Where-Object { $_ -eq $true }
-if (@($modes).Count -gt 1) { Exit-Fettle 2 'Choose one of -Gui, -List, -Analyze, -Run, -Restore, -ExportCatalog, -SelfTest, -Doctor, -BugReport.' }
+$modes = @($Gui.IsPresent, $List.IsPresent, $Analyze.IsPresent, $Run.IsPresent, [bool]$Restore, [bool]$ExportCatalog, $SelfTest.IsPresent, $Doctor.IsPresent, $BugReport.IsPresent, $About.IsPresent) | Where-Object { $_ -eq $true }
+if (@($modes).Count -gt 1) { Exit-Fettle 2 'Choose one of -Gui, -List, -Analyze, -Run, -Restore, -ExportCatalog, -SelfTest, -Doctor, -BugReport, -About.' }
 
 # Restarting the window elevated takes these along; the paths are already absolute.
 $relaunch = New-Object System.Collections.Generic.List[string]
-foreach ($pair in @(@('LogRoot', $LogRoot), @('CatalogPath', $CatalogPath), @('Winapp2', $Winapp2))) {
+# The winapp2.ini the window shows goes along too, added when the button is pressed (it can change in Settings).
+foreach ($pair in @(@('LogRoot', $LogRoot), @('CatalogPath', $CatalogPath))) {
     if ($pair[1]) { $relaunch.Add('-' + $pair[0]); $relaunch.Add((ConvertTo-FettleArg ([string]$pair[1]))) }
 }
 $script:FettleGuiRelaunchArgs = $relaunch.ToArray() -join ' '
+$script:FettleWinapp2Cli = [string]$Winapp2
 
 # --- Self-test --------------------------------------------------------------------------------------
 if ($SelfTest) {
@@ -12940,6 +14808,13 @@ try {
     $catalog = if ($CatalogPath) { Import-FettleCatalog -Path $CatalogPath } else { Import-FettleCatalog -Json $script:FettleCatalogJson }
 } catch { Exit-Fettle 2 (Format-FettleErrorWithFix "Cannot load catalog: $($_.Exception.Message)") }
 
+# --- About ------------------------------------------------------------------------------------------------
+if ($About) {
+    $script:FettleMode = 'about'
+    Write-Host (Get-FettleAboutText -ItemCount @($catalog.Items).Count -Generated $catalog.Generated -IsAdmin (Test-FettleProcessElevated) -LogRoot $LogRoot)
+    exit 0
+}
+
 $ctx = Get-FettleContext -LogRoot $LogRoot -AgeHours $AgeHours -AppxScope $AppxScope -RegistryBackup (-not $NoRegistryBackup) `
     -EventLogArchive (-not $NoEventLogArchive) -CloseApps $CloseApps.IsPresent -RestorePoint (-not $NoRestorePoint) `
     -AcknowledgeForensic $AcknowledgeForensic.IsPresent -Quiet $Quiet.IsPresent `
@@ -12970,8 +14845,11 @@ try { foreach ($it in @(Get-FettleAppxOtherItems $ctx $catalog)) { $catalog.Item
 Write-FettleTiming $ctx 'installed apps' $startWatch
 if ($Winapp2) {
     if (-not (Test-Path -LiteralPath $Winapp2 -PathType Leaf)) { Exit-Fettle 2 "winapp2 file not found: $Winapp2" }
-    $w = Import-FettleWinapp2 $catalog $Winapp2
-    if (-not $Quiet) { Write-Host ("winapp2: {0} entries, {1} imported, {2} without usable rules" -f $w.Entries, $w.Added, $w.Empty) }
+    # The window imports it itself once it is on screen, with progress (Add-FettleGuiWinapp2).
+    if ($List -or $Analyze -or $Run -or $ExportCatalog) {
+        $w = Import-FettleWinapp2 $catalog $Winapp2
+        if (-not $Quiet) { Write-Host ("winapp2: {0} entries, {1} imported, {2} without usable rules" -f $w.Entries, $w.Added, $w.Empty) }
+    }
 }
 Update-FettleApplicability $ctx $catalog.Items
 Write-FettleTiming $ctx 'applicability' $startWatch
@@ -12996,6 +14874,8 @@ if (-not ($List -or $Analyze -or $Run)) {
     $blocker = Get-FettleGuiBlocker
     if ($blocker) { Exit-Fettle 2 ('The window needs a desktop session, but {0}.{1}Fix: {2}' -f $blocker, [Environment]::NewLine, (Get-FettleIssue 'no-desktop').fix) }
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { Exit-Fettle 2 'The GUI needs an STA thread. Start Windows PowerShell normally (it is STA by default) or pass -List/-Analyze/-Run.' }
+    # The theme: -Theme when it was given, else the one Settings remembered, else Auto (follow Windows).
+    $script:FettleThemeRequested = $(if ($PSBoundParameters.ContainsKey('Theme')) { $Theme } else { (Read-FettleSettings).Theme })
     Show-FettleGui $catalog $ctx $script:FettleScriptPath
     exit 0
 }

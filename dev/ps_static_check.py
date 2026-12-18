@@ -17,6 +17,9 @@ ${...}, and here-strings well enough to:
   * single file: help keywords Get-Help accepts, embedded JSON that parses and stays ASCII, every
     function defined above the top-level code that calls it, and no $PSScriptRoot sibling lookups
   * Windows 7 and 8.1: cmdlets that only exist on newer Windows are called only from the wrapper functions
+  * 1.9: the main window, Settings and About parse as Get-FettleWindowXaml composes them and name every
+    element their code looks up; the theme table passes dev/theme_check.py (WCAG contrast, every key used,
+    no colour of its own in the window code); the logo lines are what dev/logo.py draws
     that probe for them, the host floor check sits above the engine, and the help's item count matches
     the embedded catalog
   * 1.3: bug-report code writes only through the redacting writers, self-test output goes through its
@@ -37,6 +40,8 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import embed  # noqa: E402
+import logo  # noqa: E402
+import theme_check  # noqa: E402
 
 PS1 = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else embed.DEFAULT_PS1)
 ROOT = os.path.dirname(PS1)
@@ -269,6 +274,10 @@ def main():
     if not hm:
         errors.append('comment-based help block not found at the top of the file')
     else:
+        # A comment line straight above <# (#Requires, say) joins the help comment, and Get-Help then drops it all.
+        if re.search(r'(?m)^#[^<\n][^\n]*\n[ \t]*<#\Z', raw[:hm.start(1)]):
+            errors.append('a comment line sits directly above the help block: Get-Help reads it as part of the help and '
+                          'ignores the whole block; leave a blank line between them')
         for ln, line in enumerate(hm.group(1).split('\n'), 1):
             m = re.match(r'^\s*\.(\w+)', line)
             if m and m.group(1).upper() not in HELP_KEYWORDS:
@@ -369,7 +378,7 @@ def main():
         if not (m_.get('codes') or m_.get('text') or m_.get('counters')) and i.get('id') not in referenced:
             errors.append(f"known issue '{i.get('id')}' has no match rules and is never named in the code")
     # Modes: every mode switch is counted for exclusivity and named in the message.
-    MODES = ['Gui', 'List', 'Analyze', 'Run', 'Restore', 'ExportCatalog', 'SelfTest', 'Doctor', 'BugReport']
+    MODES = ['Gui', 'List', 'Analyze', 'Run', 'Restore', 'ExportCatalog', 'SelfTest', 'Doctor', 'BugReport', 'About']
     mm = re.search(r'(?m)^\$modes = @\((.*)\)', raw)
     cm = re.search(r"Choose one of ([^']*)\.'", raw)
     if not mm or not cm:
@@ -613,6 +622,21 @@ def main():
         if ('.' in recv and last in chk_names) or ('.' not in recv and (var in chk_vars or re.match(r'(cb|chk)', var))):
             errors.append(f'line {flat.count(chr(10), 0, m.start()) + 1}: P4: ${recv} is a CheckBox; handle Checked and Unchecked, '
                           'not Click, or a UI Automation toggle changes the box and nothing else')
+    # N1 (1.9.0): the only network request Fettle makes is the winapp2.ini download Settings asks for: over HTTPS,
+    # from the winapp2 project, in Save-FettleWinapp2Download and nowhere else.
+    um = re.search(r"\$script:FettleWinapp2Url = '([^']*)'", raw)
+    if not um or not um.group(1).startswith('https://raw.githubusercontent.com/MoscaDotTo/Winapp2/'):
+        errors.append('N1: $script:FettleWinapp2Url must be an https:// address of the winapp2 project on GitHub')
+    net_api = re.compile(r'(?i)(?:\bNet\.WebClient|\bInvoke-WebRequest|\bInvoke-RestMethod|\bHttpClient|\bWebRequest|\bStart-BitsTransfer'
+                         r'|\bDownload(?:File|String|Data)\w*|\bNet\.Sockets|\bTcpClient|\bUdpClient|\biwr\b|\birm\b)')
+    dl = re.search(r'(?ms)^function Save-FettleWinapp2Download\b.*?^\}', flat)
+    dl_span = (dl.start(), dl.end()) if dl else (-1, -1)
+    if not dl:
+        errors.append('N1: Save-FettleWinapp2Download not found')
+    for m in net_api.finditer(flat):
+        if not dl_span[0] <= m.start() < dl_span[1]:
+            errors.append(f'line {flat.count(chr(10), 0, m.start()) + 1}: N1: {m.group(0)} outside Save-FettleWinapp2Download; '
+                          'Fettle makes no network request but the winapp2.ini download Settings asks for')
     sm = re.search(r"\$script:FettleSafeFsSource = @'\r?\n(.*?)\r?\n'@", raw, re.S)
     if not sm:
         errors.append('SafeFs C# source here-string not found')
@@ -690,27 +714,72 @@ def main():
         if t not in handled:
             errors.append(f'action type {t} not handled in Invoke-FettleItem')
 
-    # GUI XAML
-    gui = raw
-    xm = re.search(r"\$script:FettleXaml = @'\r?\n(.*?)\r?\n'@", gui, re.S)
+    # GUI XAML: the main window, Settings and About, each as Get-FettleWindowXaml composes it (the styles and the frame
+    # of Fettle's own title bar put in at three markers). Names inside styles and templates, and those of the title
+    # bar, which Connect-FettleChrome looks up, are not the window's own.
+    def here(name):
+        m = re.search(r"\$script:" + name + r" = @'\r?\n(.*?)\r?\n'@", raw, re.S)
+        return m.group(1) if m else None
+
+    def name_list(name):
+        m = re.search(r"\$script:" + name + r" = @\((.*?)\)", raw, re.S)
+        return set(re.findall(r"'(\w+)'", m.group(1))) if m else None
+
+    def own_names(el, out):
+        tag = el.tag.rsplit('}', 1)[-1]
+        if tag in ('Style', 'ControlTemplate', 'DataTemplate') or tag.endswith('.Resources'):
+            return
+        for k, v in el.attrib.items():
+            if k.endswith('}Name') or k == 'Name':
+                out.add(v)
+        for child in el:
+            own_names(child, out)
+
+    frame = {k: here(k) for k in ('FettleStyles', 'FettleChromeHead', 'FettleChromeTail')}
+    for k, v in frame.items():
+        if v is None:
+            errors.append(f'GUI here-string ${k} not found')
+    chrome_names = set(re.findall(r'x:Name="(\w+)"', frame['FettleChromeHead'] or ''))
     names = set()
-    if not xm:
-        errors.append('GUI XAML here-string not found')
-    else:
+    windows = (('main window', 'FettleXaml', 'FettleUiNames', 'GUI element {w} is looked up but not named in the XAML',
+                'XAML names {w} but the script never looks it up'),
+               ('Settings', 'FettleSettingsXaml', 'FettleSettingsNames', 'Settings element {w} is looked up but not named in its XAML',
+                'Settings XAML names {w} but the script never looks it up'),
+               ('About', 'FettleAboutXaml', 'FettleAboutNames', 'About element {w} is looked up but not named in its XAML',
+                'About XAML names {w} but the script never looks it up'))
+    for label, xaml_var, names_var, missing_msg, unused_msg in windows:
+        xaml = here(xaml_var)
+        wanted = name_list(names_var)
+        if xaml is None or wanted is None:
+            errors.append(f'GUI {label}: ${xaml_var} or ${names_var} not found')
+            continue
+        marks = ('<!--FE-STYLES-->', '<!--FE-FRAME-HEAD-->', '<!--FE-FRAME-TAIL-->')
+        lacking = [m for m in marks if m not in xaml]
+        if lacking:
+            errors.append(f'GUI {label}: the window definition lacks {", ".join(lacking)}')
+            continue
+        composed = xaml.replace(marks[0], frame['FettleStyles'] or '').replace(marks[1], frame['FettleChromeHead'] or '') \
+            .replace(marks[2], frame['FettleChromeTail'] or '')
+        found = set()
         try:
-            tree = ET.fromstring(xm.group(1))
-            for el in tree.iter():
-                for k, v in el.attrib.items():
-                    if k.endswith('}Name') or k == 'Name':
-                        names.add(v)
+            own_names(ET.fromstring(composed), found)
         except ET.ParseError as e:
-            errors.append(f'GUI XAML does not parse: {e}')
-    ul = re.search(r"\$script:FettleUiNames = @\((.*?)\)", gui, re.S)
-    wanted = set(re.findall(r"'(\w+)'", ul.group(1))) if ul else set()
-    for w in sorted(wanted - names):
-        errors.append(f'GUI element {w} is looked up but not named in the XAML')
-    for w in sorted(names - wanted):
-        notes.append(f'XAML names {w} but the script never looks it up')
+            errors.append(f'GUI {label} XAML does not parse: {e}')
+        found -= chrome_names
+        names |= found
+        for w in sorted(wanted - found):
+            errors.append(missing_msg.format(w=w))
+        for w in sorted(found - wanted):
+            notes.append(unused_msg.format(w=w))
+
+    # Themes (dev/theme_check.py) and the logo (dev/logo.py)
+    for f in theme_check.check(raw)[0]:
+        errors.append('theme: ' + f)
+    lp, li = logo.PATH_RE.search(raw), logo.ICO_RE.search(raw)
+    if not lp or not li:
+        errors.append('logo: the $script:FettleLogoPath or $script:FettleLogoIco line is missing')
+    elif (lp.group(1), li.group(1)) != logo.outputs():
+        errors.append('logo: $script:FettleLogoPath or $script:FettleLogoIco is not what dev/logo.py draws: run python -I dev/logo.py --write')
 
     # C# source for the compile test
     cs = re.search(r"\$script:FettleCredSource = @'\r?\n(.*?)\r?\n'@", raw, re.S)
