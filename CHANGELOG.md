@@ -2,6 +2,18 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.10.1
+
+Items and known issues link only official pages: Microsoft's documentation, the maker's own pages for the app or
+device an item is about, and MITRE ATT&CK. Links to other cleaners (BleachBit, Win11Debloat), code repositories,
+forums, Microsoft Q&A answers, blogs and news sites are gone: 382 of the catalog's 840 links. The 168 items left
+without a link were researched in their makers' documentation, and 139 of them now link an official page that was
+fetched and checked against the item. The catalog has 646 links, on 426 of its 455 items. The 29 items that no
+official page documents work as before; the details pane says so under Sources, and what the item rests on instead.
+Evidence ratings are unchanged. Three known issues swapped a forum or blog link for a Microsoft page, and the notes
+on the Store reset and Norton items were corrected. The lint refuses a link that is not official, and accepts an
+item with none. (REFERENCE.md 9.19)
+
 ## 1.10.0
 
 The window shows how much disk space each part of the list would free, and what the selection would free. A new

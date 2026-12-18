@@ -61,6 +61,14 @@ def m_hkcu_policy_without_admin(d):
     item(d, 'ads.startrecommended')['admin'] = False
 
 
+def m_community_source(d):
+    item(d, 'sys.temp.user')['sources'].append('https://github.com/bleachbit/bleachbit')
+
+
+def m_forum_source(d):
+    item(d, 'sys.temp.windows')['sources'].append('https://learn.microsoft.com/en-us/answers/questions/1/temp')
+
+
 def m_os_min_above_max(d):
     item(d, 'ads.copilot.legacy')['os'] = {'min': 26100, 'max': 22631}
 
@@ -275,6 +283,8 @@ MUTANTS = [
     (m_hklm_without_admin, 'HKLM write without admin=true'),
     (m_hkcu_policy_without_admin, 'HKCU policy keys are writable only by administrators'),
     (m_os_min_above_max, 'os.min > os.max'),
+    (m_community_source, 'sys.temp.user: source is not an official page'),
+    (m_forum_source, 'sys.temp.windows: source is not an official page'),
     (m_os_max_below_supported, 'below Windows 7 SP1'),
     (m_unknown_edition, "unknown edition 'Home'"),
     (m_env_path_write, 'not in the environment allowlist'),
@@ -1766,6 +1776,8 @@ ISSUE_MUTANTS = [
     ('duplicate issue id', lambda d: d['issues'].append(dict(_issue(d, 'disk-full'))), 'issue disk-full: duplicate id'),
     ('regex that does not compile', lambda d: _issue(d, 'timed-out')['match'].update(text=['timed out (after']), 'does not compile'),
     ('verified issue without a source', lambda d: _issue(d, 'app-in-use').update(sources=[]), 'issue app-in-use: verified evidence needs at least one source'),
+    ('issue citing a third-party blog', lambda d: _issue(d, 'disk-full')['sources'].append('https://www.example.com/blog/disk-full'),
+     'issue disk-full: source is not an official page'),
     ('run issue with no match rule', lambda d: _issue(d, 'journal-missing')['match'].update(text=[]), 'issue journal-missing: phase run needs at least one match rule'),
     ('en dash in a fix', lambda d: _issue(d, 'disk-full').update(fix='Free space ' + chr(0x2013) + ' then retry.'), 'issue disk-full: fix is not ASCII'),
     ('fix hint case that expects the wrong issue', lambda d: _issue(d, 'app-in-use')['match'].update(codes=['0x80073D03']), 'fix hint corpus appx-in-use'),

@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.10.0 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.10.1 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
 ![The Fettle window in its Light theme, not elevated, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; the tree's two sections, File cleanup and OS cleanup, with System cleanup expanded; the details of the current user temp folder item on the right; Measure space beside Re-check this PC; and at the bottom only the status, Space not measured yet, Analyze, Run selected and Cancel](docs/images/window-start.png)
 
@@ -107,9 +107,10 @@ value is already set. The window says how many items apply and why the rest are 
 
 - **One file you can read.** No installer, service, driver, updater or account. `Fettle.ps1` is the engine, the
   window, the catalog, the known-issues table and the self-test. Check its SHA-256 and you know exactly what runs.
-- **Every item cites its sources.** Each catalog entry links the Microsoft documentation or community research it
-  is based on and rates its own evidence (146 verified, 285 community, 24 inference). `REFERENCE.md` holds the
-  research behind every item.
+- **Official sources.** Each catalog entry links the official pages it is based on: Microsoft's documentation, the
+  maker's own pages for the app or device it is about, or MITRE ATT&CK, never forums, blogs or other cleaners. The 29
+  items that no official page documents say so, and what they rest on. Each item rates its own evidence (146
+  verified, 285 community, 24 inference), and `REFERENCE.md` holds the research behind every item.
 - **Dry run first, by design.** `-Analyze`, or the window's **Analyze (dry run)** button, reports what a run would
   delete or change, and how much, without changing anything on the PC (it writes only its own log and report).
   **Measure space** does the same for everything the window shows, so each category shows how much it would free,
@@ -184,7 +185,7 @@ copies it all for a bug report, with the profile paths written as `%LOCALAPPDATA
 
 <p>
 <img src="docs/images/settings.png" width="44%" alt="The Settings dialog in the Light theme: Safety copies before a run (restore point, registry backup, event log archive, all ticked), Programs and files in use (close running apps, ask programs holding files to close, and delete files in use at the next restart, greyed because the window is not elevated), Files and apps (keep files newer than 24 hours, remove apps for all users and new users), Community rules (winapp2.ini) with its box ticked, downloaded 2026-12-17, version 261121, 4,068 rules, and Download latest, Appearance (theme Light), and OK and Cancel">
-<img src="docs/images/about.png" width="54%" alt="The About Fettle dialog: the broom logo, version 1.10.0, Copyright 2026 TRUValue Information Security, the MIT licence, links to the project and its issues, and a text box with the catalog, the SHA-256, the folders written with %LOCALAPPDATA%, the settings file and the community rules file, PowerShell and Windows, the theme, the everyday command lines and the licence, with Copy and Close buttons">
+<img src="docs/images/about.png" width="54%" alt="The About Fettle dialog: the broom logo, version 1.10.1, Copyright 2026 TRUValue Information Security, the MIT licence, links to the project and its issues, and a text box with the catalog, the SHA-256, the folders written with %LOCALAPPDATA%, the settings file and the community rules file, PowerShell and Windows, the theme, the everyday command lines and the licence, with Copy and Close buttons">
 </p>
 
 ### Themes
@@ -237,10 +238,10 @@ free space on C:, so it says how to free some.
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.10.0, in Git Bash on the Windows test
+The four checks in `dev/` run without PowerShell. This is their real output for 1.10.1, in Git Bash on the Windows test
 PC; the table under [Development](#development) says what each one checks.
 
-![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 261 of 262 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 264 of 265 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
 ## Quick start
 
@@ -318,7 +319,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Fettle.ps1
 | **Show items that do not apply here** | Shows hidden items greyed out, each with the reason it does not apply. **Re-check this PC** runs detection again. |
 | **Measure space** | A dry run of every item the tree shows that Fettle can measure (it deletes files), without changing the selection. Each section, category and group then shows how much it would free. Analyze updates the sizes of the items it measures, a run forgets the sizes of what it freed, and a new file age in Settings clears them. |
 | **Tree** (left) | Sections, then category, then group, then item. **File cleanup** holds temp files, caches, logs, and the history Windows, browsers and apps keep; **OS cleanup** holds network and system repair, storage, and removing apps, features, services and startup entries; **Community rules**, when Settings shows them, holds the `winapp2.ini` rules by kind and app, with a long list split by first letter. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. After Measure space or Analyze, each section, category and group shows how much its measured items would free. Section, category and group boxes select everything under them that applies here, within Max risk and the filter. Every box also works with the keyboard (space bar) and with a screen reader. |
-| **Details** (right) | The selected item's description and notes, badges, ATT&CK overlap, each action in plain words, its sources, and after a run its result and the fix for any known issue. |
+| **Details** (right) | The selected item's description and notes, badges, ATT&CK overlap, each action in plain words, its sources (or, for an item that no official page documents, what it rests on), and after a run its result and the fix for any known issue. |
 | **Log** (under the tree) | The live log of the current analysis or run. |
 | **Bottom bar** | The status and the progress of the current analysis or run; what the selection would free, as last measured ("At least" while some selected items are not measured or cannot be, such as Disk Cleanup and app removal); then **Analyze (dry run)**, a dry run; **Run selected**, the real run, which first lists what cannot be undone and asks; and **Cancel**, which stops after the current step. |
 | **Settings** | The options for the next Analyze or Run: a restore point, the registry backup and the event log archive; closing running apps, asking programs that hold files to close, and deleting files still in use at the next restart (elevated only); the file age to keep and the scope of app removal; whether to show the `winapp2.ini` community rules, with **Download latest**; and the theme. They start from the command line switches each time the window opens, and the Settings button's tooltip lists them. Only the theme and whether to show the community rules are remembered, in `%LOCALAPPDATA%\Fettle\settings.json`; the downloaded rules are `%LOCALAPPDATA%\Fettle\winapp2.ini`. |
@@ -471,7 +472,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.10.0): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.10.1): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -490,12 +491,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.10.0 |
+| Tool | What it does | Result for 1.10.1 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 761/761 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 50 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 262 bugs, one at a time, and checks that the right check catches each (a few minutes) | 261/262 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
+| `mutation_lint.py` | Plants 265 bugs, one at a time, and checks that the right check catches each (a few minutes) | 264/265 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |
 | `logo.py` | Draws the logo: the outline and the icon in `Fettle.ps1` (`--write`) and `docs/images/logo.svg`. `ps_static_check.py` checks that `Fettle.ps1` holds what it draws | |
@@ -514,7 +515,7 @@ stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
 
 ## About the screenshots
 
-The window images are captures of Fettle 1.10.0 on the Windows 11 test PC (Enterprise, build 26300), in Windows
+The window images are captures of Fettle 1.10.1 on the Windows 11 test PC (Enterprise, build 26300), in Windows
 PowerShell 5.1 without elevation, at 100% display scaling, in the Light theme (`-Theme Light`) except the theme
 gallery, whose nine views were switched in Settings. The Settings image is of 1.9.0; the dialog has not changed
 since. Each is Fettle's own window only. Its run folders were sent

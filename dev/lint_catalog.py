@@ -17,6 +17,7 @@ import os
 import re
 import sys
 from collections import Counter
+from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -37,6 +38,38 @@ ENUMS = {
     'regmode': {'delete', 'clear', 'values', 'subkeys'},
     'editions': {'Enterprise', 'Education', 'IoTEnterprise', 'Professional', 'Core'},
 }
+# 1.10.1: items and known issues cite official pages only (REFERENCE.md 9.19): Microsoft's, the maker's of the app or
+# device they are about, or MITRE ATT&CK. Microsoft Q&A answers and Tech Community discussions are forums, though
+# Microsoft hosts them; Tech Community blog articles are Microsoft's own. A new maker's site is added here, by hand,
+# once its page is checked. An item that no official page documents has no source; its evidence says what it rests on.
+MICROSOFT_SOURCE_HOSTS = {'devblogs.microsoft.com', 'learn.microsoft.com', 'msrc.microsoft.com', 'support.microsoft.com',
+                          'techcommunity.microsoft.com', 'www.microsoft.com'}
+MAKER_SOURCE_HOSTS = {
+    'blog.chromium.org', 'chromeenterprise.google', 'docs.gimp.org', 'docs.npmjs.com', 'download.lenovo.com',
+    'ftp.hp.com', 'handbrake.fr', 'help.dropbox.com', 'help.libreoffice.org', 'help.opera.com', 'help.vivaldi.com',
+    'manual.audacityteam.org', 'news.samsung.com', 'npp-user-manual.org', 'pip.pypa.io', 'pkg.go.dev',
+    'support.audacityteam.org', 'support.brave.app', 'support.google.com', 'support.hp.com', 'support.lenovo.com',
+    'support.mozilla.org', 'support.norton.com', 'support.wildtangent.com', 'the.earth.li', 'us.msi.com',
+    'wiki.filezilla-project.org', 'wiki.videolan.org', 'winscp.net', 'www.acer.com', 'www.adobe.com',
+    'www.amd.com', 'www.asus.com', 'www.dell.com', 'www.expressvpn.com', 'www.ghisler.ch', 'www.hp.com',
+    'www.intel.com', 'www.irfanview.com', 'www.irfanview.net', 'www.jetbrains.com', 'www.lg.com', 'www.mcafee.com',
+    'www.nvidia.com', 'www.rarlab.com', 'www.samsung.com', 'www.voidtools.com', 'www.xnview.com'
+}
+
+
+def official_source(url):
+    """True when a source URL is an official page: Microsoft's (not its forums), a listed maker's, or ATT&CK."""
+    p = urlparse(url)
+    host, path = p.netloc.lower(), p.path.lower()
+    if host in MICROSOFT_SOURCE_HOSTS:
+        if '/answers/' in path:
+            return False
+        if host == 'techcommunity.microsoft.com':
+            return '/blog/' in path or '/ba-p/' in path
+        return True
+    return host == 'attack.mitre.org' or host in MAKER_SOURCE_HOSTS
+
+
 ITEM_KEYS = {'id', 'category', 'group', 'name', 'description', 'kind', 'risk', 'default', 'admin', 'perf', 'flags',
              'attack', 'os', 'editions', 'closeApps', 'services', 'detect', 'actions', 'sources', 'evidence', 'notes'}
 # 1.7.0: keys an item may leave out. closePolicy 'skip' means Fettle never closes the item's closeApps programs.
@@ -564,6 +597,8 @@ def main():
         for s in iss.get('sources') or []:
             if not s.startswith('https://'):
                 err(f'issue {iid}: source is not an https URL: {s}')
+            elif not official_source(s):
+                err(f'issue {iid}: source is not an official page (Microsoft, the maker, or MITRE ATT&CK): {s}')
         m = iss.get('match') or {}
         rules = len(m.get('codes') or []) + len(m.get('text') or []) + len(m.get('counters') or [])
         if iss.get('phase') in ('launch', 'startup', 'run') and rules == 0:
@@ -761,11 +796,13 @@ def main():
             err(f'{iid}: browser policy items must say that a policy turns off the browser\'s automatic Secure DNS')
         if writes_browser_policy and 'policy' not in it['flags']:
             err(f'{iid}: browser policy item without the policy flag')
-        if not it['sources']:
-            err(f'{iid}: no sources')
         for s in it['sources']:
             if not s.startswith('https://'):
                 err(f'{iid}: non-https source {s}')
+            elif not official_source(s):
+                err(f'{iid}: source is not an official page (Microsoft, the maker of the app or device, or MITRE ATT&CK): {s}')
+        if len(set(it['sources'])) != len(it['sources']):
+            err(f'{iid}: a source is listed twice')
         if not it['actions']:
             err(f'{iid}: no actions')
         if 'closePolicy' in it:
@@ -1029,6 +1066,7 @@ def main():
         print(f'  {by_cat[cat]:4d}  {cat:32s} ' + ' '.join(f'{r}={risks[r]}' for r in ('safe', 'low', 'moderate', 'high') if risks[r]))
     ev = Counter(i['evidence'] for i in items)
     print('evidence: ' + ', '.join(f'{k}={v}' for k, v in sorted(ev.items())))
+    print('items with no official page: %d' % sum(1 for i in items if not i['sources']))
     print('default-on items: %d' % sum(1 for i in items if i['default']))
     print('ATT&CK-mapped items: %d' % sum(1 for i in items if i['attack']))
     floors = Counter(i['os']['min'] for i in items)
