@@ -2,6 +2,23 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.11.0
+
+Every item in the window's list shows beside its name how much disk space it would free, as the sections,
+categories and groups already did. The window measures this by itself once it opens, a dry run that changes
+nothing; on the test PC it measured 53 items in about 20 seconds, and the list, the selection, the filter and the
+reports stay usable meanwhile. A new Settings box, Measure space when Fettle opens, turns that off and is
+remembered. A measure's run folder ends in `-measure`, so `-BugReport` still picks the last real run, and the rows it
+measured keep their usual status instead of "done". The right panel now reports on whatever is clicked: a section,
+category or group lists its items with their space, risk and whether each is selected, largest first, under a
+summary of how many apply and what they would free; a new Selection report button does the same for the
+selection, and the panel starts with it. Copy puts a report on the clipboard as tab-separated text, and Save as CSV
+writes it to a file, with cells that start like a formula quoted. An item's details give its space and a new
+Locations on this PC list: the folders and files it works on, each a link that opens it in File Explorer. Closing
+the window during a run now closes it once the current step ends, as the status line said it would. During a
+measure, Analyze or run, the window now also reacts between the folders a wildcard leads to: Store app temporary
+data, 88 mostly empty folders on the test PC, held it still for 14 seconds. (REFERENCE.md 9.20)
+
 ## 1.10.1
 
 Items and known issues link only official pages: Microsoft's documentation, the maker's own pages for the app or
