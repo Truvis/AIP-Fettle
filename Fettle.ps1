@@ -72,7 +72,9 @@
       to close, as installers do, and -DeleteAtRestart queues what is left for the next restart, only where
       nobody but administrators can change the file or a folder above it.
 
-    Every -Run and -Analyze writes fettle.log and report.json under %LOCALAPPDATA%\Fettle\runs\<timestamp>-<mode>.
+    Every -Run and -Analyze writes fettle.log and report.json under %LOCALAPPDATA%\Fettle\runs\<timestamp>-<mode>
+    (the window's Measure space writes a <timestamp>-measure folder, which -BugReport passes over when it looks
+    for the newest run).
     A -Run also writes journal.json, the output of each Windows tool it starts (proc\) and the backups its items
     need (registry exports, event log archives); -Restore writes fettle.log and the output of the tools it
     starts. An elevated run's folder is created readable by you and
@@ -103,7 +105,8 @@
 
 .PARAMETER Analyze
     Dry run: walk the selected items and report what would be deleted or changed, and how much, with the space
-    each category would free. The window's Measure space button does the same for every item it shows.
+    each category would free. The window does the same for every item it shows when it opens, and again with its
+    Measure space button, so each item shows its size; Settings can turn off the measure at opening.
 
 .PARAMETER Run
     Run the selected items. Asks for confirmation unless -Force is given.
@@ -497,7 +500,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.10.1'
+$script:FettleVersion = '1.11.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -2822,6 +2825,9 @@ function Invoke-FettleFiles($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
         if ($origin -eq 'winapp2') { $excludes += @(Get-FettleWinapp2DataExcludes $Ctx $prof (Test-FettleFlag $Item 'dataloss')) }
         foreach ($spec in $specs) {
             foreach ($root in @(Resolve-FettleDirs $spec $Stats)) {
+                # A wildcard can resolve to many folders, most of them empty (Store apps' AC\Temp, one per package),
+                # where the walk's per-file pump never runs: the window froze for 14 seconds on the test PC (1.11.0).
+                Invoke-FettlePump $Ctx
                 $root = Get-FettleLongPath $root
                 if (-not $seen.Add($root)) { continue }
                 $why = Test-FettleRootAllowed -Guard $Ctx.Guard -Root $root -Recurse ([bool]$Action.recurse) `
@@ -6983,11 +6989,13 @@ function Format-FettleResultLine($R) {
 #     7. Everything else, in order, until the user cancels.
 #     8. finally: reopens programs closed for files in use. Then the Default user hive writes, the journal,
 #        'cancelled' results for items that never ran, report.json, the summary and event 1001.
-#   In:      $Ctx; $Catalog; $Items (in run order); $Analyze.
+#   In:      $Ctx; $Catalog; $Items (in run order); $Analyze; $Measure, an Analyze the window's Measure space makes
+#            (1.11.0): its run folder ends in -measure and its report's mode is 'measure', so the bug report, which
+#            looks for run, analyze and restore folders (Find-FettleRunFolder), keeps finding the user's own runs.
 #   Effects: everything the items do; run folder files (log, journal, report, backups); events 1000 to 1002.
 function Invoke-FettleRun {
-    param($Ctx, $Catalog, $Items, [bool]$Analyze)
-    $mode = if ($Analyze) { 'analyze' } else { 'run' }
+    param($Ctx, $Catalog, $Items, [bool]$Analyze, [bool]$Measure)
+    $mode = if ($Measure -and $Analyze) { 'measure' } elseif ($Analyze) { 'analyze' } else { 'run' }
     $runWatch = [Diagnostics.Stopwatch]::StartNew()
     $lap = [Diagnostics.Stopwatch]::StartNew()
     Initialize-FettleRunDir $Ctx $mode
@@ -7923,7 +7931,8 @@ $script:FettleBugLeftOut = @('registry', 'evtx', 'hosts.backup', 'gpo', 'shortcu
 
 # Find-FettleRunFolder: The run folders under a log root, newest first.
 #   What:    Names such as 20261123-101500-run (or -analyze or -restore, with an optional -N suffix) that hold a
-#            fettle.log or a report.json. $Skip leaves out the newest N.
+#            fettle.log or a report.json. $Skip leaves out the newest N. The -measure folders of the window's Measure
+#            space (1.11.0) are left out: the window measures each time it opens, and the run to report is the user's.
 function Find-FettleRunFolder([string]$LogRoot, [int]$Skip = 0) {
     if (-not $LogRoot -or -not [IO.Directory]::Exists($LogRoot)) { return @() }
     $dirs = @([IO.Directory]::GetDirectories($LogRoot) | Where-Object { [IO.Path]::GetFileName($_) -match '^\d{8}-\d{6}-(run|analyze|restore)(-\d+)?$' } |
@@ -10395,17 +10404,19 @@ function New-FettleWindow([string]$Xaml) {
     return $w
 }
 
-# Get-FettleSettingsPath: settings.json in Fettle's data folder. It remembers the theme picked in Settings and whether
-#   the winapp2.ini community rules are shown, nothing else: the run options start from the switches each time, so a
-#   box cleared once is a choice of that session only.
+# Get-FettleSettingsPath: settings.json in Fettle's data folder. It remembers the theme picked in Settings, whether
+#   the winapp2.ini community rules are shown and whether the window measures space when it opens, nothing else: the
+#   run options start from the switches each time, so a box cleared once is a choice of that session only.
 function Get-FettleSettingsPath { return (Join-Path (Get-FettleDataRoot) 'settings.json') }
 
-# Read-FettleSettings: What settings.json remembers: the theme and whether to show the winapp2.ini rules.
+# Read-FettleSettings: What settings.json remembers: the theme, whether to show the winapp2.ini rules, and whether to
+#   measure space when the window opens (1.11.0).
 #   What:    Only Auto or a theme of Get-FettleThemeChoices is taken, else Auto; winapp2 only when it is the JSON value
-#            true. A missing file or one that does not parse gives Auto and no winapp2.
+#            true; measureOnOpen is on unless it is the JSON value false, so a settings.json written before 1.11.0
+#            measures. A missing file or one that does not parse gives Auto, no winapp2, and measuring.
 function Read-FettleSettings([string]$Path) {
     if (-not $Path) { $Path = Get-FettleSettingsPath }
-    $theme = 'Auto'; $w2 = $false
+    $theme = 'Auto'; $w2 = $false; $measure = $true
     try {
         if ([IO.File]::Exists($Path)) {
             $doc = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
@@ -10413,19 +10424,20 @@ function Read-FettleSettings([string]$Path) {
                 if ([string]::Equals([string]$doc.theme, $n, [StringComparison]::OrdinalIgnoreCase)) { $theme = $n }
             }
             $w2 = ($doc.winapp2 -is [bool] -and $doc.winapp2)
+            $measure = -not ($doc.measureOnOpen -is [bool] -and -not $doc.measureOnOpen)
         }
     }
-    catch { $theme = 'Auto'; $w2 = $false }
-    return [pscustomobject]@{ Theme = $theme; Winapp2 = $w2 }
+    catch { $theme = 'Auto'; $w2 = $false; $measure = $true }
+    return [pscustomobject]@{ Theme = $theme; Winapp2 = $w2; MeasureOnOpen = $measure }
 }
 
-# Save-FettleSettings: Writes the theme and the winapp2 choice to settings.json. Returns '' when it was saved, else the
-#   reason.
-function Save-FettleSettings([string]$Theme, [bool]$Winapp2, [string]$Path) {
+# Save-FettleSettings: Writes the theme, the winapp2 choice and whether to measure space when the window opens to
+#   settings.json. Returns '' when it was saved, else the reason.
+function Save-FettleSettings([string]$Theme, [bool]$Winapp2, [string]$Path, [bool]$MeasureOnOpen = $true) {
     if (-not $Path) { $Path = Get-FettleSettingsPath }
     try {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
-        $json = [pscustomobject]@{ schema = 'fettle.settings/1'; theme = $Theme; winapp2 = $Winapp2 } | ConvertTo-Json -Compress
+        $json = [pscustomobject]@{ schema = 'fettle.settings/1'; theme = $Theme; winapp2 = $Winapp2; measureOnOpen = $MeasureOnOpen } | ConvertTo-Json -Compress
         [IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
         return ''
     }
@@ -10582,7 +10594,7 @@ function Get-FettleAboutText([int]$ItemCount, [string]$Generated, [bool]$IsAdmin
     $lines.Add(('SHA-256      {0}' -f $(if ($hash) { $hash } else { 'not available (this file could not be hashed)' })))
     $lines.Add(('This file    {0}' -f (Format-FettleShortPath $script:FettleScriptPath)))
     $lines.Add(('Run folders  {0}' -f (Format-FettleShortPath $LogRoot)))
-    $lines.Add(('Settings     {0} (the theme, and whether the community rules are shown)' -f (Format-FettleShortPath (Get-FettleSettingsPath))))
+    $lines.Add(('Settings     {0} (the theme, whether the community rules are shown, and whether space is measured when the window opens)' -f (Format-FettleShortPath (Get-FettleSettingsPath))))
     $w2 = Get-FettleWinapp2Info (Get-FettleWinapp2Path)
     $lines.Add(('winapp2.ini  {0}: {1}' -f (Format-FettleShortPath (Get-FettleWinapp2Path)), $(if (-not $w2.Exists) { 'not downloaded' } else {
                     (@(('downloaded {0:yyyy-MM-dd}' -f $w2.Date)) + @($(if ($w2.Version) { 'version ' + $w2.Version }), $(if ($w2.Entries) { '{0:N0} rules' -f $w2.Entries }) | Where-Object { $_ })) -join ', ' })))
@@ -10679,6 +10691,8 @@ $script:FettleXaml = @'
                   ToolTip="Selects every item shown that applies to this PC, within Max risk and the filter"/>
           <Button x:Name="BtnSelectNone" Content="Clear selection"/>
           <TextBlock x:Name="TxtSelCount" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{DynamicResource Fe.Muted}"/>
+          <Button x:Name="BtnReport" Content="Selection report" Margin="10,0,0,0"
+                  ToolTip="Lists the selected items in the right panel, largest first: what each would free, its risk, and whether it applies here. The report can be copied or saved as CSV."/>
         </StackPanel>
       </WrapPanel>
     </Border>
@@ -10743,7 +10757,7 @@ $script:FettleXaml = @'
 
 $script:FettleUiNames = @('ImgLogo', 'TxtHeaderSub', 'BtnSettings', 'BtnRestore', 'BtnOpenRuns', 'BtnBugReport', 'BtnAbout',
     'Banner', 'BannerText', 'BtnElevate', 'CmbPreset', 'BtnApplyPreset', 'TxtFilter', 'CmbRisk', 'BtnSelectAll', 'BtnSelectNone',
-    'TxtSelCount', 'ChkShowAll', 'TxtRelevance', 'BtnRecheck', 'BtnMeasure', 'TxtSpace', 'BtnAnalyze', 'BtnRun', 'BtnCancel', 'TxtStatus', 'Progress', 'Tree',
+    'TxtSelCount', 'BtnReport', 'ChkShowAll', 'TxtRelevance', 'BtnRecheck', 'BtnMeasure', 'TxtSpace', 'BtnAnalyze', 'BtnRun', 'BtnCancel', 'TxtStatus', 'Progress', 'Tree',
     'Details', 'TxtLog')
 
 # The Settings dialog (Show-FettleSettings): the options for the next Analyze or Run, which were the bottom row of the
@@ -10760,7 +10774,7 @@ $script:FettleSettingsXaml = @'
 <!--FE-FRAME-HEAD-->
   <StackPanel Margin="18,14,18,16">
     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Fe.Muted}" Margin="0,0,0,12"
-               Text="These apply to the next Analyze or Run in this window. Each time Fettle opens they start from its command line switches; only the theme and the community rules are remembered."/>
+               Text="These apply to the next Analyze or Run in this window. Each time Fettle opens they start from its command line switches; only the theme, the community rules and Measure space when Fettle opens are remembered."/>
     <GroupBox Header="Safety copies before a run" Margin="0,0,0,10">
       <StackPanel>
         <CheckBox x:Name="ChkRestorePoint" Content="Create a restore point when settings or apps change" Margin="0,0,0,7"
@@ -10784,12 +10798,14 @@ $script:FettleSettingsXaml = @'
     <GroupBox Header="Files and apps" Margin="0,0,0,10">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <TextBlock Grid.Row="0" Grid.Column="0" Text="Keep files newer than (hours)" VerticalAlignment="Center" Margin="0,0,12,7"/>
         <TextBox x:Name="TxtAge" Grid.Row="0" Grid.Column="1" Width="80" HorizontalAlignment="Left" Margin="0,0,0,7" AutomationProperties.Name="Keep files newer than (hours)"
                  ToolTip="A whole number from 0 to 87600. Temp and cache items skip files changed in the last this many hours."/>
         <TextBlock Grid.Row="1" Grid.Column="0" Text="Remove apps for" VerticalAlignment="Center" Margin="0,0,12,0"/>
         <ComboBox x:Name="CmbScope" Grid.Row="1" Grid.Column="1" Width="290" HorizontalAlignment="Left" AutomationProperties.Name="Remove apps for"/>
+        <CheckBox x:Name="ChkMeasureOnOpen" Grid.Row="2" Grid.ColumnSpan="2" Content="Measure space when Fettle opens" Margin="0,9,0,0"
+                  ToolTip="Once the window opens, a dry run measures what each item the list shows would free, so every row shows its size. The list stays usable meanwhile, and Cancel stops it. Remembered in settings.json."/>
       </Grid>
     </GroupBox>
     <GroupBox Header="Community rules (winapp2.ini)" Margin="0,0,0,10">
@@ -10822,7 +10838,7 @@ $script:FettleSettingsXaml = @'
 </Window>
 '@
 $script:FettleSettingsNames = @('ChkRestorePoint', 'ChkRegBackup', 'ChkEvtArchive', 'ChkCloseApps', 'ChkCloseLocking', 'ChkRestartDelete',
-    'TxtAge', 'CmbScope', 'ChkWinapp2', 'TxtWinapp2State', 'BtnWinapp2Download', 'CmbTheme', 'TxtSettingsError', 'BtnSettingsOk', 'BtnSettingsCancel')
+    'TxtAge', 'CmbScope', 'ChkMeasureOnOpen', 'ChkWinapp2', 'TxtWinapp2State', 'BtnWinapp2Download', 'CmbTheme', 'TxtSettingsError', 'BtnSettingsOk', 'BtnSettingsCancel')
 
 # The About window (Show-FettleAbout): what this copy is, as text that can be selected and copied (Get-FettleAboutText).
 $script:FettleAboutXaml = @'
@@ -10912,7 +10928,8 @@ function Test-FettleVisible($It, [string]$Filter, [int]$MaxRank, [bool]$ShowAll)
     return $true
 }
 
-# Update-FettleSelCount: Shows how many items are selected and, in the bottom bar, what they would free (1.10.0).
+# Update-FettleSelCount: Shows how many items are selected and, in the bottom bar, what they would free (1.10.0); a
+#   report in the right panel follows (1.11.0).
 function Update-FettleSelCount {
     $g = $script:FettleGui
     $g.Ui.TxtSelCount.Text = ('{0} selected' -f $g.Sel.Count)
@@ -10922,6 +10939,7 @@ function Update-FettleSelCount {
         $t.Text = $f[0]
         $t.ToolTip = $(if ($f[1]) { $f[1] } else { $null })
     }
+    Request-FettleReportRefresh
 }
 
 # Get-FettleSpaceSummary: What the selected items would free, from the sizes Analyze and Measure space found (1.10.0).
@@ -10971,10 +10989,21 @@ function Set-FettleSizeText($Tb) {
     } else { $Tb.Text = ''; $Tb.ToolTip = $null }
 }
 
-# Update-FettleSizes: Shows the sizes Fettle has on every header, and the selection's total.
+# Set-FettleItemSizeText: An item row's size, beside its name (1.11.0): what Analyze or Measure space last found the
+#   item would free, in the headers' info blue; empty until it is measured.
+function Set-FettleItemSizeText($Tb, [string]$Id) {
+    $sizes = $script:FettleGui.Sizes
+    if ($sizes -and $sizes.ContainsKey($Id)) {
+        $Tb.Text = Format-FettleBytes $sizes[$Id]
+        $Tb.ToolTip = ('{0} to free, as last measured' -f $Tb.Text)
+    } else { $Tb.Text = ''; $Tb.ToolTip = $null }
+}
+
+# Update-FettleSizes: Shows the sizes Fettle has on every header and item row, and the selection's total.
 function Update-FettleSizes {
     $g = $script:FettleGui
     foreach ($tb in $g.SizeTexts) { Set-FettleSizeText $tb }
+    if ($g.ItemSize) { foreach ($id in @($g.ItemSize.Keys)) { Set-FettleItemSizeText $g.ItemSize[$id] $id } }
     Update-FettleSelCount
 }
 
@@ -11070,10 +11099,21 @@ function New-FettleGroupHeader([string]$Text, [string[]]$Ids, [bool]$Bold, [stri
     return $sp
 }
 
+# Get-FettleRowStatusText: An item row's status before any run reports on it: why it is hidden, "needs
+#   administrator", "checked when you analyze", or nothing.
+function Get-FettleRowStatusText($It) {
+    $hide = Get-FettleHideText $It
+    if ($hide) { return $hide }
+    if ($It.admin -and -not $script:FettleGui.Ctx.IsAdmin) { return 'needs administrator' }
+    if ($It.detected -eq 'unknown') { return 'checked when you analyze' }
+    return ''
+}
+
 # New-FettleItemNode: One item row in the tree.
 #   What:    A checkbox (disabled when the item does not apply), the risk badge, the name with its flags (admin,
-#            irreversible, forensic, reboot, sign-out) and a status column: why it is hidden, "needs administrator",
-#            "checked when you analyze", and later the result of the run (OnItemStatus) or what it would free.
+#            irreversible, forensic, reboot, sign-out), what it would free as last measured (1.11.0, in the headers'
+#            blue) and a status column: Get-FettleRowStatusText, and later the result of an Analyze or a run
+#            (OnItemStatus).
 #   Why:     ::new() rather than New-Object, which costs far more per call: a branch of the community rules can hold
 #            hundreds of rows.
 function New-FettleItemNode($It) {
@@ -11093,13 +11133,9 @@ function New-FettleItemNode($It) {
     $status = [Windows.Controls.TextBlock]::new()
     $status.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted'); $status.Margin = '14,0,0,0'; $status.VerticalAlignment = 'Center'; $status.MaxWidth = 380
     $status.TextTrimming = 'CharacterEllipsis'
-    $hide = Get-FettleHideText $It
-    if ($hide) { $status.Text = $hide }
-    elseif ($It.admin -and -not $g.Ctx.IsAdmin) { $status.Text = 'needs administrator' }
-    elseif ($It.detected -eq 'unknown') { $status.Text = 'checked when you analyze' }
+    $status.Text = Get-FettleRowStatusText $It
     # A row built after the run reported on it (a branch opened later) shows that report.
     if ($g.LastStatus -and $g.LastStatus.ContainsKey($It.id)) { Set-FettleItemStatusText $status $g.LastStatus[$It.id][0] $g.LastStatus[$It.id][1] }
-    elseif ($g.Sizes -and $g.Sizes.ContainsKey($It.id)) { Set-FettleItemStatusText $status ('{0} to free, as last measured' -f (Format-FettleBytes $g.Sizes[$It.id])) '' }
     [Windows.Controls.DockPanel]::SetDock($status, [Windows.Controls.Dock]::Right)
     [void]$dp.Children.Add($status)
     $suffix = [System.Collections.Generic.List[string]]::new()
@@ -11112,11 +11148,21 @@ function New-FettleItemNode($It) {
     $name.Text = $It.name + $(if ($suffix.Count) { '   [' + ($suffix -join ', ') + ']' } else { '' })
     $name.VerticalAlignment = 'Center'
     if (-not $cb.IsEnabled) { $name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.NA') }
-    [void]$dp.Children.Add($name)
+    # The name and, beside it, what the item would free (1.11.0), as the headers show theirs.
+    $nameRow = [Windows.Controls.StackPanel]::new()
+    $nameRow.Orientation = [Windows.Controls.Orientation]::Horizontal
+    [void]$nameRow.Children.Add($name)
+    $size = [Windows.Controls.TextBlock]::new()
+    $size.VerticalAlignment = 'Center'; $size.Margin = [Windows.Thickness]::new(10, 0, 0, 0)
+    $size.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Info')
+    Set-FettleItemSizeText $size ([string]$It.id)
+    [void]$nameRow.Children.Add($size)
+    [void]$dp.Children.Add($nameRow)
     $node = [Windows.Controls.TreeViewItem]::new()
     $node.Header = $dp; $node.Tag = $It.id
     $g.ItemChecks[$It.id] = $cb
     $g.ItemStatus[$It.id] = $status
+    if ($null -ne $g.ItemSize) { $g.ItemSize[$It.id] = $size }
     return $node
 }
 
@@ -11143,9 +11189,11 @@ function Get-FettleCategoryLabel([string]$Category) {
 #            holds over 4,000 items, and building them all took seconds each time the tree changed.
 #   In:      $Kind 'category', 'group' (its items, in letter groups when there are many: Add-FettleTreeItems) or
 #            'items' (its items as they are); $Items its items; $Label the category's name in the tree; $Expand whether
-#            new nodes open (a filter is typed).
-function Set-FettleTreeContent($Node, [string]$Kind, [object[]]$Items, [string]$Label, [bool]$Expand) {
-    $Node.Tag = [pscustomobject]@{ Kind = $Kind; Items = $Items; Label = $Label; Expand = $Expand; Filled = $false }
+#            new nodes open (a filter is typed); $Path where the node sits, as names from the top (1.11.0: the right
+#            panel's report on the node, Show-FettleReport, says it).
+function Set-FettleTreeContent($Node, [string]$Kind, [object[]]$Items, [string]$Label, [bool]$Expand, [string[]]$Path = @()) {
+    if (-not $Path -or $Path.Count -eq 0) { $Path = @($Label) }
+    $Node.Tag = [pscustomobject]@{ Kind = $Kind; Items = $Items; Label = $Label; Expand = $Expand; Filled = $false; Path = $Path }
     if ($Node.IsExpanded) { Complete-FettleTreeNode $Node; return }
     $ph = [Windows.Controls.TreeViewItem]::new()
     $ph.Header = 'Loading...'
@@ -11163,17 +11211,17 @@ function Complete-FettleTreeNode($Node) {
     if ($st.Kind -eq 'items') {
         foreach ($it in $st.Items) { [void]$Node.Items.Add((New-FettleItemNode $it)) }
     } elseif ($st.Kind -eq 'group') {
-        Add-FettleTreeItems $Node $st.Items $st.Expand
+        Add-FettleTreeItems $Node $st.Items $st.Expand $st.Path
     } else {
         foreach ($grp in ($st.Items | Group-Object -Property group)) {
-            if ($grp.Name -eq $st.Label) { Add-FettleTreeItems $Node @($grp.Group) $st.Expand; continue }
+            if ($grp.Name -eq $st.Label) { Add-FettleTreeItems $Node @($grp.Group) $st.Expand $st.Path; continue }
             $grpIds = [System.Collections.Generic.List[string]]::new()
             foreach ($it in $grp.Group) { if (Test-FettleTreeEnabled $it) { $grpIds.Add($it.id) } }
             $grpNode = [Windows.Controls.TreeViewItem]::new()
             $grpNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $grp.Name, $grp.Count) $grpIds.ToArray() $false
             $grpNode.IsExpanded = $st.Expand
             [void]$Node.Items.Add($grpNode)
-            Set-FettleTreeContent $grpNode 'group' @($grp.Group) $grp.Name $st.Expand
+            Set-FettleTreeContent $grpNode 'group' @($grp.Group) $grp.Name $st.Expand (@($st.Path) + @($grp.Name))
         }
     }
     if (-not $script:FettleGui.Building) { Update-FettleGroupChecks }
@@ -11193,7 +11241,7 @@ function Test-FettleTreeEnabled($It) {
 #   Why:     with every winapp2 rule shown, Utilities alone holds over 900 rules and Games over 500, under no app name;
 #            letters make them easy to scan, and a letter opens at once where all of them took seconds.
 $script:FettleTreeLetterAfter = 50
-function Add-FettleTreeItems($Node, [object[]]$Items, [bool]$Expand) {
+function Add-FettleTreeItems($Node, [object[]]$Items, [bool]$Expand, [string[]]$Path = @()) {
     if ($Items.Count -le $script:FettleTreeLetterAfter) {
         foreach ($it in $Items) { [void]$Node.Items.Add((New-FettleItemNode $it)) }
         return
@@ -11214,7 +11262,7 @@ function Add-FettleTreeItems($Node, [object[]]$Items, [bool]$Expand) {
         $ln.Header = New-FettleGroupHeader ('{0}  ({1})' -f $k, $part.Count) $ids.ToArray() $false
         $ln.IsExpanded = $Expand
         [void]$Node.Items.Add($ln)
-        Set-FettleTreeContent $ln 'items' $part $k $Expand
+        Set-FettleTreeContent $ln 'items' $part $k $Expand (@($Path) + @($k))
     }
 }
 
@@ -11256,6 +11304,7 @@ function Update-FettleTree {
     $tree = $g.Ui.Tree
     $tree.Items.Clear(); $g.ItemChecks.Clear(); $g.ItemStatus.Clear(); $g.GroupChecks.Clear()
     if ($null -ne $g.SizeTexts) { $g.SizeTexts.Clear() }
+    if ($null -ne $g.ItemSize) { $g.ItemSize.Clear() }
     if ($g.LastStatus) { $g.LastStatus.Clear() }
     $filter = $g.Ui.TxtFilter.Text.Trim()
     $maxRank = $script:RiskRank[[string]$g.Ui.CmbRisk.SelectedItem]
@@ -11281,18 +11330,23 @@ function Update-FettleTree {
         foreach ($sec in @(Get-FettleSectionPlan $g.Catalog)) {
             $secCount = 0
             $secIds = [System.Collections.Generic.List[string]]::new()
+            $secItems = [System.Collections.Generic.List[object]]::new()
             foreach ($cat in $sec.Categories) {
                 if (-not $byCat.ContainsKey($cat)) { continue }
-                foreach ($it in $byCat[$cat]) { $secCount++; if ($enabled.Contains($it.id)) { $secIds.Add($it.id) } }
+                foreach ($it in $byCat[$cat]) { $secCount++; $secItems.Add($it); if ($enabled.Contains($it.id)) { $secIds.Add($it.id) } }
             }
             if ($secCount -eq 0) { continue }
             $parent = $tree.Items
+            $secPath = @()
             if ($sec.Name) {
                 $secNode = [Windows.Controls.TreeViewItem]::new()
                 $secNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $sec.Name, $secCount) $secIds.ToArray() $true $sec.Note 14
                 $secNode.IsExpanded = $true
+                # Already built (Filled): its categories are added below. The items are for its report (1.11.0).
+                $secNode.Tag = [pscustomobject]@{ Kind = 'section'; Items = $secItems.ToArray(); Label = $sec.Name; Expand = $true; Filled = $true; Path = @($sec.Name) }
                 [void]$tree.Items.Add($secNode)
                 $parent = $secNode.Items
+                $secPath = @($sec.Name)
             }
             foreach ($cat in $sec.Categories) {
                 if (-not $byCat.ContainsKey($cat)) { continue }
@@ -11304,7 +11358,7 @@ function Update-FettleTree {
                 $catNode.Header = New-FettleGroupHeader ('{0}  ({1})' -f $label, $catItems.Count) $enabledIds.ToArray() $true
                 $catNode.IsExpanded = $expand
                 [void]$parent.Add($catNode)
-                Set-FettleTreeContent $catNode 'category' $catItems $label $expand
+                Set-FettleTreeContent $catNode 'category' $catItems $label $expand (@($secPath) + @($label))
             }
         }
     } finally { $g.Building = $false }
@@ -11396,17 +11450,30 @@ function Add-FettleLink($Panel, [string]$Url, [string]$Text) {
 }
 
 # Show-FettleDetails: Fills the details pane for one item.
-#   What:    Name, category, group and id; badges (risk, kind, performance, admin, flags, evidence); description and
-#            notes; why it does not apply here; the last run's result, who held files and the known fix; the
-#            managed-PC warning for policy items; ATT&CK techniques linked to attack.mitre.org; what it does, action
-#            by action; its sources.
-function Show-FettleDetails([string]$Id) {
+#   What:    With $FromReport, a link back to the report it was opened from (1.11.0). Name, category, group and id;
+#            badges (risk, kind, performance, admin, flags, evidence); description and notes; why it does not apply
+#            here; the space it frees (Format-FettleItemSpace, 1.11.0); the folders and files it works in, each a link
+#            that opens it in File Explorer (Get-FettleItemLocations, 1.11.0); the last run's result, who held files
+#            and the known fix; the managed-PC warning for policy items; ATT&CK techniques linked to
+#            attack.mitre.org; what it does, action by action; its sources.
+function Show-FettleDetails([string]$Id, [bool]$FromReport = $false) {
     $g = $script:FettleGui
     $it = $null
     foreach ($x in $g.Catalog.Items) { if ($x.id -eq $Id) { $it = $x; break } }
     $p = $g.Ui.Details
     $p.Children.Clear()
+    $g.Panel = 'item'; $g.PanelItem = $Id; $g.PanelBack = $FromReport
     if (-not $it) { return }
+    if ($FromReport -and $g.Report) {
+        $back = [Windows.Controls.TextBlock]::new()
+        $back.Margin = [Windows.Thickness]::new(0, 0, 0, 8)
+        $bl = [Windows.Documents.Hyperlink]::new()
+        [void]$bl.Inlines.Add(('Back to {0}' -f $g.Report.Title))
+        $bl.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'Fe.Info')
+        $bl.Add_Click({ Show-FettleReport $script:FettleGui.Report })
+        [void]$back.Inlines.Add($bl)
+        [void]$p.Children.Add($back)
+    }
     [void]$p.Children.Add((New-FettleText $it.name 16 'SemiBold' 'Fe.Text' '0,0,0,2'))
     # Where it sits in the tree: a Community rules category by its name there, and a group named like its category
     # (a winapp2 rule without an app of its own) once.
@@ -11428,6 +11495,15 @@ function Show-FettleDetails([string]$Id) {
     if ($hide) { [void]$p.Children.Add((New-FettleText ("Does not apply to this PC: " + $hide) 12 'Normal' 'Fe.Fail')) }
     $last = $null
     if ($g.LastReport) { foreach ($r in @($g.LastReport.items)) { if ($r.id -eq $it.id) { $last = $r; break } } }
+    $space = Format-FettleItemSpace $it $g.Sizes $last ([bool]$g.Ctx.IsAdmin)
+    if ($space) { [void]$p.Children.Add((New-FettleText $space 12 'SemiBold' $(if ($g.Sizes -and $g.Sizes.ContainsKey([string]$it.id)) { 'Fe.Info' } else { 'Fe.Muted' }) '0,2,0,6')) }
+    # Where it works, each a link that opens it in File Explorer (1.11.0).
+    $locs = Get-FettleItemLocations $g.Ctx $it
+    if (@($locs.Locations).Count) {
+        [void]$p.Children.Add((New-FettleText 'Locations on this PC' 12 'SemiBold' 'Fe.Text' '0,4,0,2'))
+        foreach ($loc in @($locs.Locations)) { Add-FettleLocationLink $p $loc }
+        if ($locs.More) { [void]$p.Children.Add((New-FettleText 'And more: What it does below lists its paths.' 11 'Normal' 'Fe.Muted' '0,0,0,3')) }
+    }
     if ($last) {
         [void]$p.Children.Add((New-FettleText ("Last {0}: {1}: {2}" -f $g.LastReport.mode, $last.status, (Format-FettleResultLine $last)) 12 'Normal' 'Fe.Text' '0,4,0,4'))
         $lockedBy = @(@($last.lockedBy) | Where-Object { $_ })
@@ -11471,12 +11547,393 @@ function Get-FettleNoSourceText($It) {
     return "No official page documents this item. $why Analyze shows what it would do before a run."
 }
 
+# Format-FettleItemSpace: What the details pane says about the space an item frees (1.11.0).
+#   In:      $It; $Sizes (id to bytes, as Analyze and Measure space found); $Result, the item's result in the last
+#            report, for the file count, or $null; $IsAdmin.
+#   Out:     one line, or '' for an item that frees no disk space or does not apply here and is not measured.
+function Format-FettleItemSpace($It, $Sizes, $Result, [bool]$IsAdmin) {
+    $id = [string]$It.id
+    if ($Sizes -and $Sizes.ContainsKey($id)) {
+        $b = [int64]$Sizes[$id]
+        if ($b -le 0) { return 'Space: nothing to free, as last measured.' }
+        $files = if ($Result -and [int64]$Result.files -gt 0) { ' in ' + (Format-FettleCount ([int64]$Result.files) 'file' 'files') } else { '' }
+        return ('Space: {0} to free{1}, as last measured.' -f (Format-FettleBytes $b), $files)
+    }
+    if (Test-FettleSizable $It) {
+        if (Get-FettleHideText $It) { return '' }
+        if ($It.admin -and -not $IsAdmin) { return 'Space: measured only when Fettle runs as administrator.' }
+        return 'Space: not measured yet. Measure space or Analyze measures it.'
+    }
+    if ($It.perf -eq 'space') { return 'Space: Fettle cannot measure this beforehand; a run says how much it freed.' }
+    return ''
+}
+
+# Add-FettleLocation: Adds a location to a list once (Get-FettleItemLocations).
+function Add-FettleLocation($List, $Seen, [string]$Path, [string]$Kind) {
+    if ($Path -and $Seen.Add($Path)) { $List.Add([pscustomobject]@{ Path = $Path; Kind = $Kind }) }
+}
+
+# Get-FettleItemLocations: The folders and files on this PC that an item works in, for the details pane (1.11.0).
+#   What:    For a 'files' action, the folders a run would clean: its path expanded for this account or, with allUsers,
+#            for every profile, wildcards resolved to the folders that exist and links not followed (Expand-FettlePath,
+#            Resolve-FettleDirs). For an in-place edit (inisection, xmlnode, jsonkey, apphive), the app's file, when it
+#            exists. For the Chromium handler, the browser's user data folder; for Firefox, each profile's folders; for
+#            the current user's Recycle Bin, the Recycle Bin (the shell shows only that user's). Registry values,
+#            services, tasks, apps and Disk Cleanup have no location to open. Only what exists, each once, in action
+#            order.
+#   Why:     what an item would delete or change can be looked at in File Explorer before it runs.
+#   In:      $Ctx; $It; $Max, the most to list.
+#   Out:     [pscustomobject] @{ Locations, [object[]] of @{ Path; Kind ('folder', 'file' or 'shell') }; More, true when
+#            there are more than $Max }.
+function Get-FettleItemLocations($Ctx, $It, [int]$Max = 12) {
+    $list = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $dual = ([string]$It.origin -eq 'winapp2')
+    $me = Get-FettleCurrentProfile $Ctx
+    foreach ($a in @($It.actions)) {
+        if (-not $a -or $list.Count -gt $Max) { continue }
+        $type = [string]$a.type
+        if ($type -eq 'files') {
+            $profs = if ($a.allUsers) { @($Ctx.Profiles) } else { @($me) }
+            foreach ($prof in $profs) {
+                if (-not $prof -or $list.Count -gt $Max) { continue }
+                $specs = @()
+                try { $specs = @(Expand-FettlePath $Ctx ([string]$a.path) $prof $dual) } catch { continue }
+                foreach ($spec in $specs) { foreach ($d in @(Resolve-FettleDirs $spec $null)) { Add-FettleLocation $list $seen $d 'folder' } }
+            }
+        } elseif (@('inisection', 'xmlnode', 'jsonkey', 'apphive') -contains $type) {
+            $prof = Get-FettleAppFileProfile $Ctx
+            if (-not $prof) { continue }
+            $specs = @()
+            try { $specs = @(Expand-FettlePath $Ctx ([string]$a.path) $prof) } catch { continue }
+            foreach ($spec in $specs) {
+                $p = ConvertTo-FettleNormPath $spec
+                if ($p -and $p.IndexOfAny([char[]]'*?') -lt 0 -and [IO.File]::Exists($p)) { Add-FettleLocation $list $seen $p 'file' }
+            }
+        } elseif ($type -eq 'handler') {
+            $hn = [string]$a.name
+            if ($hn -eq 'Chromium' -and $me) {
+                $ud = $null
+                try { $ud = @(Expand-FettlePath $Ctx ([string]$a.args.userData) $me $false)[0] } catch { }
+                if ($ud -and [IO.Directory]::Exists($ud)) { Add-FettleLocation $list $seen (ConvertTo-FettleNormPath $ud) 'folder' }
+            } elseif ($hn -eq 'Firefox') {
+                foreach ($fp in @(Get-FettleFirefoxProfiles)) {
+                    foreach ($d in @($fp.Roaming, $fp.Local)) { if ($d -and [IO.Directory]::Exists($d)) { Add-FettleLocation $list $seen (ConvertTo-FettleNormPath $d) 'folder' } }
+                }
+            } elseif ($hn -eq 'RecycleBin' -and [string]$a.args.scope -ne 'all') {
+                # The shell's Recycle Bin shows only this user's files, so the every-user item does not link it.
+                Add-FettleLocation $list $seen 'shell:RecycleBinFolder' 'shell'
+            }
+        }
+    }
+    return [pscustomobject]@{ Locations = @($list | Select-Object -First $Max); More = ($list.Count -gt $Max) }
+}
+
+# Open-FettleLocation: Opens a location of Get-FettleItemLocations in File Explorer: a folder as itself, a file in its
+#   folder with the file selected, the Recycle Bin by its shell name.
+#   What:    Only a full local or UNC path that still exists, or that one shell name, goes to explorer.exe in the
+#            Windows folder, quoted (ConvertTo-FettleArg).
+#   Out:     '' when Explorer was started, else the reason.
+function Open-FettleLocation($Ctx, $Loc) {
+    $p = [string]$Loc.Path
+    $kind = [string]$Loc.Kind
+    $arg = $null
+    if ($kind -eq 'shell') {
+        if ($p -ne 'shell:RecycleBinFolder') { return 'not a location Fettle opens' }
+        $arg = $p
+    } else {
+        if ($p -notmatch '^(?:[A-Za-z]:\\|\\\\[A-Za-z0-9])') { return 'not a full path' }
+        if ($kind -eq 'file') {
+            if (-not [IO.File]::Exists($p)) { return 'it is no longer there' }
+            $arg = '/select,' + (ConvertTo-FettleArg $p)
+        } else {
+            if (-not [IO.Directory]::Exists($p)) { return 'it is no longer there' }
+            $arg = ConvertTo-FettleArg $p
+        }
+    }
+    try { Start-Process -FilePath (Join-Path $Ctx.WinDir 'explorer.exe') -ArgumentList $arg; return '' }
+    catch { return [string]$_.Exception.Message }
+}
+
+# Add-FettleLocationLink: Adds a location to the details pane as a link that opens it (Open-FettleLocation); a failure
+#   is said in the status line.
+function Add-FettleLocationLink($Panel, $Loc) {
+    $tb = [Windows.Controls.TextBlock]::new()
+    $tb.TextWrapping = 'Wrap'; $tb.Margin = [Windows.Thickness]::new(0, 0, 0, 3)
+    $h = [Windows.Documents.Hyperlink]::new()
+    $text = switch ([string]$Loc.Kind) { 'shell' { 'Recycle Bin' } default { [string]$Loc.Path } }
+    [void]$h.Inlines.Add($text)
+    $h.Tag = $Loc
+    $h.ToolTip = $(if ($Loc.Kind -eq 'file') { 'Show this file in File Explorer' } else { 'Open in File Explorer' })
+    $h.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'Fe.Info')
+    $h.Add_Click({
+            param($s, $e)
+            $why = Open-FettleLocation $script:FettleGui.Ctx $s.Tag
+            if ($why) { $script:FettleGui.Ui.TxtStatus.Text = ('Could not open {0}: {1}' -f $s.Tag.Path, $why) }
+        })
+    [void]$tb.Inlines.Add($h)
+    [void]$Panel.Children.Add($tb)
+}
+
+# Get-FettleReportRows: The rows of a report on items (1.11.0): each item with its place, its risk, whether it is
+#   selected and applies here, and the space it frees; the measured ones first, largest first, then those not measured
+#   yet, those Fettle cannot measure beforehand and those that free no disk space, each in the order given.
+#   In:      $Items; $Sel (ids); $Sizes (id to bytes); $IsAdmin.
+#   Out:     [object[]] of [pscustomobject] @{ Id; Name; Category; Group; Risk; Selected; Applies; Bytes ($null when not
+#            measured); Space; Note; Rank (0 measured, 1 not measured yet, 2 measured only by a run, 3 frees no disk
+#            space) }.
+function Get-FettleReportRows($Items, $Sel, $Sizes, [bool]$IsAdmin) {
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $n = 0
+    foreach ($it in @($Items)) {
+        if (-not $it) { continue }
+        $id = [string]$it.id
+        $hide = Get-FettleHideText $it
+        $needAdmin = ($it.admin -and -not $IsAdmin)
+        $bytes = $null
+        if ($Sizes -and $Sizes.ContainsKey($id)) { $bytes = [int64]$Sizes[$id]; $space = Format-FettleBytes $bytes; $rank = 0 }
+        elseif (Test-FettleSizable $it) { $space = $(if ($hide) { '' } elseif ($needAdmin) { 'needs administrator' } else { 'not measured' }); $rank = 1 }
+        elseif ($it.perf -eq 'space') { $space = 'when it runs'; $rank = 2 }
+        else { $space = ''; $rank = 3 }
+        $rows.Add([pscustomobject]@{
+                Id = $id; Name = [string]$it.name; Category = (Get-FettleCategoryLabel ([string]$it.category)); Group = [string]$it.group
+                Risk = [string]$it.risk; Selected = [bool]($Sel -and $Sel.Contains($id)); Applies = -not [bool]$hide; Bytes = $bytes; Space = $space
+                Note = $(if ($hide) { $hide } elseif ($needAdmin) { 'needs administrator' } else { '' }); Rank = $rank; Order = $n
+            })
+        $n++
+    }
+    return @($rows | Sort-Object -Property @{ Expression = { $_.Rank } }, @{ Expression = { if ($null -ne $_.Bytes) { $_.Bytes } else { [int64]0 } }; Descending = $true }, @{ Expression = { $_.Order } })
+}
+
+# Format-FettleReportSummary: The lines at the top of a report: how many items, how many apply and are selected, and
+#   the space, measured and not (1.11.0). With $Selection (the selection report) it does not say how many are selected.
+function Format-FettleReportSummary($Rows, [bool]$Selection) {
+    $rows = @($Rows)
+    $n = $rows.Count
+    $applies = @($rows | Where-Object { $_.Applies }).Count
+    $sel = @($rows | Where-Object { $_.Selected })
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $applyText = if ($applies -eq $n) { $(if ($n -eq 1) { 'it applies to this PC' } else { 'all apply to this PC' }) }
+    elseif ($applies -eq 0) { $(if ($n -eq 1) { 'it does not apply to this PC' } else { 'none apply to this PC' }) }
+    else { '{0} of them apply to this PC' -f $applies }
+    $selText = if ($Selection) { '' } elseif ($sel.Count -eq 0) { '; none selected' } elseif ($sel.Count -eq $n) { $(if ($n -eq 1) { '; selected' } else { '; all selected' }) } else { '; {0} selected' -f $sel.Count }
+    if ($n) { $lines.Add(('{0}, {1}{2}.' -f (Format-FettleCount $n 'item' 'items'), $applyText, $selText)) } else { $lines.Add('No items.') }
+    $measured = @($rows | Where-Object { $_.Rank -eq 0 })
+    $sum = [int64]0; foreach ($r in $measured) { $sum += [int64]$r.Bytes }
+    # Not measured yet, and those this window cannot measure without elevation (Space says so in their row).
+    $notYet = @($rows | Where-Object { $_.Rank -eq 1 -and $_.Applies -and $_.Space -ne 'needs administrator' }).Count
+    $adminOnly = @($rows | Where-Object { $_.Rank -eq 1 -and $_.Applies -and $_.Space -eq 'needs administrator' }).Count
+    $byRun = @($rows | Where-Object { $_.Rank -eq 2 }).Count
+    $parts = [System.Collections.Generic.List[string]]::new()
+    if ($measured.Count) { $parts.Add(('{0} to free, measured on {1}' -f (Format-FettleBytes $sum), (Format-FettleCount $measured.Count 'item' 'items'))) }
+    if ($notYet) { $parts.Add(('{0} not measured yet' -f $notYet)) }
+    if ($adminOnly) { $parts.Add(('{0} measured only when Fettle runs as administrator' -f $adminOnly)) }
+    if ($byRun) { $parts.Add(('{0} free space Fettle counts only when they run' -f $byRun)) }
+    if ($parts.Count) { $lines.Add('Space: ' + ($parts -join '; ') + '.') } else { $lines.Add('Space: none of these items frees disk space.') }
+    $selMeasured = @($sel | Where-Object { $_.Rank -eq 0 })
+    if ($sel.Count -and $selMeasured.Count -and $sel.Count -ne $rows.Count) {
+        $ss = [int64]0; foreach ($r in $selMeasured) { $ss += [int64]$r.Bytes }
+        $lines.Add(('The selected ones: {0}{1} to free.' -f $(if ($selMeasured.Count -lt @($sel | Where-Object { $_.Rank -le 2 }).Count) { 'at least ' } else { '' }), (Format-FettleBytes $ss)))
+    }
+    return $lines.ToArray()
+}
+
+# The report's columns, as Copy and Save as CSV write them (1.11.0).
+$script:FettleReportColumns = @('Item', 'Id', 'Category', 'Group', 'Risk', 'Selected', 'Applies here', 'Space', 'Bytes', 'Note')
+
+# Get-FettleReportCells: One row of a report as the text of its columns ($script:FettleReportColumns).
+function Get-FettleReportCells($Row) {
+    return @($Row.Name, $Row.Id, $Row.Category, $Row.Group, $Row.Risk, $(if ($Row.Selected) { 'yes' } else { 'no' }),
+        $(if ($Row.Applies) { 'yes' } else { 'no' }), $Row.Space, $(if ($null -ne $Row.Bytes) { [string]$Row.Bytes } else { '' }), $Row.Note)
+}
+
+# ConvertTo-FettleSheetText: A cell as a spreadsheet must not read it as a formula: text that starts with =, +, -, @,
+#   a tab or a carriage return gets a ' in front (OWASP's advice for CSV injection). Names come from winapp2.ini too.
+function ConvertTo-FettleSheetText([string]$Text) {
+    if (-not $Text) { return $Text }
+    if ("=+-@`t`r".IndexOf($Text[0]) -ge 0) { return "'" + $Text }
+    return $Text
+}
+
+# ConvertTo-FettleReportCsv: A report as CSV: a header and a row per item, every field quoted (RFC 4180), text guarded
+#   against formulas (ConvertTo-FettleSheetText). The Bytes column holds plain numbers.
+function ConvertTo-FettleReportCsv($Rows) {
+    $sb = [System.Text.StringBuilder]::new()
+    $q = { param($v) '"' + ([string]$v).Replace('"', '""') + '"' }
+    [void]$sb.Append((@($script:FettleReportColumns | ForEach-Object { & $q $_ }) -join ',')).Append("`r`n")
+    foreach ($r in @($Rows)) {
+        $cells = @(Get-FettleReportCells $r)
+        $out = for ($i = 0; $i -lt $cells.Count; $i++) { & $q $(if ($script:FettleReportColumns[$i] -eq 'Bytes') { $cells[$i] } else { ConvertTo-FettleSheetText ([string]$cells[$i]) }) }
+        [void]$sb.Append((@($out) -join ',')).Append("`r`n")
+    }
+    return $sb.ToString()
+}
+
+# ConvertTo-FettleReportText: A report as text to paste: a title line, the summary, then the rows with tabs between
+#   the columns, so a spreadsheet takes them as columns. Tabs and line breaks inside a cell become spaces.
+function ConvertTo-FettleReportText([string]$Title, [string[]]$Summary, $Rows) {
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add(('Fettle {0} report: {1}, {2:yyyy-MM-dd HH:mm}' -f $script:FettleVersion, $Title, (Get-Date)))
+    foreach ($s in @($Summary)) { $lines.Add($s) }
+    $lines.Add('')
+    $lines.Add(($script:FettleReportColumns -join "`t"))
+    foreach ($r in @($Rows)) { $lines.Add((@(Get-FettleReportCells $r | ForEach-Object { ConvertTo-FettleSheetText (([string]$_) -replace "[`t`r`n]+", ' ') }) -join "`t")) }
+    return ($lines -join [Environment]::NewLine)
+}
+
+# Get-FettleReportFileName: A file name for Save as CSV: "Fettle report - <title> - <date and time>.csv", with the
+#   characters a file name cannot hold replaced.
+function Get-FettleReportFileName([string]$Title) {
+    $t = $Title
+    foreach ($c in [IO.Path]::GetInvalidFileNameChars()) { $t = $t.Replace([string]$c, '-') }
+    $t = ($t -replace '\s+', ' ').Trim()
+    if ($t.Length -gt 60) { $t = $t.Substring(0, 60).Trim() }
+    return ('Fettle report - {0} - {1:yyyyMMdd-HHmm}.csv' -f $t, (Get-Date))
+}
+
+# The most rows a report shows in the right panel; Copy and Save as CSV take every row.
+$script:FettleReportMaxRows = 200
+
+# New-FettleReportCell: A cell of the report's table in the right panel.
+function New-FettleReportCell($Grid, [int]$Row, [int]$Col, $Content, [string]$Color = 'Fe.Text', [bool]$Right = $false, [bool]$Bold = $false) {
+    $t = if ($Content -is [Windows.Controls.TextBlock]) { $Content } else { $x = [Windows.Controls.TextBlock]::new(); $x.Text = [string]$Content; $x }
+    if ($Color) { $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Color) }
+    $t.Margin = [Windows.Thickness]::new($(if ($Col -eq 0) { 0 } else { 12 }), 1, 0, 1)
+    $t.VerticalAlignment = 'Center'
+    if ($Right) { $t.HorizontalAlignment = 'Right' }
+    if ($Bold) { $t.FontWeight = 'SemiBold' }
+    [Windows.Controls.Grid]::SetRow($t, $Row); [Windows.Controls.Grid]::SetColumn($t, $Col)
+    [void]$Grid.Children.Add($t)
+}
+
+# Show-FettleReport: Shows a report on items in the right panel (1.11.0).
+#   What:    The title and where it sits in the tree, the summary (Format-FettleReportSummary), Copy and Save as CSV,
+#            and a table: each item's name (a link to its details), risk, space and whether it is selected, largest
+#            first (Get-FettleReportRows), up to $script:FettleReportMaxRows rows.
+#   In:      $Report: [pscustomobject] @{ Kind ('selection', the selected items as they are now, or 'node', a section,
+#            category, group or letter group of the tree); Title; Path, where it sits; Items, for a node }.
+function Show-FettleReport($Report) {
+    $g = $script:FettleGui
+    $g.Panel = 'report'; $g.Report = $Report
+    $items = if ($Report.Kind -eq 'selection') { @(foreach ($x in $g.Catalog.Items) { if ($g.Sel.Contains([string]$x.id)) { $x } }) } else { @($Report.Items) }
+    $rows = @(Get-FettleReportRows $items $g.Sel $g.Sizes ([bool]$g.Ctx.IsAdmin))
+    $summary = @(Format-FettleReportSummary $rows ($Report.Kind -eq 'selection'))
+    $g.ReportData = [pscustomobject]@{ Title = [string]$Report.Title; Summary = $summary; Rows = $rows }
+    $p = $g.Ui.Details
+    $p.Children.Clear()
+    [void]$p.Children.Add((New-FettleText ([string]$Report.Title) 16 'SemiBold' 'Fe.Text' '0,0,0,2'))
+    [void]$p.Children.Add((New-FettleText ([string]$Report.Path) 11 'Normal' 'Fe.Muted' '0,0,0,8'))
+    if ($Report.Kind -eq 'selection' -and $rows.Count -eq 0) {
+        [void]$p.Children.Add((New-FettleText 'Nothing is selected. Tick items in the list, or click a section, category or group to report on what it holds.'))
+        return
+    }
+    foreach ($s in $summary) { [void]$p.Children.Add((New-FettleText $s 12 'Normal' 'Fe.Text' '0,0,0,3')) }
+    $bar = [Windows.Controls.WrapPanel]::new()
+    $bar.Margin = [Windows.Thickness]::new(0, 6, 0, 4)
+    $copy = [Windows.Controls.Button]::new(); $copy.Content = 'Copy'; $copy.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
+    $copy.ToolTip = 'Copy the report as text; pasted into a spreadsheet, each column lands in its own column'
+    $copy.Add_Click({ Copy-FettleReport })
+    $save = [Windows.Controls.Button]::new(); $save.Content = 'Save as CSV...'
+    $save.ToolTip = 'Save every row of the report as a CSV file'
+    $save.Add_Click({ Save-FettleReport })
+    [void]$bar.Children.Add($copy); [void]$bar.Children.Add($save)
+    [void]$p.Children.Add($bar)
+    $g.ReportNote = New-FettleText '' 11 'Normal' 'Fe.Muted' '0,0,0,6'
+    [void]$p.Children.Add($g.ReportNote)
+    $grid = [Windows.Controls.Grid]::new()
+    foreach ($w in @('*', 'Auto', 'Auto', 'Auto')) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star) } else { [Windows.GridLength]::Auto })
+        [void]$grid.ColumnDefinitions.Add($cd)
+    }
+    $shown = @($rows | Select-Object -First $script:FettleReportMaxRows)
+    for ($i = 0; $i -le $shown.Count; $i++) {
+        $rd = [Windows.Controls.RowDefinition]::new()
+        $rd.Height = [Windows.GridLength]::Auto
+        [void]$grid.RowDefinitions.Add($rd)
+    }
+    $c = 0
+    foreach ($h in @('Item', 'Risk', 'Space', 'Selected')) { New-FettleReportCell $grid 0 $c $h 'Fe.Muted' ($c -eq 2) $true; $c++ }
+    $r = 1
+    foreach ($row in $shown) {
+        $nameTb = [Windows.Controls.TextBlock]::new()
+        $nameTb.TextWrapping = 'Wrap'
+        $link = [Windows.Documents.Hyperlink]::new()
+        [void]$link.Inlines.Add($row.Name)
+        $link.Tag = $row.Id
+        $link.ToolTip = ($row.Id + $(if ($row.Note) { ': ' + $row.Note } else { '' }))
+        $link.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $(if ($row.Applies) { 'Fe.Text' } else { 'Fe.NA' }))
+        $link.Add_Click({ param($s, $e) Show-FettleDetails ([string]$s.Tag) $true })
+        [void]$nameTb.Inlines.Add($link)
+        New-FettleReportCell $grid $r 0 $nameTb ''
+        New-FettleReportCell $grid $r 1 $row.Risk $script:RiskColors[$row.Risk]
+        New-FettleReportCell $grid $r 2 $row.Space $(if ($row.Rank -eq 0) { 'Fe.Info' } else { 'Fe.Muted' }) $true
+        New-FettleReportCell $grid $r 3 $(if ($row.Selected) { [string][char]0x2713 } else { '' }) 'Fe.Text' $false
+        $r++
+    }
+    [void]$p.Children.Add($grid)
+    if ($rows.Count -gt $shown.Count) {
+        [void]$p.Children.Add((New-FettleText ('{0} more, smaller or not measured. Copy and Save as CSV take every row.' -f ($rows.Count - $shown.Count)) 11 'Normal' 'Fe.Muted' '0,6,0,0'))
+    }
+}
+
+# Show-FettleSelectionReport: The right panel's report on the selected items (Show-FettleReport).
+function Show-FettleSelectionReport {
+    Show-FettleReport ([pscustomobject]@{ Kind = 'selection'; Title = 'Selection report'; Path = 'The items selected in the list'; Items = @() })
+}
+
+# Request-FettleReportRefresh: When the right panel shows a report, shows it again a moment later, so it follows the
+#   selection and the sizes; a burst of changes (Select all, a run) shows it once.
+function Request-FettleReportRefresh {
+    $g = $script:FettleGui
+    if (-not $g -or $g.Panel -ne 'report' -or -not $g.ReportTimer) { return }
+    $g.ReportTimer.Stop(); [void]$g.ReportTimer.Start()
+}
+
+# Copy-FettleReport: The report's Copy button: the report as text on the clipboard (ConvertTo-FettleReportText).
+function Copy-FettleReport {
+    $g = $script:FettleGui
+    $d = $g.ReportData
+    if (-not $d) { return }
+    try {
+        [Windows.Clipboard]::SetText((ConvertTo-FettleReportText $d.Title $d.Summary $d.Rows))
+        $g.ReportNote.Text = ('Copied {0}.' -f (Format-FettleCount @($d.Rows).Count 'row' 'rows'))
+    } catch { $g.ReportNote.Text = "Could not copy: $($_.Exception.Message)" }
+}
+
+# Save-FettleReport: The report's Save as CSV button: asks where, in Documents first, then writes the CSV
+#   (ConvertTo-FettleReportCsv) in UTF-8 with a byte order mark, which Excel needs to read the names right.
+function Save-FettleReport {
+    $g = $script:FettleGui
+    $d = $g.ReportData
+    if (-not $d) { return }
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Title = 'Save the report as CSV'
+    $dlg.Filter = 'CSV file (*.csv)|*.csv'
+    $dlg.FileName = Get-FettleReportFileName $d.Title
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    if ($docs -and [IO.Directory]::Exists($docs)) { $dlg.InitialDirectory = $docs }
+    if (-not $dlg.ShowDialog($g.Win)) { return }
+    try {
+        [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-FettleReportCsv $d.Rows), (New-Object System.Text.UTF8Encoding($true)))
+        $g.ReportNote.Text = ('Saved {0} to {1}' -f (Format-FettleCount @($d.Rows).Count 'row' 'rows'), $dlg.FileName)
+    } catch { $g.ReportNote.Text = "Could not save: $($_.Exception.Message)" }
+}
+
 # Set-FettleBusy: Disables the controls that start or change work while something runs, and enables Cancel.
-function Set-FettleBusy([bool]$Busy) {
+#   What:    With $Browse (Measure space, 1.11.0), the list, the selection, the filter, Max risk and the reports stay
+#            usable: a measure only reads, and its items are fixed when it starts. Settings, Re-check and the commands
+#            that run stay off, as they could change what is being measured. When it is no longer busy and the window
+#            was asked to close meanwhile, it closes (1.11.0; before, it said it would and stayed open).
+function Set-FettleBusy([bool]$Busy, [bool]$Browse = $false) {
     $g = $script:FettleGui
     $g.Busy = $Busy
-    foreach ($n in @('BtnAnalyze', 'BtnRun', 'BtnMeasure', 'BtnApplyPreset', 'BtnSelectAll', 'BtnSelectNone', 'BtnSettings', 'BtnRestore', 'BtnBugReport', 'BtnRecheck', 'CmbPreset', 'CmbRisk', 'TxtFilter', 'ChkShowAll', 'Tree')) { $g.Ui[$n].IsEnabled = -not $Busy }
+    $view = @('BtnApplyPreset', 'BtnSelectAll', 'BtnSelectNone', 'BtnReport', 'CmbPreset', 'CmbRisk', 'TxtFilter', 'ChkShowAll', 'Tree')
+    foreach ($n in @('BtnAnalyze', 'BtnRun', 'BtnMeasure', 'BtnSettings', 'BtnRestore', 'BtnBugReport', 'BtnRecheck') + $view) {
+        $g.Ui[$n].IsEnabled = (-not $Busy) -or ($Browse -and $view -contains $n)
+    }
     $g.Ui.BtnCancel.IsEnabled = $Busy
+    if (-not $Busy -and $g.CloseWanted) { [void]$g.Win.Dispatcher.BeginInvoke([Action] { $script:FettleGui.Win.Close() }) }
 }
 
 # Format-FettleOnOff: 'on' or 'off', for the Settings tooltip.
@@ -11495,6 +11952,7 @@ function Format-FettleSettingsSummary($Ctx) {
         ('Delete files in use at restart: {0}' -f (Format-FettleOnOff $Ctx.DeleteAtRestart))
         ('Keep files newer than: {0} hours' -f $Ctx.AgeHours)
         ('Remove apps for: {0}' -f $script:ScopeChoices[[string]$Ctx.AppxScope])
+        ('Measure space when Fettle opens: {0}' -f (Format-FettleOnOff ([bool]($script:FettleGui -and $script:FettleGui.MeasureOnOpen))))
         ('Community rules (winapp2.ini): {0}' -f $(if ($script:FettleGui -and $script:FettleGui.Winapp2) { 'shown' } else { 'hidden' }))
         ('Theme: {0}' -f (Format-FettleThemeLabel))
     )
@@ -11511,8 +11969,9 @@ function Update-FettleSettingsTip {
 #   Out:     [pscustomobject] @{ Win; Ui; Busy; Downloaded } with every control of $script:FettleSettingsNames; Busy is
 #            set while a download runs, Downloaded once one succeeded.
 #   What:    Delete at restart cannot be ticked without administrator rights, as before 1.9.0. The winapp2 box shows
-#            whether the window lists the community rules now; $Winapp2Shown says so.
-function New-FettleSettingsWindow($Ctx, [bool]$Winapp2Shown = $false) {
+#            whether the window lists the community rules now; $Winapp2Shown says so. $MeasureOnOpen ticks Measure
+#            space when Fettle opens (1.11.0).
+function New-FettleSettingsWindow($Ctx, [bool]$Winapp2Shown = $false, [bool]$MeasureOnOpen = $true) {
     $w = New-FettleWindow $script:FettleSettingsXaml
     $ui = @{}
     foreach ($n in $script:FettleSettingsNames) {
@@ -11531,6 +11990,7 @@ function New-FettleSettingsWindow($Ctx, [bool]$Winapp2Shown = $false) {
     $ui.ChkRestartDelete.IsChecked = ([bool]$Ctx.DeleteAtRestart -and $Ctx.IsAdmin)
     if (-not $Ctx.IsAdmin) { $ui.ChkRestartDelete.IsEnabled = $false }
     $ui.ChkWinapp2.IsChecked = $Winapp2Shown
+    $ui.ChkMeasureOnOpen.IsChecked = $MeasureOnOpen
     $ui.TxtWinapp2State.Text = Format-FettleWinapp2State $script:FettleWinapp2Cli
     [void]$ui.CmbTheme.Items.Add('Follow Windows (light or dark)')
     foreach ($n in @(Get-FettleThemeChoices)) { [void]$ui.CmbTheme.Items.Add($n) }
@@ -11589,8 +12049,8 @@ function Save-FettleSettingsWindow($Dlg, $Ctx) {
 # Show-FettleSettings: The Settings button: the options for the next Analyze or Run, and the theme, over the window.
 #   What:    A theme picked in the list shows at once on both windows; Cancel puts the old one back. OK copies the
 #            options to $Ctx (Save-FettleSettingsWindow), shows or hides the community rules (Set-FettleGuiWinapp2),
-#            clears the sizes measured when the file age changed, and remembers a new theme, or a changed winapp2
-#            box, in settings.json. The dialog does not close while a
+#            clears the sizes measured when the file age changed, and remembers a new theme, a changed winapp2 box or
+#            a changed Measure space when Fettle opens (1.11.0) in settings.json. The dialog does not close while a
 #            download runs.
 function Show-FettleSettings {
     $g = $script:FettleGui
@@ -11598,7 +12058,8 @@ function Show-FettleSettings {
     $was = $script:FettleThemeRequested
     $w2Was = [bool]$g.Winapp2
     $ageWas = $g.Ctx.AgeHours
-    $script:FettleSettingsDlg = New-FettleSettingsWindow $g.Ctx $w2Was
+    $measureWas = [bool]$g.MeasureOnOpen
+    $script:FettleSettingsDlg = New-FettleSettingsWindow $g.Ctx $w2Was $measureWas
     $dlg = $script:FettleSettingsDlg
     $dlg.Win.Owner = $g.Win
     $dlg.Ui.BtnWinapp2Download.Add_Click({ Invoke-FettleSettingsDownload })
@@ -11609,10 +12070,11 @@ function Show-FettleSettings {
             Set-FettleThemeRequest $pick @($script:FettleGui.Win, $script:FettleSettingsDlg.Win)
         })
     $dlg.Ui.BtnSettingsOk.Add_Click({ if (Save-FettleSettingsWindow $script:FettleSettingsDlg $script:FettleGui.Ctx) { $script:FettleSettingsDlg.Win.DialogResult = $true } })
-    $ok = $false; $w2Want = $w2Was; $w2New = $false
-    try { $ok = [bool]$dlg.Win.ShowDialog(); $w2Want = [bool]$dlg.Ui.ChkWinapp2.IsChecked; $w2New = [bool]$dlg.Downloaded }
+    $ok = $false; $w2Want = $w2Was; $w2New = $false; $measureWant = $measureWas
+    try { $ok = [bool]$dlg.Win.ShowDialog(); $w2Want = [bool]$dlg.Ui.ChkWinapp2.IsChecked; $w2New = [bool]$dlg.Downloaded; $measureWant = [bool]$dlg.Ui.ChkMeasureOnOpen.IsChecked }
     finally { $script:FettleSettingsDlg = $null }
     if ($ok) {
+        $g.MeasureOnOpen = $measureWant
         $note = 'Settings saved for the next Analyze or Run.'
         $w2Note = Set-FettleGuiWinapp2 $w2Want $w2New
         if ($w2Note) { $note = $w2Note }
@@ -11622,9 +12084,9 @@ function Show-FettleSettings {
             Update-FettleTree
             $note += ' The file age changed, so the sizes measured before are cleared: Measure space measures again.'
         }
-        if ($script:FettleThemeRequested -ne $was -or $w2Want -ne $w2Was) {
-            $err = Save-FettleSettings $script:FettleThemeRequested ([bool]$g.Winapp2)
-            if ($err) { $note += " The theme and the community rules choice could not be remembered: $err" }
+        if ($script:FettleThemeRequested -ne $was -or $w2Want -ne $w2Was -or $measureWant -ne $measureWas) {
+            $err = Save-FettleSettings -Theme $script:FettleThemeRequested -Winapp2 ([bool]$g.Winapp2) -MeasureOnOpen $measureWant
+            if ($err) { $note += " The theme, the community rules choice and Measure space when Fettle opens could not be remembered: $err" }
         }
         $g.Ui.TxtStatus.Text = $note
     }
@@ -11755,10 +12217,12 @@ function Show-FettleMessage([string]$Text, [string]$Buttons = 'OK', [string]$Ico
 #        items that need elevation, policy items on a managed PC and whether a restore point will be made; then,
 #        for items that destroy forensic artifacts, Yes includes them, No skips just those, Cancel stops.
 #     2. Detection again for the selected items (with the slow Features on Demand list when an item needs it).
-#     3. Invoke-FettleRun; then the sizes it found (Save-FettleGuiSizes), the status line, the selected item's
-#        details, and a message about programs to reopen and files queued for the next restart.
+#     3. Invoke-FettleRun; then the sizes it found (Save-FettleGuiSizes), the status line, the right panel
+#        (Update-FettlePanel), and a message about programs to reopen and files queued for the next restart.
+#   With $Measure (Measure space, 1.11.0) the list stays usable while it runs (Set-FettleBusy), the run folder ends in
+#   -measure, and the rows it measured show their usual status again afterwards (Reset-FettleRowStatus).
 #   Errors are shown in a message box, with the known fix when there is one.
-function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$Title = '') {
+function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$Title = '', [bool]$Measure = $false) {
     $g = $script:FettleGui
     if ($g.Busy) { return }
     $items = @($(if ($null -ne $Only) { $Only } else { Get-FettleOrderedItems $g.Catalog $g.Sel }))
@@ -11791,20 +12255,21 @@ function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$T
         }
     }
     $g.LockApproved.Clear()
-    Set-FettleBusy $true
+    Set-FettleBusy $true ($Measure -and $Analyze)
+    if ($Measure) { $g.ProgressPrefix = 'Measuring space: ' }
     try {
         $g.Ui.TxtStatus.Text = 'Checking what is installed...'
         $slow = @($items | Where-Object { @($_.detect | Where-Object { $_ -and $_.type -eq 'capability' }).Count -gt 0 -or @($_.actions | Where-Object { $_.type -eq 'capability' }).Count -gt 0 }).Count -gt 0
         Update-FettleDetection $g.Ctx $items -IncludeSlow:$slow
-        $report = Invoke-FettleRun -Ctx $g.Ctx -Catalog $g.Catalog -Items $items -Analyze $Analyze
+        $report = Invoke-FettleRun -Ctx $g.Ctx -Catalog $g.Catalog -Items $items -Analyze $Analyze -Measure ($Measure -and $Analyze)
         $g.LastReport = $report
         Save-FettleGuiSizes $report $items $Analyze
+        if ($Measure) { Reset-FettleRowStatus $items }
         Update-FettleSizes
         $fixable = @($report.items | Where-Object { $_.fix }).Count
         $g.Ui.TxtStatus.Text = ("{0} finished: {1} item(s), {2} {3}.{4} Report: {5}" -f $(if ($Title) { $Title } elseif ($Analyze) { 'Analyze' } else { 'Run' }), @($report.items).Count, (Format-FettleBytes $report.bytes), $(if ($Analyze) { 'to free' } else { 'freed' }),
             $(if ($fixable) { " $fixable item(s) have a known fix: select one to read it." } else { '' }), $g.Ctx.RunDir)
-        $sel = $g.Ui.Tree.SelectedItem
-        if ($sel -and $sel.Tag -is [string]) { Show-FettleDetails $sel.Tag }
+        Update-FettlePanel
         $after = New-Object System.Collections.Generic.List[string]
         $reopen = @(@($report.reopenYourself) | Where-Object { $_ })
         if ($reopen.Count) { $after.Add("Fettle closed these programs to delete files they had open. Open them again if you need them:`n" + (($reopen | ForEach-Object { '- ' + $_ }) -join "`n")) }
@@ -11814,23 +12279,50 @@ function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$T
         Write-FettleLog $g.Ctx ("run failed: " + $_.Exception.Message) 'ERROR'
         [void](Show-FettleMessage ("The run stopped with an error:`n`n" + (Format-FettleErrorWithFix $_.Exception.Message) + "`n`nReport a bug... packages the details.") 'OK' 'Error')
     } finally {
+        $g.ProgressPrefix = ''
         Set-FettleBusy $false
         $g.Ui.Progress.Value = 0
     }
 }
 
-# Invoke-FettleGuiMeasure: The "Measure space" button (1.10.0): Analyze, without changing the selection, of every item
-#   the tree shows (it applies to this PC and is within Max risk and the filter) whose size Fettle can measure
-#   (Test-FettleSizable).
-#   What:    The sizes then show on the sections, categories and groups, and the selection's total in the bottom bar.
-#            Like Analyze, it changes nothing and keeps its log and report in a run folder.
-function Invoke-FettleGuiMeasure {
+# Reset-FettleRowStatus: After Measure space (1.11.0), the rows of the items it measured show their usual status again
+#   (Get-FettleRowStatusText), not "done: 12 files, 3 MB", which reads as if they had run. Their size shows beside
+#   their name, and the details pane keeps the result.
+function Reset-FettleRowStatus($Items) {
+    $g = $script:FettleGui
+    foreach ($it in @($Items)) {
+        $id = [string]$it.id
+        if ($g.LastStatus) { $g.LastStatus.Remove($id) }
+        $tb = $g.ItemStatus[$id]
+        if ($tb) { Set-FettleItemStatusText $tb (Get-FettleRowStatusText $it) ''; $tb.ToolTip = $null }
+    }
+}
+
+# Update-FettlePanel: Shows the right panel again with what it shows (1.11.0): the report, or the item's details, after
+#   a run or a measure changed them.
+function Update-FettlePanel {
+    $g = $script:FettleGui
+    if ($g.Panel -eq 'report' -and $g.Report) { Show-FettleReport $g.Report }
+    elseif ($g.Panel -eq 'item' -and $g.PanelItem) { Show-FettleDetails $g.PanelItem ([bool]$g.PanelBack) }
+}
+
+# Invoke-FettleGuiMeasure: The "Measure space" button (1.10.0), and the measure when the window opens (1.11.0):
+#   Analyze, without changing the selection, of every item the tree shows (it applies to this PC and is within Max
+#   risk and the filter) whose size Fettle can measure (Test-FettleSizable).
+#   What:    The sizes then show on the sections, categories, groups and items, in the reports and in the selection's
+#            total in the bottom bar. Like Analyze, it changes nothing and keeps its log and report in a run folder,
+#            which ends in -measure. $Auto, the measure when the window opens, says nothing when there is nothing to
+#            measure.
+function Invoke-FettleGuiMeasure([bool]$Auto = $false) {
     $g = $script:FettleGui
     if ($g.Busy) { return }
     $shownSet = [System.Collections.Generic.HashSet[string]]::new([string[]]@($g.ShownIds), [StringComparer]::OrdinalIgnoreCase)
     $items = @(Get-FettleOrderedItems $g.Catalog $shownSet | Where-Object { Test-FettleSizable $_ })
-    if ($items.Count -eq 0) { [void](Show-FettleMessage 'Nothing the list shows can be measured. Raise Max risk or clear the filter, then try again.'); return }
-    Invoke-FettleGuiRun $true $items 'Measure space'
+    if ($items.Count -eq 0) {
+        if (-not $Auto) { [void](Show-FettleMessage 'Nothing the list shows can be measured. Raise Max risk or clear the filter, then try again.') }
+        return
+    }
+    Invoke-FettleGuiRun $true $items 'Measure space' $true
 }
 
 # Invoke-FettleGuiRestore: The "Undo a previous run..." button: picks a journal.json, confirms, and runs
@@ -11883,8 +12375,10 @@ function Invoke-FettleGuiBugReport {
 #        OnConfirmClose (asks once per program per run, by image path).
 #     3. Fills presets and risk levels, the header line and the Settings tooltip, shows the banner, wires every button.
 #        The theme comes from $script:FettleThemeRequested (-Theme, or settings.json), set before the call.
-#     4. Once the window has rendered, runs detection and selects the Safe preset's items that apply.
-#   Closing the window during a run cancels the run and waits for the current step.
+#     4. Once the window has rendered, runs detection, selects the Safe preset's items that apply and shows their
+#        report in the right panel; then, unless Settings turned it off, measures what each item would free
+#        (Invoke-FettleGuiMeasure, 1.11.0) while the list stays usable.
+#   Closing the window during a run cancels the run, waits for the current step, then closes.
 function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
     Initialize-FettleTheme $script:FettleThemeRequested
@@ -11902,6 +12396,10 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         ShownIds = [string[]]@(); LastStatus = @{}; Building = $false; Winapp2 = $null; FilterTimer = $null; Enabled = $null
         Sizes = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
         LockApproved = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
+        # 1.11.0: item rows' sizes; what the right panel shows ('item' or 'report') and the report's data; whether to
+        # measure when the window opens; the status line's prefix during a measure; a close asked for while busy.
+        ItemSize = @{}; Panel = ''; PanelItem = ''; PanelBack = $false; Report = $null; ReportData = $null; ReportNote = $null
+        ReportTimer = $null; MeasureOnOpen = [bool](Read-FettleSettings).MeasureOnOpen; ProgressPrefix = ''; CloseWanted = $false
     }
     $Ctx.Pump = { $script:FettleGui.Win.Dispatcher.Invoke([Action] {}, [Windows.Threading.DispatcherPriority]::Background) }
     $Ctx.OnLog = {
@@ -11917,7 +12415,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         $t = $script:FettleGui.ItemStatus[$id]
         if ($t) { Set-FettleItemStatusText $t $text $state }
     }
-    $Ctx.OnProgress = { param($pct, $label) $script:FettleGui.Ui.Progress.Value = $pct; $script:FettleGui.Ui.TxtStatus.Text = $label }
+    $Ctx.OnProgress = { param($pct, $label) $script:FettleGui.Ui.Progress.Value = $pct; $script:FettleGui.Ui.TxtStatus.Text = $script:FettleGui.ProgressPrefix + $label }
     # Before programs holding files are asked to close. A program you agreed to close once in this run is not asked
     # about again (by image path).
     $Ctx.OnConfirmClose = {
@@ -11952,7 +12450,29 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     if ($pending) { $banner.Add("Windows is waiting for a restart ($pending): DISM and optional-feature items may fail until it restarts.") }
     if ($banner.Count) { $ui.BannerText.Text = ($banner -join '  '); $ui.Banner.Visibility = 'Visible' }
 
-    $ui.Tree.Add_SelectedItemChanged({ param($s, $e) $node = $e.NewValue; if ($node -and $node.Tag -is [string]) { Show-FettleDetails $node.Tag } })
+    # An item shows its details; a section, category, group or letter group a report on its items (1.11.0).
+    $ui.Tree.Add_SelectedItemChanged({
+            param($s, $e)
+            $node = $e.NewValue
+            if (-not $node) { return }
+            if ($node.Tag -is [string]) { Show-FettleDetails $node.Tag; return }
+            $st = $node.Tag
+            if (-not $st -or -not $st.PSObject.Properties['Items']) { return }
+            $path = @($st.Path)
+            $title = if ($st.Kind -eq 'items' -and $path.Count -ge 2) { '{0}: {1}' -f $path[-2], $path[-1] } else { [string]$path[-1] }
+            $sub = if ($path.Count -gt 1) { $path -join '  >  ' } elseif ($st.Kind -eq 'section') { 'A section of the list' } else { 'A category of the list' }
+            Show-FettleReport ([pscustomobject]@{ Kind = 'node'; Title = $title; Path = $sub; Items = @($st.Items) })
+        })
+    # A report follows the selection and the sizes a moment after they change (Request-FettleReportRefresh).
+    $script:FettleGui.ReportTimer = [Windows.Threading.DispatcherTimer]::new()
+    $script:FettleGui.ReportTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $script:FettleGui.ReportTimer.Add_Tick({ $script:FettleGui.ReportTimer.Stop(); if ($script:FettleGui.Panel -eq 'report') { Show-FettleReport $script:FettleGui.Report } })
+    $ui.BtnReport.Add_Click({
+            # The tree's selection is cleared, so clicking the item or group shown before shows it again.
+            $sel = $script:FettleGui.Ui.Tree.SelectedItem
+            if ($sel -is [Windows.Controls.TreeViewItem]) { $sel.IsSelected = $false }
+            Show-FettleSelectionReport
+        })
     # The tree is rebuilt a moment after typing stops, not at every key: with the community rules shown it holds
     # thousands of items.
     $script:FettleGui.FilterTimer = [Windows.Threading.DispatcherTimer]::new()
@@ -12014,10 +12534,12 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     })
     $win.Add_Closing({
         param($s, $e)
-        if ($script:FettleGui.Busy) { $e.Cancel = $true; $script:FettleGui.Ctx.Cancel = $true; $script:FettleGui.Ui.TxtStatus.Text = 'Cancelling; the window closes when the current step ends.' }
+        # Set-FettleBusy closes the window once the work stops (1.11.0).
+        if ($script:FettleGui.Busy) { $e.Cancel = $true; $script:FettleGui.Ctx.Cancel = $true; $script:FettleGui.CloseWanted = $true; $script:FettleGui.Ui.TxtStatus.Text = 'Cancelling; the window closes when the current step ends.' }
     })
     $win.Add_ContentRendered({
         $g = $script:FettleGui
+        $ready = $false
         Set-FettleBusy $true
         try {
             $g.Ui.TxtStatus.Text = 'Checking what is installed...'
@@ -12036,8 +12558,17 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
             Update-FettleTree
             Update-FettleSettingsTip
             $g.Ui.TxtStatus.Text = ("Ready. {0} on build {1} ({2}). Safe cleanup items are pre-selected." -f $g.Ctx.ProductName, $g.Ctx.BuildText, $g.Ctx.EditionID) + $w2Note
+            # The right panel starts with the selection's report (1.11.0).
+            Show-FettleSelectionReport
+            $ready = $true
         } catch { $g.Ui.TxtStatus.Text = "Detection failed: $($_.Exception.Message)" }
         finally { Set-FettleBusy $false }
+        # 1.11.0: then what each item would free, unless Settings turned it off; the list stays usable meanwhile.
+        if ($ready -and $g.MeasureOnOpen -and -not $g.CloseWanted) {
+            $readyText = $g.Ui.TxtStatus.Text
+            Invoke-FettleGuiMeasure $true
+            if ($g.Ui.TxtStatus.Text -ne $readyText) { $g.Ui.TxtStatus.Text = $readyText + ' ' + $g.Ui.TxtStatus.Text }
+        }
     })
     [void]$win.ShowDialog()
 }
@@ -12630,6 +13161,11 @@ function Invoke-FettleSelfTest {
         Assert-That ((Save-FettleSettings 'Auto' $true $setW2) -eq '' -and (Read-FettleSettings $setW2).Winapp2) 'winapp2 shown is remembered in settings.json'
         [IO.File]::WriteAllText($setW2, '{"schema":"fettle.settings/1","theme":"Auto","winapp2":"yes"}')
         Assert-That (-not (Read-FettleSettings $setW2).Winapp2) 'only the JSON value true shows winapp2'
+        # 1.11.0: Measure space when Fettle opens is on unless settings.json says false.
+        Assert-That ((Read-FettleSettings $setW2).MeasureOnOpen) 'a settings.json without measureOnOpen measures when the window opens'
+        Assert-That ((Save-FettleSettings -Theme 'Auto' -Winapp2 $true -Path $setW2 -MeasureOnOpen $false) -eq '' -and -not (Read-FettleSettings $setW2).MeasureOnOpen -and (Read-FettleSettings $setW2).Winapp2) 'Measure space when Fettle opens, turned off, is remembered with the rest'
+        [IO.File]::WriteAllText($setW2, '{"measureOnOpen":"no"}')
+        Assert-That ((Read-FettleSettings $setW2).MeasureOnOpen) 'only the JSON value false turns off the measure when the window opens'
         $good = Join-Path $w2dir 'good.ini'
         [IO.File]::WriteAllText($good, (@('; Version: 261121', '; # of entries: 2', '', '[A *]', 'FileKey1=%Temp%\A|*.tmp', '', '[B *]', 'FileKey1=%Temp%\B|*.tmp') -join "`r`n"), [Text.Encoding]::UTF8)
         $gi = Test-FettleWinapp2File $good
@@ -12689,10 +13225,11 @@ function Invoke-FettleSelfTest {
     # --- 6. Bug-report helpers on a scratch folder ----------------------------------------------------
     $bugRoot = New-TempDir 'fettle-bugtest-'
     try {
-        foreach ($n in @('20261101-101010-run', '20261102-101010-analyze', '20261103-101010-run-2', 'notarun', '20261104-101010-run')) { [void][IO.Directory]::CreateDirectory((Join-Path $bugRoot $n)) }
-        foreach ($n in @('20261101-101010-run', '20261102-101010-analyze', '20261103-101010-run-2', 'notarun')) { [IO.File]::WriteAllText((Join-Path (Join-Path $bugRoot $n) 'fettle.log'), 'x') }
+        # 1.11.0: the window's Measure space writes -measure folders, newer here than the rest; they are passed over.
+        foreach ($n in @('20261101-101010-run', '20261102-101010-analyze', '20261103-101010-run-2', 'notarun', '20261104-101010-run', '20261105-101010-measure')) { [void][IO.Directory]::CreateDirectory((Join-Path $bugRoot $n)) }
+        foreach ($n in @('20261101-101010-run', '20261102-101010-analyze', '20261103-101010-run-2', 'notarun', '20261105-101010-measure')) { [IO.File]::WriteAllText((Join-Path (Join-Path $bugRoot $n) 'fettle.log'), 'x') }
         $found = @(Find-FettleRunFolder $bugRoot)
-        Assert-That ($found.Count -eq 3 -and [IO.Path]::GetFileName($found[0]) -eq '20261103-101010-run-2') "newest run folder with a log wins ($((@($found) | ForEach-Object { [IO.Path]::GetFileName($_) }) -join ', '))"
+        Assert-That ($found.Count -eq 3 -and [IO.Path]::GetFileName($found[0]) -eq '20261103-101010-run-2') "newest run folder with a log wins, and a measure is not a run ($((@($found) | ForEach-Object { [IO.Path]::GetFileName($_) }) -join ', '))"
         $big = Join-Path $bugRoot 'big.log'
         [IO.File]::WriteAllText($big, ((1..2000 | ForEach-Object { "line $_" }) -join "`n"))
         $tail = Read-FettleTextTail $big 200
@@ -13144,6 +13681,44 @@ function Invoke-FettleSelfTest {
             [void]$szSel.Remove('z.files')
             Assert-That ((Format-FettleSpaceSummary (Get-FettleSpaceSummary $szItems $szSel @{}))[0] -eq '') 'a selection that frees no space shows no total'
 
+            # 1.11.0: the right panel's reports. The measured items come first, largest first; then those not measured
+            # yet, those only a run measures, and those that free no disk space. Then the summary, the CSV, the text to
+            # paste, the file name, and what the details pane says about an item's space.
+            $rpMk = { param($id, $name, $perf, $type, $on, $admin) [pscustomobject]@{ id = $id; name = $name; category = 'C'; group = 'G'; risk = 'safe'; admin = [bool]$admin; applicable = [bool]$on; detected = 'present'; perf = $perf; actions = @([pscustomobject]@{ type = $type; name = '' }) } }
+            $rpItems = @(
+                (& $rpMk 'r.small' 'Small "temp"' 'space' 'files' $true $false), (& $rpMk 'r.app' 'App' 'space' 'appx' $true $false),
+                (& $rpMk 'r.big' '=Big' 'space' 'files' $true $false), (& $rpMk 'r.new' 'New' 'space' 'files' $true $false),
+                (& $rpMk 'r.reg' 'Reg' 'none' 'regvalue' $true $false), (& $rpMk 'r.off' 'Off' 'space' 'files' $false $false),
+                (& $rpMk 'r.adm' 'Adm' 'space' 'files' $true $true)
+            )
+            $rpSel = [System.Collections.Generic.HashSet[string]]::new([string[]]@('r.small', 'r.app'), [StringComparer]::OrdinalIgnoreCase)
+            $rpSizes = @{ 'r.small' = [int64]2KB; 'r.big' = [int64]3GB }
+            $rpRows = @(Get-FettleReportRows $rpItems $rpSel $rpSizes $false)
+            $rpOrder = (@($rpRows | ForEach-Object { $_.Id }) -join ',')
+            Assert-That ($rpOrder -eq 'r.big,r.small,r.new,r.off,r.adm,r.app,r.reg') "a report lists the measured items largest first, then the rest by kind ($rpOrder)"
+            Assert-That ($rpRows[0].Space -eq (Format-FettleBytes 3GB) -and $rpRows[2].Space -eq 'not measured' -and $rpRows[3].Space -eq '' -and -not $rpRows[3].Applies -and $rpRows[4].Space -eq 'needs administrator' -and $rpRows[5].Space -eq 'when it runs' -and $rpRows[6].Space -eq '') 'each row says its size, or why it has none'
+            Assert-That ($rpRows[1].Selected -and $rpRows[5].Selected -and -not $rpRows[0].Selected -and $rpRows[3].Note -and $rpRows[4].Note -eq 'needs administrator') 'each row says whether it is selected, and why it does not apply or cannot run'
+            $rpSum = @(Format-FettleReportSummary $rpRows)
+            Assert-That ($rpSum[0] -eq '7 items, 6 of them apply to this PC; 2 selected.') "the summary counts the items ($($rpSum[0]))"
+            Assert-That ($rpSum[1] -eq ('Space: {0} to free, measured on 2 items; 1 not measured yet; 1 measured only when Fettle runs as administrator; 1 free space Fettle counts only when they run.' -f (Format-FettleBytes (3GB + 2KB)))) "the summary adds up the space ($($rpSum[1]))"
+            $rpAll = { param($rows, [bool]$selection) @(Format-FettleReportSummary $rows $selection)[0] }
+            $rpAllGot = @((& $rpAll @($rpRows[0], $rpRows[2]) $false), (& $rpAll @($rpRows[3]) $false), (& $rpAll @($rpRows[1], $rpRows[5]) $false), (& $rpAll @($rpRows[1], $rpRows[5]) $true), (& $rpAll @() $false))
+            Assert-That (($rpAllGot -join '|') -eq '2 items, all apply to this PC; none selected.|1 item, it does not apply to this PC; none selected.|2 items, all apply to this PC; all selected.|2 items, all apply to this PC.|No items.') "the summary says all or none rather than repeating the count, and a selection report does not count the selected ($($rpAllGot -join ' | '))"
+            Assert-That ($rpSum[2] -eq ('The selected ones: at least {0} to free.' -f (Format-FettleBytes 2KB))) "the summary gives the selected ones' total, a floor while one is not measured ($($rpSum[2]))"
+            Assert-That (@(Format-FettleReportSummary @($rpRows[6]))[1] -eq 'Space: none of these items frees disk space.') 'a report on items that free no space says so'
+            $rpCsv = @((ConvertTo-FettleReportCsv $rpRows) -split "`r`n")
+            Assert-That ($rpCsv.Count -eq 9 -and $rpCsv[0] -eq '"Item","Id","Category","Group","Risk","Selected","Applies here","Space","Bytes","Note"' -and $rpCsv[8] -eq '') "the CSV has a header and a row per item ($($rpCsv.Count) lines)"
+            Assert-That ($rpCsv[1] -eq ('"''=Big","r.big","C","G","safe","no","yes","{0}","{1}",""' -f (Format-FettleBytes 3GB), [int64]3GB)) "a name that starts with = is not a formula, and the bytes are a plain number ($($rpCsv[1]))"
+            Assert-That ($rpCsv[2].StartsWith('"Small ""temp""","r.small"')) "a quote in a cell is doubled ($($rpCsv[2]))"
+            Assert-That ((ConvertTo-FettleSheetText '-1') -eq "'-1" -and (ConvertTo-FettleSheetText '@x') -eq "'@x" -and (ConvertTo-FettleSheetText "`tx") -eq "'`tx" -and (ConvertTo-FettleSheetText 'ok') -eq 'ok' -and (ConvertTo-FettleSheetText '') -eq '') 'cells that start like a formula get a quote in front'
+            $rpText = @((ConvertTo-FettleReportText 'T' @('one', 'two') $rpRows) -split [Environment]::NewLine)
+            Assert-That ($rpText[0].StartsWith(('Fettle {0} report: T, ' -f $script:FettleVersion)) -and $rpText[1] -eq 'one' -and $rpText[3] -eq '' -and $rpText[4] -eq ($script:FettleReportColumns -join "`t") -and $rpText[5].StartsWith("'=Big`tr.big`t") -and $rpText.Count -eq 12) 'Copy gives a title, the summary and tab-separated rows'
+            $rpFile = Get-FettleReportFileName 'File cleanup  >  System: "x"'
+            Assert-That ($rpFile -like 'Fettle report - File cleanup - System- -x- - *.csv' -and $rpFile.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -lt 0) "the CSV's file name holds no character a file name cannot ($rpFile)"
+            Assert-That ((Format-FettleItemSpace $rpItems[2] $rpSizes ([pscustomobject]@{ files = 12 }) $false) -eq ('Space: {0} to free in 12 files, as last measured.' -f (Format-FettleBytes 3GB)) -and (Format-FettleItemSpace $rpItems[2] @{ 'r.big' = [int64]0 } $null $false) -eq 'Space: nothing to free, as last measured.') 'the details pane gives a measured size, with the files counted'
+            Assert-That ((Format-FettleItemSpace $rpItems[3] $rpSizes $null $false) -like 'Space: not measured yet.*' -and (Format-FettleItemSpace $rpItems[6] $rpSizes $null $false) -like '*only when Fettle runs as administrator*' -and (Format-FettleItemSpace $rpItems[6] $rpSizes $null $true) -like 'Space: not measured yet.*') 'an item not measured yet says how it will be'
+            Assert-That ((Format-FettleItemSpace $rpItems[1] $rpSizes $null $false) -like '*cannot measure this beforehand*' -and (Format-FettleItemSpace $rpItems[4] $rpSizes $null $false) -eq '' -and (Format-FettleItemSpace $rpItems[5] $rpSizes $null $false) -eq '') 'an app says a run measures it; a registry item and one that does not apply say nothing'
+
             # 1.9.0: a DetectFile with a character no path may hold names nothing, rather than an error (winapp2.ini has
             # had one: a | in place of a \), and the token map is built once per user and folders, not per path.
             Assert-That (-not (Test-FettleDetect $ctx ([pscustomobject]@{ type = 'path'; path = '%WINDIR%|SIGVERIF.TXT' }))) 'a detect path with a character no path may hold is not there, rather than an error'
@@ -13220,6 +13795,11 @@ function Invoke-FettleSelfTest {
                 $sDlg.Ui.TxtAge.Text = '87601'
                 Assert-That (-not (Save-FettleSettingsWindow $sDlg $sCtx)) 'a file age above 87600 hours is refused, as -AgeHours refuses it'
                 $sDlg.Win.Close()
+                # 1.11.0: Measure space when Fettle opens is ticked as settings.json has it.
+                $mDlgOn = New-FettleSettingsWindow $sCtx
+                $mDlgOff = New-FettleSettingsWindow $sCtx $false $false
+                Assert-That ($mDlgOn.Ui.ChkMeasureOnOpen.IsChecked -eq $true -and $mDlgOff.Ui.ChkMeasureOnOpen.IsChecked -eq $false) 'Settings ticks Measure space when Fettle opens as it is remembered'
+                $mDlgOn.Win.Close(); $mDlgOff.Win.Close()
 
                 # 1.8.2: the tree's checkboxes answer a UI Automation Toggle, a screen reader's default action, which
                 # raises Checked and Unchecked but not Click. Two made-up items under one group header.
@@ -13291,7 +13871,7 @@ function Invoke-FettleSelfTest {
                     $zMk = { param($id, $perf, $type, $name) [pscustomobject]@{ id = $id; name = $id; risk = 'safe'; admin = $false; flags = @(); applicable = $true; detected = 'present'; perf = $perf; actions = @([pscustomobject]@{ type = $type; name = $name }) } }
                     $zItems = @((& $zMk 'selftest.za' 'space' 'files' ''), (& $zMk 'selftest.zb' 'none' 'handler' 'Chromium'), (& $zMk 'selftest.zc' 'space' 'appx' 'X'))
                     $script:FettleGui = [pscustomobject]@{
-                        Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ShownIds = [string[]]@()
+                        Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ItemSize = @{}; LastStatus = @{}; ShownIds = [string[]]@()
                         Ui = @{ TxtSelCount = (New-Object Windows.Controls.TextBlock); TxtSpace = (New-Object Windows.Controls.TextBlock) }
                         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
                         GroupChecks = ([System.Collections.Generic.List[object]]::new()); Sizes = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
@@ -13308,14 +13888,48 @@ function Invoke-FettleSelfTest {
                     Assert-That ($zSize.Text -eq (Format-FettleBytes (1GB + 512MB)) -and $zSpace.Text -eq ('{0} to free' -f (Format-FettleBytes 1GB))) "a header adds up the items under it ($($zSize.Text)), the total the selected ones ($($zSpace.Text))"
                     Set-FettleSelectedMany ([string[]]@('selftest.zc')) $true
                     Assert-That ($zSpace.Text -eq ('At least {0} to free' -f (Format-FettleBytes 1GB)) -and $script:FettleGui.Ui.TxtSelCount.Text -eq '2 selected') "with an app selected too, the total is a floor ($($zSpace.Text))"
+                    # 1.11.0: an item row shows its size beside its name, as the headers do, not in its status.
                     [void](New-FettleItemNode $zItems[1])
-                    Assert-That ($script:FettleGui.ItemStatus['selftest.zb'].Text -eq ('{0} to free, as last measured' -f (Format-FettleBytes 512MB))) 'an item row built after a measure shows its size'
+                    $zbSize = $script:FettleGui.ItemSize['selftest.zb']
+                    Assert-That ($zbSize.Text -eq (Format-FettleBytes 512MB) -and $script:FettleGui.ItemStatus['selftest.zb'].Text -eq '') "an item row built after a measure shows its size beside its name ($($zbSize.Text))"
                     Save-FettleGuiSizes (& $zRep 'done' 'skipped' 'done') $zItems $false
                     Update-FettleSizes
                     Assert-That (-not $script:FettleGui.Sizes.ContainsKey('selftest.za') -and $script:FettleGui.Sizes.ContainsKey('selftest.zb') -and $zSize.Text -eq (Format-FettleBytes 512MB)) 'a run forgets the sizes of the items that ran, and keeps those it skipped'
                     Save-FettleGuiSizes (& $zRep 'done' 'failed' 'done') $zItems $true
                     Update-FettleSizes
                     Assert-That ($script:FettleGui.Sizes.ContainsKey('selftest.za') -and -not $script:FettleGui.Sizes.ContainsKey('selftest.zb') -and $zSize.Text -eq (Format-FettleBytes 1GB)) 'an Analyze that failed on an item forgets its size'
+                    Assert-That ($zbSize.Text -eq '') 'an item row forgets its size with it'
+                    # 1.11.0: after Measure space, a row it measured shows its usual status, not the dry run's result.
+                    $script:FettleGui.LastStatus['selftest.zb'] = @('done: 3 files, 512 MB', 'done')
+                    Set-FettleItemStatusText $script:FettleGui.ItemStatus['selftest.zb'] 'done: 3 files, 512 MB' 'done'
+                    Reset-FettleRowStatus @($zItems[1])
+                    Assert-That ($script:FettleGui.ItemStatus['selftest.zb'].Text -eq '' -and -not $script:FettleGui.LastStatus.ContainsKey('selftest.zb')) 'after a measure, a row it measured shows its usual status again'
+
+                    # 1.11.0: the right panel. The selection report has a row per selected item, a report on a group
+                    # one per item under it, largest first; an item opened from a report shows its space and a link
+                    # back.
+                    $pnl = [Windows.Controls.StackPanel]::new()
+                    $script:FettleGui = [pscustomobject]@{
+                        Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ItemSize = @{}; LastStatus = @{}; ShownIds = [string[]]@(); LastReport = $null
+                        Ui = @{ TxtSelCount = (New-Object Windows.Controls.TextBlock); TxtSpace = (New-Object Windows.Controls.TextBlock); TxtStatus = (New-Object Windows.Controls.TextBlock); Details = $pnl }
+                        Sel = [System.Collections.Generic.HashSet[string]]::new([string[]]@('selftest.zc'), [StringComparer]::OrdinalIgnoreCase)
+                        GroupChecks = ([System.Collections.Generic.List[object]]::new()); Sizes = @{ 'selftest.za' = [int64]1GB }; SizeTexts = ([System.Collections.Generic.List[object]]::new())
+                        Catalog = [pscustomobject]@{ Items = $zItems }
+                        Panel = ''; PanelItem = ''; PanelBack = $false; Report = $null; ReportData = $null; ReportNote = $null; ReportTimer = $null
+                    }
+                    $pnlGrid = { @($pnl.Children | Where-Object { $_ -is [Windows.Controls.Grid] })[0] }
+                    Show-FettleSelectionReport
+                    Assert-That ($script:FettleGui.Panel -eq 'report' -and (& $pnlGrid).RowDefinitions.Count -eq 2 -and (@($script:FettleGui.ReportData.Rows | ForEach-Object { $_.Id }) -join ',') -eq 'selftest.zc') 'the selection report has a row for each selected item'
+                    Show-FettleReport ([pscustomobject]@{ Kind = 'node'; Title = 'Z'; Path = 'A  >  Z'; Items = $zItems })
+                    Assert-That ((& $pnlGrid).RowDefinitions.Count -eq 4 -and (@($script:FettleGui.ReportData.Rows | ForEach-Object { $_.Id }) -join ',') -eq 'selftest.za,selftest.zb,selftest.zc') 'a report on a group has a row for each item under it, the measured one first'
+                    $script:FettleGui.Sel.Clear()
+                    Show-FettleSelectionReport
+                    Assert-That ($null -eq (& $pnlGrid) -and @($pnl.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -like 'Nothing is selected*' }).Count -eq 1) 'with nothing selected, the selection report says how to make one'
+                    Show-FettleReport ([pscustomobject]@{ Kind = 'node'; Title = 'Z'; Path = 'A  >  Z'; Items = $zItems })
+                    Show-FettleDetails 'selftest.za' $true
+                    # A TextBlock that holds a link keeps its words in its inlines, not in Text.
+                    $pnlText = @($pnl.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object { [Windows.Documents.TextRange]::new($_.ContentStart, $_.ContentEnd).Text })
+                    Assert-That ($script:FettleGui.Panel -eq 'item' -and $script:FettleGui.PanelItem -eq 'selftest.za' -and $pnlText[0] -eq 'Back to Z' -and $pnlText -contains ('Space: {0} to free, as last measured.' -f (Format-FettleBytes 1GB))) "an item opened from a report shows its space and a link back ($($pnlText[0]))"
                 } finally { $script:FettleGui = $guiWas }
             } else { Write-TestLine 'XAML check needs an STA thread; skipped.' 'Yellow' }
 
@@ -13338,6 +13952,39 @@ function Invoke-FettleSelfTest {
             $drv = [string[]]@($scratch.Substring(0, 3).ToUpperInvariant())
             Assert-That ($null -eq (Get-FettleMissingShortcutTarget "$pf64\Vendor\app.exe" $drv $ctx.WinDir $pf64 $pf32)) 'target found in the other Program Files folder is not broken'
             Assert-That ($null -ne (Get-FettleMissingShortcutTarget "$pf64\Vendor\gone.exe" $drv $ctx.WinDir $pf64 $pf32)) 'target missing from both Program Files folders is broken'
+
+            # 1.11.0: an item's locations are the folders its files actions would clean, wildcards resolved, the app file
+            # an in-place edit changes and the Recycle Bin, only what exists. Open-FettleLocation refuses anything but a
+            # full path that exists or the Recycle Bin's shell name; nothing here asks it to open anything.
+            $locRoot = Join-Path $scratch 'locations'
+            foreach ($d in @('A\Cache', 'B\Cache', 'C')) { [void][IO.Directory]::CreateDirectory((Join-Path $locRoot $d)) }
+            [IO.File]::WriteAllText((Join-Path $locRoot 'app.json'), '{}')
+            $locItem = [pscustomobject]@{ id = 'selftest.locations'; origin = 'catalog'; actions = @(
+                    (New-FettleFilesAction -Path "$locRoot\*\Cache"), (New-FettleFilesAction -Path "$locRoot\Missing"),
+                    [pscustomobject]@{ type = 'jsonkey'; path = "$locRoot\app.json"; keys = @('x') }, [pscustomobject]@{ type = 'jsonkey'; path = "$locRoot\gone.json"; keys = @('x') },
+                    [pscustomobject]@{ type = 'handler'; name = 'RecycleBin'; args = $null }, [pscustomobject]@{ type = 'regvalue'; path = 'HKCU\Software\Fettle-selftest'; name = 'x' }) }
+            $locs = Get-FettleItemLocations $ctx $locItem
+            $locGot = @($locs.Locations | ForEach-Object { '{0}:{1}' -f $_.Kind, $_.Path }) -join '|'
+            $locWant = @(('folder:' + (ConvertTo-FettleNormPath "$locRoot\A\Cache")), ('folder:' + (ConvertTo-FettleNormPath "$locRoot\B\Cache")), ('file:' + (ConvertTo-FettleNormPath "$locRoot\app.json")), 'shell:shell:RecycleBinFolder') -join '|'
+            Assert-That ($locGot -eq $locWant -and -not $locs.More) "an item's locations are the folders, files and Recycle Bin that exist ($locGot)"
+            $locTwo = Get-FettleItemLocations $ctx $locItem 2
+            Assert-That (@($locTwo.Locations).Count -eq 2 -and $locTwo.More) 'past the most it lists, an item says it has more locations'
+            $locAll = Get-FettleItemLocations $ctx ([pscustomobject]@{ id = 'selftest.rb.all'; origin = 'catalog'; actions = @([pscustomobject]@{ type = 'handler'; name = 'RecycleBin'; args = [pscustomobject]@{ scope = 'all' } }) })
+            Assert-That (@($locAll.Locations).Count -eq 0) "the every-user Recycle Bin item links no Recycle Bin, which would show only this user's"
+
+            # 1.11.0: the files engine lets the window react at each folder a wildcard resolves to, not only at each
+            # file, so many empty folders (Store apps' AC\Temp) do not freeze it. A stand-in stopwatch lets every
+            # pump through; three empty folders give three.
+            foreach ($d in @('P1\Temp', 'P2\Temp', 'P3\Temp')) { [void][IO.Directory]::CreateDirectory((Join-Path $locRoot $d)) }
+            $pumpCount = @{ n = 0 }
+            $pumpWas = $script:PumpWatch; $ctxPumpWas = $ctx.Pump
+            $script:PumpWatch = [pscustomobject]@{ ElapsedMilliseconds = 1000 } | Add-Member -MemberType ScriptMethod -Name Reset -Value { } -PassThru | Add-Member -MemberType ScriptMethod -Name Start -Value { } -PassThru
+            $ctx.Pump = { $pumpCount.n++ }.GetNewClosure()
+            try { Invoke-FettleFiles $ctx ([pscustomobject]@{ id = 'selftest.pump'; origin = 'catalog' }) (New-FettleFilesAction -Path "$locRoot\P*\Temp") $true (New-FettleStats) }
+            finally { $script:PumpWatch = $pumpWas; $ctx.Pump = $ctxPumpWas }
+            Assert-That ($pumpCount.n -eq 3) "the files engine lets the window react at each folder, also an empty one ($($pumpCount.n) for 3)"
+            $locNo = { param($p, $k) Open-FettleLocation $ctx ([pscustomobject]@{ Path = $p; Kind = $k }) }
+            Assert-That ((& $locNo 'relative\dir' 'folder') -eq 'not a full path' -and (& $locNo '\\?\C:\Windows' 'folder') -eq 'not a full path' -and (& $locNo "$locRoot\Missing" 'folder') -eq 'it is no longer there' -and (& $locNo "$locRoot\gone.json" 'file') -eq 'it is no longer there' -and (& $locNo 'shell:Startup' 'shell') -eq 'not a location Fettle opens') 'Open location refuses a relative or \\?\ path, a path that is gone and any other shell name'
 
             # Read-only calls: providers and handlers in analyze mode.
             $journalBefore = $ctx.Journal.Count

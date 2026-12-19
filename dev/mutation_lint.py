@@ -1736,8 +1736,10 @@ STATIC_MUTANTS = [
     ('a theme key the table lacks', lambda t: _sub_once(t, "$n.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted')",
                                                         "$n.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Grey')"),
      'T4 the script uses Fe.Grey, which the theme table lacks'),
-    ('a theme colour nobody uses', lambda t: _sub_once(t, "$name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.NA')",
-                                                       "$name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted')"),
+    # Both uses of Fe.NA: a tree row that does not apply, and its row in a report (1.11.0).
+    ('a theme colour nobody uses', lambda t: _sub_once(_sub_once(t, "$name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.NA')",
+                                                                 "$name.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Fe.Muted')"),
+                                                       "{ 'Fe.Text' } else { 'Fe.NA' }", "{ 'Fe.Text' } else { 'Fe.Muted' }"),
      'T4 the theme table has NA, which the script never uses'),
     ('a theme row one value short', lambda t: _sub_once(t, "    'CloseFg|#FFFFFF|", "    'CloseFg|"),
      "T1 theme table row 'CloseFg' has 9 values, not 10"),

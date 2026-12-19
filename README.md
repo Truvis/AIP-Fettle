@@ -2,9 +2,9 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.10.1 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.11.0 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
-![The Fettle window in its Light theme, not elevated, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; the tree's two sections, File cleanup and OS cleanup, with System cleanup expanded; the details of the current user temp folder item on the right; Measure space beside Re-check this PC; and at the bottom only the status, Space not measured yet, Analyze, Run selected and Cancel](docs/images/window-start.png)
+![The Fettle window in its Light theme, not elevated, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report beside the count of 12 selected; the tree's two sections, File cleanup with 3.19 GB and OS cleanup with 7.1 MB, and their categories with what each would free, System cleanup 3.06 GB; on the right the Selection report: 12 items, 3.12 GB to free measured on 4 items, 2 measured only as administrator and 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.05 GB; and at the bottom At least 3.12 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
 <sub>Captured on Windows 11; see [About the screenshots](#about-the-screenshots).</sub>
 
@@ -113,8 +113,8 @@ value is already set. The window says how many items apply and why the rest are 
   verified, 285 community, 24 inference), and `REFERENCE.md` holds the research behind every item.
 - **Dry run first, by design.** `-Analyze`, or the window's **Analyze (dry run)** button, reports what a run would
   delete or change, and how much, without changing anything on the PC (it writes only its own log and report).
-  **Measure space** does the same for everything the window shows, so each category shows how much it would free,
-  and the bottom bar adds up what the selection would free.
+  The window measures everything it shows the same way once it opens (or with **Measure space**), so each item and
+  category shows how much it would free, and the bottom bar adds up what the selection would free.
 - **Undo for what can be undone.** Registry values and keys, service start types, scheduled tasks, the hosts file,
   the page file setting, Local Group Policy and more are journaled during the run; `-Restore` replays the journal in
   reverse. A restore point is made first when a run changes settings or apps.
@@ -158,14 +158,30 @@ rule that would also delete unsaved work is high risk and marked `dataloss`, and
 
 ![The Fettle window with the Community rules section open below File cleanup and OS cleanup: Web browsers with 23 rules and Applications with 14, open on the Adobe group and the rules for Claude, GIMP, HandBrake, LibreOffice, Microsoft Office, OneDrive, To Do and Notepad++. The Notepad++ backups and unsaved files rule is selected and marked high risk and dataloss, and its details say it also deletes Notepad++ unsaved files and that the run confirmation names it](docs/images/window-winapp2.png)
 
-### How much space each part frees
+### How much space each part frees, and a report on it
 
-**Measure space** dry-runs every item the list shows that Fettle can measure, without changing the selection. Each
-section, category and group then shows how much it would free, and the bottom bar shows the selection's total. The
-total says "At least" while the selection holds items whose space is counted only when they run: Disk Cleanup, and
-removing apps, Windows features and shadow copies.
+Once the window opens, it dry-runs every item the list shows that Fettle can measure, without changing the
+selection, and the list stays usable meanwhile; **Measure space** does it again. Each section, category, group and
+item then shows how much it would free, and the bottom bar shows the selection's total. The total says "At least"
+while the selection holds items whose space is counted only when they run: Disk Cleanup, and removing apps, Windows
+features and shadow copies. Settings turns the measure at opening off.
 
-![The Fettle window after Measure space, not elevated: File cleanup shows 3.93 GB, System cleanup 3.80 GB and Temporary files 3.80 GB, with Disk Cleanup showing no size; the current user temp folder item says 3.79 GB to free, as last measured; the log lists the space to free by category; and the bottom bar says At least 3.86 GB to free beside Analyze](docs/images/window-measure.png)
+Click a section, category or group and the right panel reports on its items: how many apply here and are selected,
+what they would free, and a table of every item, largest first, with its risk and whether it is selected. Each name
+opens the item's details, which lead back to the report. **Selection report** does the same for the selected items,
+and the panel starts with it. **Copy** puts the report on the clipboard as text that pastes into a spreadsheet, and
+**Save as CSV** writes it to a file.
+
+![The Fettle window after the measure at opening, not elevated: the tree open on File cleanup 3.19 GB, System cleanup 3.06 GB and Temporary files 3.05 GB, with each item's size beside its name, the current user temp folder 3.05 GB, and the items that need an administrator saying so; System cleanup is clicked, and the right panel reports on its 22 items: all apply to this PC, 10 selected, 3.06 GB to free measured on 7 items, 4 measured only as administrator, 11 counted only when they run, the selected ones at least 3.05 GB, and the table starts with the current user temp folder, Store app temporary data and Thumbnail cache](docs/images/window-report.png)
+
+### Where an item works
+
+The details of an item that works on folders or files list them under **Locations on this PC**, with any wildcards
+resolved to the folders that exist. Each is a link that opens it in File Explorer: a folder opens, a file is shown
+selected in its folder, and Empty your Recycle Bin opens the Recycle Bin. An item that works on more than 12 places
+lists the first 12 and says so; What it does, further down, gives every path.
+
+![The Fettle window with the current user temp folder item selected: beside its name in the tree, 3.05 GB; in its details, Space: 3.05 GB to free in 3947 files, as last measured, then Locations on this PC with the link C:\Users\ClaudeWin11\AppData\Local\Temp, the last measure, partial with 14 files denied, and how to fix that](docs/images/window-item.png)
 
 ### A dry run
 
@@ -173,19 +189,20 @@ removing apps, Windows features and shadow copies.
 many files and how much space, and the log underneath records every step. This window was not elevated, so the
 items that need an administrator were skipped, and each item that could not read everything names its fix.
 
-![The Fettle window after Analyze on the Safe cleanup preset, not elevated: each item shows its result, the current user temp folder 4024 files and 3.79 GB with 14 files denied and the fix, the Windows temp folder skipped because it needs elevation; File cleanup and Temporary files show 3.86 GB and 3.80 GB; the log lists 12 items and 3.86 GB in total and the space by category; and the bottom bar says At least 3.86 GB to free](docs/images/window-analyze.png)
+![The Fettle window after Analyze on the Safe cleanup preset, not elevated: each item shows its size and its result, the current user temp folder 3.05 GB, partial, 3947 files with 14 denied and the fix, the Windows temp folder skipped because it needs elevation, Store app temporary data done, 40 files, 5.9 MB; File cleanup and Temporary files show 3.19 GB and 3.05 GB; the details say Last analyze; the log lists 12 items and 3.12 GB in total and the space by category; and the bottom bar says At least 3.12 GB to free](docs/images/window-analyze.png)
 
 ### Settings and About
 
 The options for a run sit in **Settings**, out of the way of the item list: the safety copies made before a run,
-what to do with programs and files in use, the file age to keep, the scope of app removal, the community rules, and
-the theme. The Settings button's tooltip lists the current choices. **About** shows the version, the SHA-256 of the
-file to compare with `SHA256SUMS`, where Fettle keeps its files, the everyday command lines and the licence, and
-copies it all for a bug report, with the profile paths written as `%LOCALAPPDATA%` and `%USERPROFILE%`.
+what to do with programs and files in use, the file age to keep, the scope of app removal, whether to measure space
+when the window opens, the community rules, and the theme. The Settings button's tooltip lists the current choices.
+**About** shows the version, the SHA-256 of the file to compare with `SHA256SUMS`, where Fettle keeps its files, the
+everyday command lines and the licence, and copies it all for a bug report, with the profile paths written as
+`%LOCALAPPDATA%` and `%USERPROFILE%`.
 
 <p>
-<img src="docs/images/settings.png" width="44%" alt="The Settings dialog in the Light theme: Safety copies before a run (restore point, registry backup, event log archive, all ticked), Programs and files in use (close running apps, ask programs holding files to close, and delete files in use at the next restart, greyed because the window is not elevated), Files and apps (keep files newer than 24 hours, remove apps for all users and new users), Community rules (winapp2.ini) with its box ticked, downloaded 2026-12-17, version 261121, 4,068 rules, and Download latest, Appearance (theme Light), and OK and Cancel">
-<img src="docs/images/about.png" width="54%" alt="The About Fettle dialog: the broom logo, version 1.10.1, Copyright 2026 TRUValue Information Security, the MIT licence, links to the project and its issues, and a text box with the catalog, the SHA-256, the folders written with %LOCALAPPDATA%, the settings file and the community rules file, PowerShell and Windows, the theme, the everyday command lines and the licence, with Copy and Close buttons">
+<img src="docs/images/settings.png" width="44%" alt="The Settings dialog in the Light theme: Safety copies before a run (restore point, registry backup, event log archive, all ticked), Programs and files in use (close running apps, ask programs holding files to close, and delete files in use at the next restart, greyed because the window is not elevated), Files and apps (keep files newer than 24 hours, remove apps for all users and new users, and Measure space when Fettle opens, ticked), Community rules (winapp2.ini) with its box not ticked, not downloaded yet, and Download latest, Appearance (theme Light), and OK and Cancel">
+<img src="docs/images/about.png" width="54%" alt="The About Fettle dialog: the broom logo, version 1.11.0, Copyright 2026 TRUValue Information Security, the MIT licence, links to the project and its issues, and a text box with the catalog, the SHA-256, the folders written with %LOCALAPPDATA%, the settings file and the community rules file, PowerShell and Windows, the theme, the everyday command lines and the licence, with Copy and Close buttons">
 </p>
 
 ### Themes
@@ -238,7 +255,7 @@ free space on C:, so it says how to free some.
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.10.1, in Git Bash on the Windows test
+The four checks in `dev/` run without PowerShell. This is their real output for 1.11.0, in Git Bash on the Windows test
 PC; the table under [Development](#development) says what each one checks.
 
 ![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 264 of 265 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
@@ -316,13 +333,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Fettle.ps1
 | **Filter** | Shows items whose name, id, group, category or description contains the text, with every match expanded. |
 | **Max risk** | Hides items riskier than safe, low, moderate or high. |
 | **Select all**, **Clear selection** | Select all selects every item the tree shows that applies to this PC, within Max risk and the filter; with Max risk at high it includes high-risk items. Clear selection selects nothing. The count beside them says how many are selected. |
+| **Selection report** | Shows the report on the selected items in the right panel (see Details). |
 | **Show items that do not apply here** | Shows hidden items greyed out, each with the reason it does not apply. **Re-check this PC** runs detection again. |
-| **Measure space** | A dry run of every item the tree shows that Fettle can measure (it deletes files), without changing the selection. Each section, category and group then shows how much it would free. Analyze updates the sizes of the items it measures, a run forgets the sizes of what it freed, and a new file age in Settings clears them. |
-| **Tree** (left) | Sections, then category, then group, then item. **File cleanup** holds temp files, caches, logs, and the history Windows, browsers and apps keep; **OS cleanup** holds network and system repair, storage, and removing apps, features, services and startup entries; **Community rules**, when Settings shows them, holds the `winapp2.ini` rules by kind and app, with a long list split by first letter. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. After Measure space or Analyze, each section, category and group shows how much its measured items would free. Section, category and group boxes select everything under them that applies here, within Max risk and the filter. Every box also works with the keyboard (space bar) and with a screen reader. |
-| **Details** (right) | The selected item's description and notes, badges, ATT&CK overlap, each action in plain words, its sources (or, for an item that no official page documents, what it rests on), and after a run its result and the fix for any known issue. |
+| **Measure space** | A dry run of every item the tree shows that Fettle can measure (it deletes files), without changing the selection. The window does it by itself once it opens, unless Settings turned that off; the tree, the selection, the filter and the reports stay usable while it runs, and the status line starts with "Measuring space". Each section, category, group and item then shows how much it would free. Analyze updates the sizes of the items it measures, a run forgets the sizes of what it freed, and a new file age in Settings clears them. Its log and report go to a run folder ending in `-measure`, which `-BugReport` passes over. |
+| **Tree** (left) | Sections, then category, then group, then item. **File cleanup** holds temp files, caches, logs, and the history Windows, browsers and apps keep; **OS cleanup** holds network and system repair, storage, and removing apps, features, services and startup entries; **Community rules**, when Settings shows them, holds the `winapp2.ini` rules by kind and app, with a long list split by first letter. Each item has its risk badge and its flags: `admin`, `irreversible`, `forensic`, `reboot`, `sign-out`. After Measure space or Analyze, each item shows beside its name how much it would free, and each section, category and group how much its measured items would. Section, category and group boxes select everything under them that applies here, within Max risk and the filter. Every box also works with the keyboard (space bar) and with a screen reader. |
+| **Details** (right) | For an item: its description and notes, badges, the space it would free as last measured, **Locations on this PC** (the folders and files it works on, each a link that opens it in File Explorer), ATT&CK overlap, each action in plain words, its sources (or, for an item that no official page documents, what it rests on), and after a run its result and the fix for any known issue. For a section, category, group or letter group, and for the selection: a report of its items, how many apply and are selected, the space measured and not, and a table by size with each item's risk and whether it is selected; each name opens the item, which leads back. **Copy** puts the report on the clipboard as tab-separated text, and **Save as CSV** writes it as a file (UTF-8, with cells that start like a formula quoted so a spreadsheet does not run them). The panel starts with the selection's report. |
 | **Log** (under the tree) | The live log of the current analysis or run. |
 | **Bottom bar** | The status and the progress of the current analysis or run; what the selection would free, as last measured ("At least" while some selected items are not measured or cannot be, such as Disk Cleanup and app removal); then **Analyze (dry run)**, a dry run; **Run selected**, the real run, which first lists what cannot be undone and asks; and **Cancel**, which stops after the current step. |
-| **Settings** | The options for the next Analyze or Run: a restore point, the registry backup and the event log archive; closing running apps, asking programs that hold files to close, and deleting files still in use at the next restart (elevated only); the file age to keep and the scope of app removal; whether to show the `winapp2.ini` community rules, with **Download latest**; and the theme. They start from the command line switches each time the window opens, and the Settings button's tooltip lists them. Only the theme and whether to show the community rules are remembered, in `%LOCALAPPDATA%\Fettle\settings.json`; the downloaded rules are `%LOCALAPPDATA%\Fettle\winapp2.ini`. |
+| **Settings** | The options for the next Analyze or Run: a restore point, the registry backup and the event log archive; closing running apps, asking programs that hold files to close, and deleting files still in use at the next restart (elevated only); the file age to keep, the scope of app removal, and whether to measure space when the window opens; whether to show the `winapp2.ini` community rules, with **Download latest**; and the theme. They start from the command line switches each time the window opens, and the Settings button's tooltip lists them. Only the theme, whether to show the community rules and whether to measure space when the window opens are remembered, in `%LOCALAPPDATA%\Fettle\settings.json`; the downloaded rules are `%LOCALAPPDATA%\Fettle\winapp2.ini`. |
 | **About** | The version, the SHA-256 of `Fettle.ps1`, its folders, the settings file and the community rules file (downloaded or not), PowerShell and Windows, the theme, the everyday command lines, the copyright and the licence, with **Copy**. `-About` prints the same text. |
 
 ## Using the command line
@@ -411,8 +429,10 @@ error; 2 usage or precondition error.
 journaled), the output of each Windows tool it starts (`proc\`) and the backups its items need: registry exports,
 event log archives, the hosts file, Local Group Policy and moved shortcuts. `-Restore` writes `fettle.log` and the
 output of the tools it starts in a `<timestamp>-restore` folder. Self-test logs go to `...\Fettle\selftest`, crash
-logs to `...\Fettle\crash`, bug reports to `...\Fettle\bugreports`. The window keeps the theme and whether the
-community rules are shown in `...\Fettle\settings.json`, and the downloaded rules in `...\Fettle\winapp2.ini`.
+logs to `...\Fettle\crash`, bug reports to `...\Fettle\bugreports`. The window's Measure space, which also runs
+when the window opens, writes its log and report to a `<timestamp>-measure` folder. The window keeps the theme,
+whether the community rules are shown and whether to measure space when it opens in `...\Fettle\settings.json`, and
+the downloaded rules in `...\Fettle\winapp2.ini`.
 
 ## How it keeps you safe
 
@@ -472,7 +492,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.10.1): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.11.0): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -491,7 +511,7 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.10.1 |
+| Tool | What it does | Result for 1.11.0 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 761/761 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
@@ -515,14 +535,17 @@ stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
 
 ## About the screenshots
 
-The window images are captures of Fettle 1.10.1 on the Windows 11 test PC (Enterprise, build 26300), in Windows
+The window images are captures of Fettle on the Windows 11 test PC (Enterprise, build 26300), in Windows
 PowerShell 5.1 without elevation, at 100% display scaling, in the Light theme (`-Theme Light`) except the theme
-gallery, whose nine views were switched in Settings. The Settings image is of 1.9.0; the dialog has not changed
-since. Each is Fettle's own window only. Its run folders were sent
-outside the user profile with `-LogRoot`, which is the path in the dry-run and Measure space images; the About image was taken
-without it, so it shows the default folder. The Community rules and Settings images were taken with the rules
-downloaded from Settings and shown; the others with them hidden. The counts, sizes and installed apps are that PC's. The `-Doctor` and development-check images are the real console output of the same
-PC, drawn as images with the colours the console prints. The catalog chart counts the embedded catalog.
+gallery, whose nine views were switched in Settings. The opening, report, item, dry-run, Settings and About images
+are of 1.11.0. The filter, app history, Community rules and theme images are of 1.10.1, from before items showed
+their sizes and the right panel its reports. Each is Fettle's own window only. Its run folders were sent outside
+the user profile with `-LogRoot`, which is the path in the log of the 1.11.0 window images; the About image was
+taken without it, so it shows the default folder. The Community rules image was taken with the rules downloaded
+from Settings and shown, the Settings image before any were downloaded, and the others with them hidden. The
+counts, sizes, paths and installed apps are that PC's. The `-Doctor` and development-check images are the real
+console output of the same PC, drawn as images with the colours the console prints. The catalog chart counts the
+embedded catalog.
 
 ## Third-party rules and licence
 
