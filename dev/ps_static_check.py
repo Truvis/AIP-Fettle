@@ -568,6 +568,17 @@ def main():
         p1(m.start(), 'Write-Output -NoEnumerate wraps a list in a PSObject')
     for m in re.finditer(r'(?im)(^|[=({;|]|\breturn)\s*,\s*\$[\w:]+(\.\w+)*\s*\|', flat):
         p1(m.start(), 'a list piped as one object (,$list | ...) reaches the next command wrapped in a PSObject; pipe $list.ToArray() or loop with foreach')
+    # P5 (1.12.0): two or more typed catches on one try. In Windows PowerShell 5.1.26100, once a function has run 100 times,
+    # an exception that fits none of them goes into the last one instead of the plain catch or the caller. One catch that
+    # names several types works, and so does a plain catch that looks at the type (REFERENCE.md 9.21).
+    for m in re.finditer(r'(?i)(?<![\w-])catch\s*\[[^{]*\{', flat):
+        depth, i = 1, m.end()
+        while i < len(flat) and depth:
+            depth += {'{': 1, '}': -1}.get(flat[i], 0)
+            i += 1
+        if re.match(r'(?i)\s*catch\s*\[', flat[i:i + 400]):
+            errors.append(f'line {flat.count(chr(10), 0, m.start()) + 1}: P5: a second typed catch follows this one; '
+                          'Windows PowerShell 5.1 can send any other exception into the last of them')
     # P2 (1.5.3): -Analyze starts no program. In 1.5.2 the WMI repository handler ran winmgmt /verifyrepository, for up
     # to 15 minutes, before it looked at $Analyze. Every catalog handler must use $Analyze, after its param() block,
     # before its first Invoke-FettleProcess, Invoke-FettleCommand, Start-Process, [Diagnostics.Process]::Start or call
