@@ -14,7 +14,8 @@ away. Fettle stopped when it ran a Windows tool under some regional formats, suc
 finished very quickly could be reported as failed. A service stopped for an item stayed stopped when a second one
 would not stop, and services of other signed-in users were stopped too. Clearing Firefox site storage also deleted
 the settings of extensions. The profile folders of newer Opera versions were passed over. An item stopped by Cancel
-now says so instead of "done".
+now says so instead of "done". Where Windows 11's Administrator protection is on, Fettle could not run as
+administrator with its default folder; now it can, and you can read the reports of such runs.
 
 **Security.** The rules on registry keys no item may change could be passed with a doubled backslash, or through
 other names of the same key. Run as administrator, Fettle now loads PowerShell modules only from Windows' own

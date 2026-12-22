@@ -2037,12 +2037,12 @@ function Get-FettleAclInfo([string]$Path) {
 }
 
 # New-FettleRunDirSecurity: Builds (does not apply) the security descriptor for a protected run folder.
-#   In:      $Ctx (UserSid); -AdminOnly; -Writers, extra SIDs with full control; -WithOwner to set Administrators as
+#   In:      $Ctx (UserSid, PairedSid); -AdminOnly; -Writers, extra SIDs with full control; -WithOwner to set Administrators as
 #            owner.
 #   Out:     a DirectorySecurity with inheritance from the parent turned off.
 #
-# The permissions of a run folder: SYSTEM and Administrators full control, you read-only, nothing inherited
-# from the profile. With -AdminOnly (the event log archives) you get no access; -Writers adds accounts with
+# The permissions of a run folder: SYSTEM and Administrators full control, you read-only (also when Administrator
+# protection runs Fettle as a hidden account for you), nothing inherited from the profile. With -AdminOnly (the event log archives) you get no access; -Writers adds accounts with
 # full control (the event log service, for archives it may write itself). OWNER RIGHTS replaces the owner's
 # implicit right to change permissions, so the folder stays protected even if Windows keeps you as its owner.
 # -WithOwner also makes Administrators the owner.
@@ -2058,7 +2058,7 @@ function New-FettleRunDirSecurity($Ctx, [switch]$AdminOnly, [string[]]$Writers =
     if ($AdminOnly) { $grants.Add(@($script:FettleSidOwnerRights, $fsr::ReadAttributes)) }
     else {
         $grants.Add(@($script:FettleSidOwnerRights, $fsr::ReadAndExecute))
-        if ($Ctx.UserSid) { $grants.Add(@([string]$Ctx.UserSid, $fsr::ReadAndExecute)) }
+        foreach ($s in @($Ctx.UserSid, $Ctx.PairedSid)) { if ($s) { $grants.Add(@([string]$s, $fsr::ReadAndExecute)) } }
     }
     $sec = New-Object System.Security.AccessControl.DirectorySecurity
     # Protected from inheritance, and the inherited rules are not copied: only the grants above apply.
@@ -2244,12 +2244,69 @@ function Get-FettleInteractiveUserSid([int]$SessionId) {
     return $null
 }
 
+# Get-FettleRealFolder: Where a folder really is, with every link on the way followed, also one in its last part.
+#   Out:     the path, or $null when the folder cannot be opened. Needs SafeFs.
+function Get-FettleRealFolder([string]$Path) {
+    $h = [Fettle.SafeFs]::Hold($Path)
+    if (-not $h) { return $null }
+    try { return [Fettle.SafeFs]::FinalPathOfHandle($h) } finally { $h.Dispose() }
+}
+
+# Find-FettlePairedUser: Tells whether one account's local application data folder is really another user's.
+#   What:    True only when $Local leads to AppData\Local in the profile ProfileList records for $OtherSid, and by its
+#            own path is not that folder. Any other link, also one in that user's profile, gives $null.
+#   In:      $Local, the folder; $Sid, whose it is; $OtherSid, the signed-in user; $Profiles (Sid, Path).
+#   Out:     Sid and Local (the folder's real path) of the other user, or $null.
+function Find-FettlePairedUser([string]$Local, [string]$Sid, [string]$OtherSid, $Profiles) {
+    if (-not $Local -or -not $OtherSid -or $OtherSid -eq $Sid -or -not (Initialize-FettleSafeFs)) { return $null }
+    $p = @($Profiles | Where-Object { $_.Sid -eq $OtherSid } | Select-Object -First 1)[0]
+    if (-not $p) { return $null }
+    $real = Join-Path $p.Path 'AppData\Local'
+    $fin = Get-FettleRealFolder $Local
+    if (-not $fin -or -not $fin.Equals((Get-FettleLongPath $real), [StringComparison]::OrdinalIgnoreCase)) { return $null }
+    return [pscustomobject]@{ Sid = $OtherSid; Local = $real }
+}
+
+# Get-FettlePairedUser: The signed-in user, when this process is elevated as the hidden account that Windows 11's
+#   Administrator protection keeps for that user; otherwise $null. Cached after the first call.
+#   Why:     that account (ADMIN_<name>) has a profile of its own, but its AppData is the user's folder under another
+#            name. The link checks refused it, so an elevated Fettle could make no run folder and save no settings
+#            (seen on the test PC, 1.12.0). Only Fettle's own folder and who may read a run folder follow from this:
+#            per-user items stay skipped, because the registry and the rest of the profile are the hidden account's.
+#   Notes:   Windows is asked who is signed in only when the folder leads somewhere else, which it rarely does.
+function Get-FettlePairedUser {
+    if ($script:FettlePairedKnown) { return $script:FettlePaired }
+    $script:FettlePairedKnown = $true
+    if (-not (Test-FettleProcessElevated)) { return $null }
+    try {
+        $local = [Environment]::GetFolderPath('LocalApplicationData')
+        if (-not $local -or -not (Initialize-FettleSafeFs)) { return $null }
+        $fin = Get-FettleRealFolder $local
+        if (-not $fin -or $fin.Equals((Get-FettleLongPath $local), [StringComparison]::OrdinalIgnoreCase)) { return $null }
+        $other = Get-FettleInteractiveUserSid ([Diagnostics.Process]::GetCurrentProcess().SessionId)
+        $script:FettlePaired = Find-FettlePairedUser $local ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) $other @(Get-FettleProfiles)
+    } catch { }
+    return $script:FettlePaired
+}
+# Cache for Get-FettlePairedUser; neither the account nor its folders change during a process.
+$script:FettlePaired = $null
+$script:FettlePairedKnown = $false
+
+# Get-FettleActionProfiles: The profiles a files action works on: every user's for allUsers, else the own one.
+#   Notes:   the hidden account of Administrator protection is left out of 'every user': its AppData is the signed-in
+#            user's, which is in the list under its own name, and would be refused as a link.
+function Get-FettleActionProfiles($Ctx, $Action) {
+    if ($Action.allUsers) { return @($Ctx.Profiles | Where-Object { -not $Ctx.PairedSid -or $_.Sid -ne $Ctx.UserSid }) }
+    return @($Ctx.Profiles | Where-Object { $_.Sid -eq $Ctx.UserSid } | Select-Object -First 1)
+}
+
 # Get-FettleContext: Builds $Ctx, the object every part of Fettle reads to know this PC and this run.
 #   What:    Reads identity, Windows build and edition, the special folders, the profiles, fixed drives, OneDrive and
 #            redirected folders, builds the guard, detects domain, Entra ID and MDM management, and stores the run
 #            options. Fields, by group:
 #     Identity     IsAdmin, UserSid, UserName, SessionId, InteractiveSid, ElevatedOther (elevated as an account
-#                  other than the one signed in at this session).
+#                  other than the one signed in at this session), PairedSid (the signed-in user, when that account is
+#                  the hidden one of Administrator protection; see Get-FettlePairedUser).
 #     Windows      Build, UBR, BuildText, OsVersion (as winapp2's DetectOS compares it), EditionID, DisplayVersion,
 #                  ProductName (Windows 11 still reports "Windows 10" there; corrected), IsWin11, Is64, IsCore
 #                  (running in PowerShell 7).
@@ -2320,6 +2377,7 @@ function Get-FettleContext {
         -OneDriveDirs $oneDrive.ToArray() -ExtraUserData $extra.ToArray()
     $interactive = Get-FettleInteractiveUserSid $session
     if (-not $LogRoot) { $LogRoot = Join-Path (Get-FettleDataRoot) 'runs' }
+    $paired = Get-FettlePairedUser
     $ed = [string]$cv.EditionID
     $mgmt = Get-FettleManagement
     $productName = [string]$cv.ProductName
@@ -2328,6 +2386,7 @@ function Get-FettleContext {
     [pscustomobject]@{
         IsAdmin = $isAdmin; UserSid = $sid; UserName = $identity.Name; SessionId = $session
         InteractiveSid = $interactive; ElevatedOther = ($isAdmin -and $interactive -and ($interactive -ne $sid))
+        PairedSid = $(if ($paired) { $paired.Sid } else { $null })
         Build = $build; UBR = $cv.UBR; BuildText = (Format-FettleBuildText $build $cv.UBR); OsVersion = (Get-FettleOsVersion $build)
         EditionID = $ed; DisplayVersion = [string]$cv.DisplayVersion; ProductName = $productName
         IsWin11 = ($build -ge 22000); Is64 = [Environment]::Is64BitOperatingSystem; IsCore = ($PSVersionTable.PSEdition -eq 'Core')
@@ -2895,7 +2954,7 @@ function ConvertTo-FettleExcludes($Ctx, $Action, $ProfileEntry) {
 function Invoke-FettleFiles($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
     $origin = if ($Item -and $Item.origin) { $Item.origin } else { 'catalog' }
     $dual = ($origin -eq 'winapp2')
-    $profileList = if ($Action.allUsers) { @($Ctx.Profiles) } else { @($Ctx.Profiles | Where-Object { $_.Sid -eq $Ctx.UserSid } | Select-Object -First 1) }
+    $profileList = @(Get-FettleActionProfiles $Ctx $Action)
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($prof in $profileList) {
         $specs = @()
@@ -5316,7 +5375,7 @@ function Test-FettleAnyEntry([string]$Dir, [string]$Pattern) {
 #   Mirror:  files_probe_fs(); corpus filesProbeCases.
 function Test-FettleFilesProbe($Ctx, $Item, $A) {
     $dual = ($Item.origin -eq 'winapp2')
-    $profileList = if ($A.allUsers) { @($Ctx.Profiles) } else { @($Ctx.Profiles | Where-Object { $_.Sid -eq $Ctx.UserSid } | Select-Object -First 1) }
+    $profileList = @(Get-FettleActionProfiles $Ctx $A)
     $patterns = @(@($A.patterns) | Where-Object { $_ } | ForEach-Object { if ($_ -eq '*.*') { '*' } else { [string]$_ } })
     if ($patterns.Count -eq 0) { $patterns = @('*') }
     $unknown = $false
@@ -7516,9 +7575,12 @@ $script:FettleIssueTable = $null
 $script:FettleJsonStringRegex = New-Object regex -ArgumentList '"(?:[^"\\]|\\.)*"'
 
 # Fettle's own data folder: runs, self-test logs, crash logs and bug reports live under it.
-# %LOCALAPPDATA%\Fettle, or Fettle under %TEMP% when the local application data folder is unknown.
+# %LOCALAPPDATA%\Fettle, or Fettle under %TEMP% when the local application data folder is unknown. Elevated as the
+# hidden account of Administrator protection, the signed-in user's own path to the same folder.
 function Get-FettleDataRoot {
     $base = $null
+    $paired = Get-FettlePairedUser
+    if ($paired) { return (Join-Path $paired.Local 'Fettle') }
     try { $base = [Environment]::GetFolderPath('LocalApplicationData') } catch { }
     if (-not $base) { $base = [IO.Path]::GetTempPath() }
     return (Join-Path $base 'Fettle')
@@ -12018,7 +12080,7 @@ function Get-FettleItemLocations($Ctx, $It, [int]$Max = 12) {
         if (-not $a -or $list.Count -gt $Max) { continue }
         $type = [string]$a.type
         if ($type -eq 'files') {
-            $profs = if ($a.allUsers) { @($Ctx.Profiles) } else { @($me) }
+            $profs = @(Get-FettleActionProfiles $Ctx $a)
             foreach ($prof in $profs) {
                 if (-not $prof -or $list.Count -gt $Max) { continue }
                 $specs = @()
@@ -14775,6 +14837,37 @@ function Invoke-FettleSelfTest {
                     Remove-TestDirLink $jl
                     Assert-That ($why -match 'leads to') "a protected folder reached through a junction is refused ($why)"
                 }
+
+                # Administrator protection (1.12.0): the hidden account's AppData\Local is the signed-in user's under
+                # another name. Only that link is followed, and only for Fettle's own folder.
+                $hu = Join-Path $scratch 'paired\user'; $hl = Join-Path $scratch 'paired\hidden-local'; $ho = Join-Path $scratch 'paired\other-local'
+                [void][IO.Directory]::CreateDirectory("$hu\AppData\Local\Sub")
+                $huSid = 'S-1-5-21-1-1-1-1001'; $hhSid = 'S-1-5-21-1-1-1-1002'
+                $hProfs = @([pscustomobject]@{ Sid = $huSid; Path = $hu }, [pscustomobject]@{ Sid = $hhSid; Path = "$scratch\paired\hidden" })
+                if ((New-TestDirLink $hl "$hu\AppData\Local") -and (New-TestDirLink $ho "$hu\AppData\Local\Sub")) {
+                    $pair = Find-FettlePairedUser $hl $hhSid $huSid $hProfs
+                    Assert-That ($pair -and $pair.Sid -eq $huSid -and $pair.Local -eq "$hu\AppData\Local") "the hidden account's folder is the signed-in user's ($($pair.Local))"
+                    Assert-That (-not (Find-FettlePairedUser $ho $hhSid $huSid $hProfs)) 'a folder that leads elsewhere in that profile is not taken for it'
+                    Assert-That (-not (Find-FettlePairedUser $hl $huSid $huSid $hProfs) -and -not (Find-FettlePairedUser $hl $hhSid '' $hProfs) -and -not (Find-FettlePairedUser $hl $hhSid 'S-1-5-21-1-1-1-1003' $hProfs)) 'nor for the same account, an unknown one or one without a profile'
+                    $was = @($script:FettlePaired, $script:FettlePairedKnown)
+                    try {
+                        $script:FettlePaired = $pair; $script:FettlePairedKnown = $true
+                        Assert-That ((Get-FettleDataRoot) -eq "$hu\AppData\Local\Fettle" -and (Get-FettleSettingsPath) -eq "$hu\AppData\Local\Fettle\settings.json") 'Fettle keeps its files in the signed-in user''s folder, by its real name'
+                        $made = New-FettleProtectedDir ([pscustomobject]@{ UserSid = $hhSid; PairedSid = $ctx.UserSid }) (Join-Path (Get-FettleDataRoot) 'runs\x') 'The test folder' ''
+                        $made.Hold.Dispose()
+                        $info = Get-FettleAclInfo $made.Path
+                        $mine = @((Get-Acl -LiteralPath $made.Path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $ctx.UserSid })
+                        Assert-That ($mine.Count -eq 1 -and -not ($mine[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::WriteData) -and ($mine[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData)) 'the signed-in user can read a run folder made there, not change it'
+                        Assert-That (@(Get-FettleAclWriters $info.Owner $info.Rules $script:FettleWriteMask).Count -eq 0) 'only SYSTEM and Administrators can change it'
+                    } finally { $script:FettlePaired = $was[0]; $script:FettlePairedKnown = $was[1] }
+                }
+                Remove-TestDirLink $hl; Remove-TestDirLink $ho
+                $hCtx = [pscustomobject]@{ UserSid = $hhSid; PairedSid = $huSid; Profiles = $hProfs }
+                $hAll = [pscustomobject]@{ allUsers = $true }; $hOwn = [pscustomobject]@{ allUsers = $false }
+                $hGot = @(@(Get-FettleActionProfiles $hCtx $hAll).Sid -join ','; @(Get-FettleActionProfiles $hCtx $hOwn).Sid -join ',')
+                $hCtx.PairedSid = $null
+                $hGot += (@(Get-FettleActionProfiles $hCtx $hAll).Sid -join ',')
+                Assert-That (($hGot -join ' ') -eq "$huSid $hhSid $huSid,$hhSid") "every user's folders leave out the hidden account's second name for them ($($hGot -join ' '))"
             } else { Write-TestLine "Protected folders need SafeFs: $script:FettleSafeFsState" 'Yellow'; $script:Fail++ }
 
             # 1.5: files in use. Restart Manager names this process as the holder of a file it keeps open; the engine
@@ -16278,7 +16371,7 @@ $script:FettleIssuesJson = @'
   {"id":"log-folder","phase":"startup","title":"Fettle cannot write its run folder","fix":"Pass -LogRoot with a folder you can write to, for example -LogRoot \"$env:TEMP\\Fettle\".","match":{"codes":[],"text":["cannot create the run folder","cannot write to the log folder"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"access-denied","phase":"run","title":"Windows denied access","fix":"Run Fettle as administrator for system items. If it already runs elevated, the files are protected by their owner, by antivirus or by Controlled folder access; Windows Security > Protection history shows blocks.","match":{"codes":["0x80070005"],"text":["access is denied","access to the path .* is denied"],"counters":["denied"]},"note":"5 is ERROR_ACCESS_DENIED.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-","https://learn.microsoft.com/defender-endpoint/controlled-folders"]},
   {"id":"needs-admin","phase":"run","title":"The item needs administrator rights","fix":"Run Fettle as administrator: right-click Windows PowerShell and choose 'Run as administrator', or use 'Restart as administrator' in the window.","match":{"codes":[],"text":["needs? elevation","elevated permissions are required"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
-  {"id":"elevated-other-account","phase":"run","title":"Fettle runs elevated as a different account","fix":"Per-user items would act on that administrator's profile, so Fettle skips them. Run them from the account whose profile you want cleaned.","match":{"codes":[],"text":["elevated as a different account","which is not the signed-in user"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
+  {"id":"elevated-other-account","phase":"run","title":"Fettle runs elevated as a different account","fix":"Per-user items would act on that administrator's profile, so Fettle skips them. Run them from the account whose profile you want cleaned; on a PC with Administrator protection, run Fettle without administrator rights for them.","match":{"codes":[],"text":["elevated as a different account","which is not the signed-in user"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"run-folder-redirected","phase":"run","title":"The run folder leads somewhere else","fix":"An elevated Fettle will not write its log, backups, undo journal or bug report through a junction, symbolic link, mounted folder or subst drive. For runs, pass -LogRoot with a plain folder on a local drive; for a bug report, run -BugReport from a PowerShell that is not elevated. If nothing on this PC should create links in your profile, find out what did.","match":{"codes":[],"text":["the (run|bug report) folder .* leads to .* through a link"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"root-redirected","phase":"run","title":"A folder Fettle cleans leads somewhere else","fix":"Fettle skipped it: the folder, or one above it, is a junction, link, mounted folder or subst drive, so the files are not where the path says. Clean the real folder instead.","match":{"codes":[],"text":["refused root-redirected"],"counters":[]},"note":null,"evidence":"fettle","sources":[]},
   {"id":"delete-redirected","phase":"run","title":"A folder turned into a link while Fettle was deleting","fix":"Fettle refused to delete through it. A junction swapped in during a clean is how elevated cleaners are tricked into deleting system files; if nothing on this PC should do that, find out what created it.","match":{"codes":[],"text":["delete refused: .* now leads outside"],"counters":[]},"note":"Elevated deletes go through SafeFs: each entry is opened without following a final link, and the handle is checked with GetFinalPathNameByHandle before it is deleted.","evidence":"verified","sources":["https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew","https://www.microsoft.com/en-us/msrc/blog/2025/06/redirectionguard-mitigating-unsafe-junction-traversal-in-windows"]},

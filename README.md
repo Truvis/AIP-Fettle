@@ -266,6 +266,8 @@ Windows test PC; the table under [Development](#development) says what each one 
 Windows 7 SP1 and 8.1 need Windows Management Framework 5.1 installed first. Use the PowerShell that matches the OS
 (64-bit on 64-bit Windows) in FullLanguage mode. Most system items need an elevated PowerShell; per-user items work
 without one. Started from PowerShell 7, Fettle relaunches itself in Windows PowerShell 5.1 when it is installed.
+Where Windows 11's Administrator protection is on, Windows elevates programs as a hidden account: run Fettle elevated
+for system items, and once more without elevation for per-user items, which it skips under that account.
 
 **The quickest way** is the one line under [Run it now](#run-it-now). That copy stays in `%LOCALAPPDATA%\Fettle`.
 To run the doctor, or any step below, from it, give its full path:
