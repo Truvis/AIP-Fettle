@@ -17,6 +17,7 @@
       options  the switches the others do not use, community rules, an own catalog, files in use
       system   the resets and repairs that change Windows itself, and their undo
       removals an app, a program, features and capabilities, removed for real
+      account  Fettle elevated as another account than the one signed in: what it writes must be within that one's reach
       window   the window through UI Automation: analyze, run, run report, Settings, About
       controls every other button and list of the window: presets, filter, Cancel, themes, community rules, undo
 
@@ -24,7 +25,7 @@
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part run -Disposable
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('modes', 'run', 'broad', 'options', 'system', 'removals', 'window', 'controls')][string]$Part,
+    [Parameter(Mandatory = $true)][ValidateSet('modes', 'run', 'broad', 'options', 'system', 'removals', 'account', 'window', 'controls')][string]$Part,
     [switch]$Disposable,
     # Where run folders and screenshots go.
     [string]$Out = (Join-Path $env:SystemDrive '\fettle-e2e')
@@ -461,6 +462,61 @@ if ($Part -eq 'removals') {
             Assert-E2e ((& $mine) -eq 0 -and (& $prov) -eq 0) "and for every account and new ones ($before; $(Format-Item $x.By['bloat.sponsored.king-com-']))"
         } catch { Assert-E2e $false "the test app can be installed ($($_.Exception.Message); $made; $signed)" }
     } else { Assert-E2e $false 'the Windows SDK is there to make a test app with' }
+}
+
+if ($Part -eq 'account') {
+    # Windows 11's Administrator protection elevates programs as a hidden account, ADMIN_<name>, whose AppData leads to the
+    # signed-in user's. Here: a second administrator, first with a profile of its own, then with that link.
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if (-not @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'").Count) { Start-Process explorer.exe; Start-Sleep -Seconds 5 }
+    $own = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId } | ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid })
+    Write-Host "      signed in: $me; Explorer belongs to: $($own -join ', '); UAC: $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA)"
+    $pw = 'E2e!' + [guid]::NewGuid().ToString('N').Substring(0, 16)
+    $null = New-LocalUser -Name 'ADMIN_e2e' -Password (ConvertTo-SecureString $pw -AsPlainText -Force); Add-LocalGroupMember -SID 'S-1-5-32-544' -Member 'ADMIN_e2e'
+    $cred = New-Object Management.Automation.PSCredential "$env:COMPUTERNAME\ADMIN_e2e", (ConvertTo-SecureString $pw -AsPlainText -Force)
+    $copy = Join-Path $env:ProgramData 'fettle-e2e'; [void][IO.Directory]::CreateDirectory($copy); Copy-Item -LiteralPath $fettle -Destination $copy
+    $null = & icacls.exe $copy /grant '*S-1-5-32-544:(OI)(CI)F'
+    function Invoke-AsOther([string]$Line) {
+        $o = Join-Path $copy ('out-' + [guid]::NewGuid().ToString('N') + '.txt')
+        $q = Start-Process -FilePath $ps51 -Credential $cred -LoadUserProfile -WorkingDirectory $copy -PassThru -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -Command "& { {0} } *>&1 | Out-File -Width 400 -Encoding utf8 ''{1}''"' -replace '\{0\}', $Line.Replace('$', '$$') -replace '\{1\}', $o)
+        $t = $(if ([IO.File]::Exists($o)) { [IO.File]::ReadAllText($o) } else { '' })
+        Write-Host "----  as ADMIN_e2e: $Line"
+        return $t
+    }
+    # Whether the signed-in user may read a file by rules made for that user or for everybody, not as an administrator.
+    function Test-Reach([string]$Path) {
+        if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
+        $cur = $Path
+        while ($cur -and $cur.Length -gt 3) {
+            $hit = @((Get-Acl -LiteralPath $cur).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.AccessControlType -eq 'Allow' -and @($me, 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4') -contains $_.IdentityReference.Value -and ([int]$_.FileSystemRights -band 1 -or [int]$_.FileSystemRights -lt 0) -and $_.PropagationFlags -ne 'InheritOnly' })
+            if (-not $hit.Count) { return $false }
+            $cur = Split-Path -Parent $cur
+        }
+        return $true
+    }
+    # The paths in what Fettle printed that are its own files and folders.
+    function Get-Printed([string]$Text) { return @([regex]::Matches($Text, '(?m)[A-Z]:\\[^\r\n]*?\\Fettle\\(?:runs|reports|bugreports|selftest|crash)\\[^\r\n()''"]*') | ForEach-Object { $_.Value.Trim().TrimEnd('.', ',') } | Sort-Object -Unique) }
+
+    $go = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$copy\Fettle.ps1'"
+    foreach ($kind in @('its own profile', 'a link to the user''s')) {
+        if ($kind -ne 'its own profile') {
+            $sid = (Get-LocalUser -Name 'ADMIN_e2e').SID.Value; $home2 = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+            $link = Join-Path $home2 'LinkedLocal'; $null = & cmd.exe /d /c ('mklink /J "{0}" "{1}"' -f $link, $env:LOCALAPPDATA)
+            $null = Invoke-AsOther "Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -Name 'Local AppData' -Value '$link' -Type ExpandString"
+        }
+        Write-Host ("      it says of itself: " + ((Invoke-AsOther "whoami; [Environment]::GetFolderPath('LocalApplicationData'); (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole(544)") -replace '\s+', ' '))
+        foreach ($step in @(@('a dry run', "$go -Analyze -Include sys.temp.windows,net.dns"), @('a run', "$go -Run -Include net.dns -Force"), @('-RunReport', "$go -RunReport"), @('the self-test', "$go -SelfTest"), @('-BugReport', "$go -BugReport"))) {
+            $t = Invoke-AsOther $step[1]
+            $paths = Get-Printed $t
+            $lost = @($paths | Where-Object { -not (Test-Reach $_) })
+            $told = $t -match 'cannot open it from your own account'
+            Assert-E2e ($paths.Count -gt 0 -and ($lost.Count -eq 0 -or $told)) "with $kind, $($step[0]): what it names is within the user's reach, or it says it is not ($($paths.Count) named, $($lost.Count) out of reach$(if ($lost.Count) { ': ' + ($lost | Select-Object -First 3) -join '; ' }))"
+            if (-not $paths.Count) { $t -split "`n" | Select-Object -Last 8 | ForEach-Object { Write-Host "      $_" } }
+        }
+        if ($kind -ne 'its own profile') {
+            $r = Invoke-Fettle @('-RunReport'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'Run of |Dry run of ') "the user's own Fettle finds the run the other account made (exit $($r.Code))"
+        }
+    }
 }
 
 if ($Part -eq 'broad') {
