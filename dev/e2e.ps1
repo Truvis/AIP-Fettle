@@ -14,13 +14,17 @@
       modes    every mode that changes nothing, wrong command lines, and a dry run of every item
       run      planted data: dry run, real run, reports, undo, bug report
       broad    a real run of every item up to low risk, except slow servicing and repair ones
+      options  the switches the others do not use, community rules, an own catalog, files in use
+      system   the resets and repairs that change Windows itself, and their undo
+      removals an app, a program, features and capabilities, removed for real
       window   the window through UI Automation: analyze, run, run report, Settings, About
+      controls every other button and list of the window: presets, filter, Cancel, themes, community rules, undo
 
 .EXAMPLE
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part run -Disposable
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('modes', 'run', 'broad', 'window')][string]$Part,
+    [Parameter(Mandatory = $true)][ValidateSet('modes', 'run', 'broad', 'options', 'system', 'removals', 'window', 'controls')][string]$Part,
     [switch]$Disposable,
     # Where run folders and screenshots go.
     [string]$Out = (Join-Path $env:SystemDrive '\fettle-e2e')
@@ -232,6 +236,207 @@ if ($Part -eq 'run') {
     Assert-E2e ($ev.Count -gt 0) 'clearing them writes event 1002 for defenders'
 }
 
+# A run of some items, its report by item id, and a line for each that did not end well.
+function Invoke-Items([string]$Ids, [string[]]$More = @()) {
+    $r = Invoke-Fettle (@('-Run', '-Include', $Ids, '-Force', '-LogRoot', $runs) + $More)
+    $dir = Get-NewestRun 'run'; $rep = Read-Report $dir
+    Show-Problems $rep
+    $by = @{}; foreach ($i in $rep.items) { $by[[string]$i.id] = $i }
+    return [pscustomobject]@{ Code = $r.Code; Text = $r.Text; Dir = $dir; Report = $rep; By = $by; Log = [IO.File]::ReadAllText((Join-Path $dir 'fettle.log')) }
+}
+# What a result says, for a failed check.
+function Format-Item($I) { return $(if ($I) { "$($I.status) $($I.reason) $((@($I.messages) | Select-Object -First 3) -join ' | ')" } else { 'not in the report' }) }
+
+if ($Part -eq 'options') {
+    # --- community rules: one that cleans, one that reaches into System32
+    $app = Join-Path $env:LOCALAPPDATA 'FettleE2E'
+    Set-TextFile (Join-Path $app 'Cache\deep\a.tmp') ('c' * 3000); Set-TextFile (Join-Path $app 'Cache\keep.dat') 'keep'
+    $null = New-Item -Path 'HKCU:\Software\FettleE2E\Recent' -Force; Set-ItemProperty -LiteralPath 'HKCU:\Software\FettleE2E\Recent' -Name 'f1' -Value 'C:\secret.txt'
+    $bait = Join-Path $env:SystemRoot 'System32\fettle-e2e.log'; Set-TextFile $bait 'keep'
+    $ini = Join-Path $Out 'winapp2.ini'
+    [IO.File]::WriteAllText($ini, "; Version: 261223`r`n; # of entries: 2`r`n`r`n[E2E App *]`r`nLangSecRef=3021`r`nDetect=HKCU\Software\FettleE2E`r`nDefault=False`r`nFileKey1=%LocalAppData%\FettleE2E\Cache|*.tmp|RECURSE`r`nRegKey1=HKCU\Software\FettleE2E\Recent`r`n`r`n[E2E Bad *]`r`nLangSecRef=3021`r`nDetect=HKCU\Software\FettleE2E`r`nDefault=False`r`nFileKey1=%WinDir%\System32|fettle-e2e.log`r`n")
+    $r = Invoke-Fettle @('-List', '-Winapp2', $ini, '-Category', 'winapp2*'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'E2E App') '-Winapp2 lists the community rules'
+    $x = Invoke-Items 'winapp2.*' @('-Winapp2', $ini)
+    $good = @($x.Report.items | Where-Object { $_.name -like 'E2E App*' })[0]; $bad = @($x.Report.items | Where-Object { $_.name -like 'E2E Bad*' })[0]
+    Assert-E2e ($good.status -eq 'done' -and -not (Test-Path -LiteralPath (Join-Path $app 'Cache\deep\a.tmp')) -and (Test-Path -LiteralPath (Join-Path $app 'Cache\keep.dat')) -and -not (Test-Path -LiteralPath 'HKCU:\Software\FettleE2E\Recent')) "a community rule cleans what it names, and nothing else ($(Format-Item $good))"
+    Assert-E2e ([IO.File]::Exists($bait) -and $bad.status -ne 'done') "a community rule cannot reach into System32 ($(Format-Item $bad))"
+    $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs)
+    Assert-E2e ($r.Code -eq 0 -and (Get-Value 'HKCU:\Software\FettleE2E\Recent' 'f1') -eq 'C:\secret.txt') 'undo puts back the registry key a community rule removed'
+
+    # --- an own catalog can change the items, not what they may touch
+    $json = [regex]::Match([IO.File]::ReadAllText($fettle), "(?s)\`$script:FettleCatalogJson = @'\r?\n(.*?)\r?\n'@").Groups[1].Value
+    $cat = $json | ConvertFrom-Json
+    $svc = @($cat.items | Where-Object { $_.id -eq 'ads.diagtrack' })[0]; $cmd = @($cat.items | Where-Object { $_.id -eq 'net.arp' })[0]; $ok = @($cat.items | Where-Object { $_.id -eq 'net.dns' })[0]
+    $svc.detect = $null; foreach ($a in $svc.actions) { if ($a.type -eq 'service') { $a.name = 'Spooler' } }
+    $cmd.actions[0].args = 'interface ip delete arpcache & calc'
+    $cat.items = @($svc, $cmd, $ok)
+    $own = Join-Path $Out 'own.json'; [IO.File]::WriteAllText($own, ($cat | ConvertTo-Json -Depth 14))
+    $spool = (Get-Service -Name Spooler).StartType
+    $x = Invoke-Items 'ads.diagtrack,net.arp,net.dns' @('-CatalogPath', $own)
+    Assert-E2e ((Get-Service -Name Spooler).StartType -eq $spool -and $x.Log -match 'service-not-allowlisted') "an own catalog cannot switch off another service ($(Format-Item $x.By['ads.diagtrack']))"
+    Assert-E2e ($x.By['net.arp'].status -ne 'done' -and [int]$x.By['net.arp'].refused -ge 1) "nor run another command ($(Format-Item $x.By['net.arp']))"
+    Assert-E2e ($x.By['net.dns'].status -eq 'done') "and what it may do still works ($(Format-Item $x.By['net.dns']))"
+
+    # --- presets, and the safety copies switched off
+    foreach ($p in @('safe', 'deep', 'privacy', 'debloat', 'network', 'repair')) {
+        $r = Invoke-Fettle @('-Analyze', '-Preset', $p, '-AcknowledgeForensic', '-LogRoot', $runs)
+        $rep = Read-Report (Get-NewestRun 'analyze')
+        Assert-E2e ($r.Code -eq 0 -and @($rep.items).Count -gt 0 -and @($rep.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0) "-Preset $p ($(@($rep.items).Count) items)"
+    }
+    $r = Invoke-Fettle @('-Analyze', '-Preset', 'deep', '-MaxRisk', 'safe', '-LogRoot', $runs); $rep = Read-Report (Get-NewestRun 'analyze')
+    Assert-E2e (@($rep.items | Where-Object { $_.risk -ne 'safe' }).Count -eq 0) '-MaxRisk is applied last'
+    $mru = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU'
+    $null = New-Item -Path $mru -Force; Set-ItemProperty -LiteralPath $mru -Name 'a' -Value 'notepad\1'; Set-ItemProperty -LiteralPath $mru -Name 'MRUList' -Value 'a'
+    $x = Invoke-Items 'exp.runmru' @('-AcknowledgeForensic', '-NoRegistryBackup')
+    Assert-E2e ($null -eq (Get-Value $mru 'a') -and @(Get-ChildItem -LiteralPath $x.Dir -Recurse -Filter '*.reg').Count -eq 0) '-NoRegistryBackup makes no export'
+    $x = Invoke-Items 'log.eventlogs' @('-AcknowledgeForensic', '-NoEventLogArchive')
+    Assert-E2e (@(Get-ChildItem -LiteralPath $x.Dir -Recurse -Filter '*.evtx').Count -eq 0 -and @('done', 'partial') -contains $x.By['log.eventlogs'].status) '-NoEventLogArchive makes no archive'
+    $loud = Invoke-Fettle @('-Analyze', '-Preset', 'safe', '-LogRoot', $runs); $quiet = Invoke-Fettle @('-Analyze', '-Preset', 'safe', '-Quiet', '-LogRoot', $runs)
+    Assert-E2e ($quiet.Code -eq 0 -and $quiet.Text.Length -lt $loud.Text.Length) "-Quiet prints less ($($quiet.Text.Length) characters, not $($loud.Text.Length))"
+
+    # --- PowerShell 7
+    $p7 = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+    if ($p7) {
+        $a = (& $p7 -NoProfile -File $fettle -About 2>&1 | ForEach-Object { [string]$_ }) -join "`n"
+        $n = (& $p7 -NoProfile -File $fettle -About -NoRelaunch 2>&1 | ForEach-Object { [string]$_ }) -join "`n"
+        Assert-E2e ($a -match 'PowerShell\s+PowerShell 5\.1' -and $n -match 'PowerShell\s+PowerShell 7') 'from PowerShell 7 it goes on in 5.1, and stays with -NoRelaunch'
+    } else { Assert-E2e $false 'PowerShell 7 is there to test with' }
+
+    # --- a browser that is running
+    $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" | Where-Object { [IO.File]::Exists($_) })[0]
+    if ($edge) {
+        $null = Start-Process -FilePath $edge -ArgumentList '--no-first-run about:blank' -PassThru; Start-Sleep -Seconds 6
+        $f = Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data\Default\Cache\Cache_Data\f_e2e'; Set-TextFile $f 'x'
+        $x = Invoke-Items 'browser.edge.cache'
+        Assert-E2e ($x.By['browser.edge.cache'].status -eq 'skipped' -and [IO.File]::Exists($f) -and @(Get-Process -Name msedge -ErrorAction SilentlyContinue).Count) "a running browser is left alone ($(Format-Item $x.By['browser.edge.cache']))"
+        $x = Invoke-Items 'browser.edge.cache' @('-CloseApps')
+        Assert-E2e (@('done', 'partial') -contains $x.By['browser.edge.cache'].status -and -not [IO.File]::Exists($f)) "-CloseApps closes it and cleans ($(Format-Item $x.By['browser.edge.cache']))"
+    } else { Assert-E2e $false 'Microsoft Edge is there to test with' }
+
+    # --- files in use: a program with a window that holds one, and a file only administrators can change
+    $exe = Join-Path $Out 'holder.exe'
+    Add-Type -OutputType WindowsApplication -OutputAssembly $exe -ReferencedAssemblies System.Windows.Forms -TypeDefinition 'using System; using System.IO; using System.Windows.Forms; static class P { [STAThread] static void Main(string[] a) { using (var f = new FileStream(a[0], FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { Application.Run(new Form { Text = "Fettle e2e holder" }); } } }'
+    $held = Join-Path ([IO.Path]::GetTempPath()) 'fettle-e2e\held.tmp'; Set-TextFile $held 'held'
+    $p = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $held) -PassThru; Start-Sleep -Seconds 3
+    $x = Invoke-Items 'sys.temp.user'
+    Assert-E2e ([IO.File]::Exists($held) -and -not $p.HasExited -and ((@($x.By['sys.temp.user'].lockedBy) -join ' ') + (@($x.By['sys.temp.user'].messages) -join ' ')) -match 'holder') "a file in use stays, and the report names who holds it ($(Format-Item $x.By['sys.temp.user']))"
+    $x = Invoke-Items 'sys.temp.user' @('-CloseLockingApps')
+    Assert-E2e (-not [IO.File]::Exists($held) -and $p.WaitForExit(5000)) "-CloseLockingApps asks the program to close and deletes the file ($(Format-Item $x.By['sys.temp.user']))"
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    $cbs = Join-Path $env:SystemRoot 'Logs\CBS\fettle-e2e.log'; Set-TextFile $cbs 'held'
+    $h = [IO.File]::Open($cbs, 'Open', 'ReadWrite', 'None')
+    try { $x = Invoke-Items 'log.cbs' @('-DeleteAtRestart') } finally { $h.Dispose() }
+    $pend = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations)
+    Assert-E2e ([IO.File]::Exists($cbs) -and ($pend -join '|') -match 'fettle-e2e\.log' -and [int]$x.By['log.cbs'].queued -ge 1) "-DeleteAtRestart queues a file in use ($(Format-Item $x.By['log.cbs']))"
+}
+
+if ($Part -eq 'system') {
+    # --- Local Group Policy: a policy file as gpedit writes it, moved away and put back
+    $gp = Join-Path $env:SystemRoot 'System32\GroupPolicy'; $pol = Join-Path $gp 'Machine\Registry.pol'
+    $u = [Text.Encoding]::Unicode
+    $bytes = [byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + $u.GetBytes("[Software\Policies\FettleE2E`0;x`0;") + [byte[]](4, 0, 0, 0) + $u.GetBytes(';') + [byte[]](4, 0, 0, 0) + $u.GetBytes(';') + [byte[]](1, 0, 0, 0) + $u.GetBytes(']')
+    [void][IO.Directory]::CreateDirectory((Split-Path $pol)); [IO.File]::WriteAllBytes($pol, $bytes)
+    $x = Invoke-Items 'rep.localgpo'
+    Assert-E2e ($x.By['rep.localgpo'].status -eq 'done' -and -not [IO.File]::Exists($pol)) "Local Group Policy is reset ($(Format-Item $x.By['rep.localgpo']))"
+    $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs)
+    Assert-E2e ($r.Code -eq 0 -and [IO.File]::Exists($pol) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($pol)) -eq [Convert]::ToBase64String($bytes)) 'undo puts the policy file back, byte for byte'
+    [IO.File]::Delete($pol)
+
+    # --- page file: automatic, and back
+    $cs = { Get-CimInstance -ClassName Win32_ComputerSystem }
+    if ((& $cs).AutomaticManagedPagefile) { Set-CimInstance -InputObject (& $cs) -Property @{ AutomaticManagedPagefile = $false } }
+    $mm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'; $was = @((Get-ItemProperty -LiteralPath $mm).PagingFiles) -join '|'
+    $x = Invoke-Items 'rep.pagefile'
+    Assert-E2e ((& $cs).AutomaticManagedPagefile) "the page file is managed by Windows ($(Format-Item $x.By['rep.pagefile']))"
+    $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs)
+    Assert-E2e ($r.Code -eq 0 -and -not (& $cs).AutomaticManagedPagefile -and (@((Get-ItemProperty -LiteralPath $mm).PagingFiles) -join '|') -eq $was) "undo puts the page file setting back ($was)"
+
+    # --- Windows Update folders: renamed, and back
+    $sd = Join-Path $env:SystemRoot 'SoftwareDistribution'; [void][IO.Directory]::CreateDirectory((Join-Path $sd 'Download')); Set-TextFile (Join-Path $sd 'Download\fettle-e2e.txt') 'x'
+    $x = Invoke-Items 'wu.reset'
+    Assert-E2e ($x.By['wu.reset'].status -eq 'done' -and -not [IO.File]::Exists((Join-Path $sd 'Download\fettle-e2e.txt')) -and (Get-Service cryptsvc).Status -eq 'Running') "Windows Update is reset, and its services run again ($(Format-Item $x.By['wu.reset']))"
+    $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs)
+    Assert-E2e ([IO.File]::Exists((Join-Path $sd 'Download\fettle-e2e.txt'))) "undo puts the folders back (exit $($r.Code); $(($r.Text -split "`n" | Select-Object -Last 1)))"
+
+    # --- saved credentials
+    $null = & cmdkey.exe /generic:fettle-e2e /user:u /pass:p
+    $x = Invoke-Items 'exp.credentials'
+    Assert-E2e (((& cmdkey.exe /list) -join ' ') -notmatch 'fettle-e2e') "saved credentials are cleared ($(Format-Item $x.By['exp.credentials']))"
+
+    # --- shadow copies: all but the newest, then all
+    $count = { @(Get-CimInstance -ClassName Win32_ShadowCopy | Where-Object { $_.ClientAccessible }).Count }
+    foreach ($n in 1..2) { $null = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = "$env:SystemDrive\"; Context = 'ClientAccessible' } }
+    $n0 = & $count
+    $x = Invoke-Items 'sto.restorepoints.old' @('-AcknowledgeForensic'); $n1 = & $count
+    $y = Invoke-Items 'sto.restorepoints.all' @('-AcknowledgeForensic'); $n2 = & $count
+    Assert-E2e ($n0 -ge 2 -and $n1 -eq 1 -and $n2 -eq 0) "shadow copies: $n0, then the newest one ($n1), then none ($n2)"
+
+    # --- the other repairs and resets. Left out: what cuts the network (net.reset, winsock, tcpip), wipes, DISM and SFC.
+    $x = Invoke-Items 'net.arp,net.netbios,net.winhttp,net.wininet,net.firewall,net.kerberos,rep.iconcache,rep.fontcache,rep.search,rep.power,rep.perfcounters,rep.spooler,rep.wmi,rep.diskscan,rep.appx.reregister,exp.clipboard,sto.hibernate.off,sto.optimize,sto.storagesense.policy,sys.cleanmgr.*' @('-AcknowledgeForensic')
+    foreach ($i in $x.Report.items) { Write-Host ('      {0} {1}, {2} s' -f $i.id, (Format-Item $i), $i.seconds) }
+    Assert-E2e (@($x.Report.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0 -and @($x.Report.items | Where-Object { $_.status -eq 'done' }).Count -ge 10) "the other repairs and resets: $((@($x.Report.items) | Group-Object status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
+    Test-ReportFiles $x.Dir 'repairs'
+    $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs); Assert-E2e ($r.Code -eq 0) "and their undo ($(($r.Text -split "`n" | Select-Object -Last 1)))"
+    $x = Invoke-Items 'sto.ghostdevices,sto.drivers.old'
+    Assert-E2e (@($x.Report.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0) "old drivers and devices that are gone ($(Format-Item $x.By['sto.drivers.old']); $(Format-Item $x.By['sto.ghostdevices']))"
+}
+
+if ($Part -eq 'removals') {
+    # --- a program with an uninstaller in Program Files, one anybody could change, and one of the user's
+    $src = 'using System; using Microsoft.Win32; static class U { static int Main(string[] a) { using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", true)) k.DeleteSubKeyTree(a[0], false); return 3010; } }'
+    $un = Join-Path $env:ProgramFiles 'FettleE2E\un.exe'; [void][IO.Directory]::CreateDirectory((Split-Path $un)); Add-Type -TypeDefinition $src -OutputType ConsoleApplication -OutputAssembly $un
+    $open = Join-Path $Out 'un.exe'; Copy-Item -LiteralPath $un -Destination $open
+    $uk = 'Microsoft\Windows\CurrentVersion\Uninstall'
+    foreach ($e in @(@('HKLM:\SOFTWARE', 'E2EGood', $un), @('HKLM:\SOFTWARE', 'E2EOpen', $open), @('HKCU:\Software', 'E2EUser', $un))) {
+        $k = "$($e[0])\$uk\$($e[1])"; $null = New-Item -Path $k -Force
+        Set-ItemProperty -LiteralPath $k -Name DisplayName -Value "Windows PC Health Check $($e[1])"; Set-ItemProperty -LiteralPath $k -Name QuietUninstallString -Value ('"{0}" {1}' -f $e[2], $e[1])
+    }
+    $x = Invoke-Items 'bloat.win32.ms.pchealthcheck'; $i = $x.By['bloat.win32.ms.pchealthcheck']
+    Assert-E2e (-not (Test-Path -LiteralPath "HKLM:\SOFTWARE\$uk\E2EGood") -and (@($i.messages) -join ' ') -match 'restart needed') "a program is uninstalled quietly, and its restart passed on ($(Format-Item $i))"
+    Assert-E2e ((Test-Path -LiteralPath "HKLM:\SOFTWARE\$uk\E2EOpen") -and (Test-Path -LiteralPath "HKCU:\Software\$uk\E2EUser") -and [int]$i.refused -ge 1) 'an uninstaller others can change, or of the user, is not run elevated'
+
+    # --- an optional feature
+    $null = Enable-WindowsOptionalFeature -Online -FeatureName TelnetClient -All -NoRestart -ErrorAction SilentlyContinue
+    if ((Get-WindowsOptionalFeature -Online -FeatureName TelnetClient).State -eq 'Enabled') {
+        $x = Invoke-Items 'feat.opt.telnetclient'
+        Assert-E2e ((Get-WindowsOptionalFeature -Online -FeatureName TelnetClient).State -ne 'Enabled') "an optional feature is turned off ($(Format-Item $x.By['feat.opt.telnetclient']))"
+    } else { Assert-E2e $false 'the Telnet client can be turned on to test with' }
+
+    # --- Features on Demand: every one that is installed, up to low risk
+    $caps = { @(Get-WindowsCapability -Online | Where-Object { $_.State -eq 'Installed' } | ForEach-Object { $_.Name }) }
+    $c0 = & $caps
+    $x = Invoke-Items 'feat.cap.*' @('-MaxRisk', 'low')
+    $c1 = & $caps
+    $done = @($x.Report.items | Where-Object { $_.status -eq 'done' })
+    Assert-E2e (@($x.Report.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0 -and ($c0.Count - $c1.Count) -eq $done.Count) "Features on Demand: $($done.Count) removed ($((@($done | ForEach-Object { $_.id })) -join ', ')), $($c0.Count) installed before and $($c1.Count) after"
+
+    # --- a Store app: made, signed and installed here, for this account and for new ones
+    $bin = @(Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)[0]
+    if ($bin) {
+        $dir = Join-Path $Out 'appx'; [void][IO.Directory]::CreateDirectory("$dir\src")
+        Copy-Item -LiteralPath $un -Destination "$dir\src\app.exe"
+        Add-Type -AssemblyName System.Drawing; $bmp = New-Object Drawing.Bitmap 150, 150; $bmp.Save("$dir\src\logo.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+        [IO.File]::WriteAllText("$dir\src\AppxManifest.xml", '<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"><Identity Name="king.com.FettleE2E" Publisher="CN=FettleE2E" Version="1.0.0.0" ProcessorArchitecture="x64"/><Properties><DisplayName>Fettle E2E</DisplayName><PublisherDisplayName>Fettle</PublisherDisplayName><Logo>logo.png</Logo></Properties><Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0"/></Dependencies><Resources><Resource Language="en-us"/></Resources><Applications><Application Id="App" Executable="app.exe" EntryPoint="Windows.FullTrustApplication"><uap:VisualElements DisplayName="Fettle E2E" Description="Fettle E2E" BackgroundColor="transparent" Square150x150Logo="logo.png" Square44x44Logo="logo.png"/></Application></Applications><Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities></Package>')
+        $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=FettleE2E' -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+        $null = Export-Certificate -Cert $cert -FilePath "$dir\e2e.cer"; $null = Import-Certificate -FilePath "$dir\e2e.cer" -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople'
+        $was = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $made = (& $bin.FullName pack /o /d "$dir\src" /p "$dir\e2e.appx" 2>&1 | Select-Object -Last 2) -join ' '
+        $signed = (& (Join-Path (Split-Path $bin.FullName) 'signtool.exe') sign /fd SHA256 /sha1 $cert.Thumbprint "$dir\e2e.appx" 2>&1 | Select-Object -Last 2) -join ' '
+        $ErrorActionPreference = $was
+        $mine = { @(Get-AppxPackage -Name 'king.com.FettleE2E').Count }; $prov = { @(Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -eq 'king.com.FettleE2E' }).Count }
+        try {
+            Add-AppxPackage -Path "$dir\e2e.appx" -ErrorAction Stop
+            $x = Invoke-Items 'bloat.sponsored.king-com-' @('-AppxScope', 'CurrentUser')
+            Assert-E2e ((& $mine) -eq 0 -and $x.By['bloat.sponsored.king-com-'].status -eq 'done') "a Store app is removed for this account ($(Format-Item $x.By['bloat.sponsored.king-com-']))"
+            $null = Add-AppxProvisionedPackage -Online -PackagePath "$dir\e2e.appx" -SkipLicense -ErrorAction Stop
+            Add-AppxPackage -Path "$dir\e2e.appx" -ErrorAction SilentlyContinue
+            $before = "$(& $mine) installed, $(& $prov) provisioned"
+            $x = Invoke-Items 'bloat.sponsored.king-com-'
+            Assert-E2e ((& $mine) -eq 0 -and (& $prov) -eq 0) "and for every account and new ones ($before; $(Format-Item $x.By['bloat.sponsored.king-com-']))"
+        } catch { Assert-E2e $false "the test app can be installed ($($_.Exception.Message); $made; $signed)" }
+    } else { Assert-E2e $false 'the Windows SDK is there to make a test app with' }
+}
+
 if ($Part -eq 'broad') {
     # Left out: DISM and SFC repairs, component cleanup and Disk Cleanup take many minutes and test Windows, not Fettle.
     $r = Invoke-Fettle @('-Run', '-Include', '*', '-Exclude', 'wu.*,rep.dism,rep.sfc,rep.store,rep.diskscan,sto.optimize,*.cleanmgr.*,feat.*', '-MaxRisk', 'low', '-Force', '-AcknowledgeForensic', '-LogRoot', $runs)
@@ -247,16 +452,18 @@ if ($Part -eq 'broad') {
     if ($r.Code) { $r.Text -split "`n" | Select-String 'WARN|ERROR|failed' | Select-Object -First 20 | ForEach-Object { Write-Host "      $_" } }
 }
 
-if ($Part -eq 'window') {
+if (@('window', 'controls') -contains $Part) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
-    Add-Type -Namespace E2e -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
+    Add-Type -Namespace E2e -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l); [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Cb f, IntPtr l); delegate bool Cb(IntPtr h, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); static string Cls(IntPtr h) { var s = new System.Text.StringBuilder(99); GetClassName(h, s, 99); return s.ToString(); } public static IntPtr NameBox(IntPtr dlg) { IntPtr hit = IntPtr.Zero; EnumChildWindows(dlg, (h, l) => { if (Cls(h) == "Edit" && IsWindowVisible(h) && Cls(GetParent(h)) == "ComboBox") { hit = h; return false; } return true; }, IntPtr.Zero); return hit; }'
     [void][E2e.Native]::SetProcessDPIAware()
     $AE = [Windows.Automation.AutomationElement]
     Set-TextFile (Join-Path ([IO.Path]::GetTempPath()) 'fettle-e2e\window.tmp') ('w' * 60000)
     $mru = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU'
     $null = New-Item -Path $mru -Force; Set-ItemProperty -LiteralPath $mru -Name 'a' -Value 'notepad\1'
     $log = Join-Path $Out 'window-out.txt'
-    $p = Start-Process -FilePath $ps51 -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogRoot "{1}" -Theme Light -Include sys.temp.user,exp.runmru' -f $fettle, $runs) -PassThru -RedirectStandardOutput $log
+    # controls undoes a run in the window: this one.
+    $toUndo = $(if ($Part -eq 'controls') { (Invoke-Items 'exp.runmru' @('-AcknowledgeForensic')).Dir })
+    $p = Start-Process -FilePath $ps51 -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogRoot "{1}" {2}' -f $fettle, $runs, $(if ($Part -eq 'controls') { '-Gui' } else { '-Theme Light -Include sys.temp.user,exp.runmru' })) -PassThru -RedirectStandardOutput $log
 
     function Wait-For([scriptblock]$Test, [int]$Seconds, [string]$What) {
         $end = (Get-Date).AddSeconds($Seconds)
@@ -281,8 +488,90 @@ if ($Part -eq 'window') {
         } catch { Write-Host "      no screenshot ${Name}: $($_.Exception.Message)" }
     }
 
+    # A native box or dialog of Fettle whose text matches, once it is there.
+    function Wait-Box([string]$Text) { return (Wait-For { foreach ($w in @(Get-Windows)) { if ($w.Current.ClassName -eq '#32770' -and @(@($w.Current.Name) + @(Get-Names $w)) -match $Text) { return $w } } } 20 "the box that says '$Text'") }
+    function Send-Command($Box, [int]$Id) { if ($Box) { [void][E2e.Native]::PostMessage([IntPtr]$Box.Current.NativeWindowHandle, 0x111, [IntPtr]$Id, [IntPtr]::Zero) } }
+    # Types a path into a file dialog and presses its button.
+    function Send-File($Dialog, [string]$Path) {
+        if (-not $Dialog) { return }
+        $edit = Wait-For { $h = [E2e.Native]::NameBox([IntPtr]$Dialog.Current.NativeWindowHandle); if ($h -ne [IntPtr]::Zero) { $h } } 15 'the file name box'
+        if ($edit) { [void][E2e.Native]::SendMessage($edit, 0xC, [IntPtr]::Zero, $Path); Start-Sleep -Milliseconds 500; Send-Command $Dialog 1 }
+    }
+    function Select-Entry($List, [int]$Index) {
+        $x = $List.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern); $x.Expand(); Start-Sleep -Milliseconds 400
+        $all = $List.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)))
+        $all[$Index].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); $x.Collapse(); Start-Sleep -Milliseconds 400
+    }
+    function Switch-Box($El) { $El.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle(); Start-Sleep -Milliseconds 400 }
+
     $main = Wait-For { @(Get-Windows | Where-Object { Find-Id $_ 'BtnRunReport' })[0] } 90 'the window opens'
-    if ($main) {
+    if ($main -and $Part -eq 'controls') {
+        $idle = { (Find-Id $main 'BtnAnalyze').Current.IsEnabled }
+        $text = { param($id) (Find-Id $main $id).Current.Name }
+        $count = { [int]((& $text 'TxtSelCount') -replace '\D.*') }
+        $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match 'Measure space finished' } 240 'the window checks the PC and measures it'
+        $safe = & $count; Assert-E2e ($safe -gt 0) "the Safe items are selected at first ($safe)"
+
+        # Selection, presets, filter and risk
+        Push-Button (Find-Id $main 'BtnSelectNone'); Assert-E2e ((& $count) -eq 0) 'Clear selection'
+        Push-Button (Find-Id $main 'BtnSelectAll'); $every = & $count; Assert-E2e ($every -gt $safe) "Select all ($every)"
+        Select-Entry (Find-Id $main 'CmbPreset') 2; Push-Button (Find-Id $main 'BtnApplyPreset'); $privacy = & $count
+        Assert-E2e ($privacy -gt 0 -and $privacy -ne $safe -and $privacy -lt $every) "Select preset: Privacy sweep ($privacy)"
+        Push-Button (Find-Id $main 'BtnSelectNone')
+        (Find-Id $main 'TxtFilter').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('recycle bin'); Start-Sleep -Seconds 1
+        Push-Button (Find-Id $main 'BtnSelectAll'); $few = & $count; Assert-E2e ($few -ge 1 -and $few -le 5) "Filter narrows what Select all takes ($few)"
+        (Find-Id $main 'TxtFilter').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue(''); Start-Sleep -Seconds 1
+        Push-Button (Find-Id $main 'BtnSelectNone'); Select-Entry (Find-Id $main 'CmbRisk') 0; Push-Button (Find-Id $main 'BtnSelectAll'); $low = & $count
+        Assert-E2e ($low -gt 0 -and $low -lt $every) "Max risk safe narrows it too ($low)"
+        Select-Entry (Find-Id $main 'CmbRisk') 3
+        Switch-Box (Find-Id $main 'ChkShowAll'); $rel = & $text 'TxtRelevance'; Assert-E2e ($rel -match '^Showing all') "Show items that do not apply ($rel)"; Switch-Box (Find-Id $main 'ChkShowAll')
+
+        # Reports, copy and CSV; measure and re-check
+        Push-Button (Find-Id $main 'BtnReport'); Assert-E2e ([bool](Wait-For { @(Get-Texts $main) -match '^Selection report' } 10 'the selection report shows')) 'Selection report'
+        $csvFile = Join-Path $Out 'selection.csv'
+        Push-Button (Find-Name $main 'Save as CSV...'); Send-File (Wait-Box 'Save') $csvFile
+        $null = Wait-For { [IO.File]::Exists($csvFile) } 15 'the CSV file is written'
+        Assert-E2e ([IO.File]::Exists($csvFile) -and @(Import-Csv -LiteralPath $csvFile).Count -eq $low) "Save as CSV writes every row ($low)"
+        Push-Button (Find-Id $main 'BtnMeasure'); $null = Wait-For { -not (Find-Id $main 'BtnMeasure').Current.IsEnabled } 5 'the measure starts'
+        $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match '^Measure space finished' } 180 'Measure space finishes'; Assert-E2e ((& $text 'TxtStatus') -match '^Measure space finished') "Measure space ($(& $text 'TxtStatus'))"
+        Push-Button (Find-Id $main 'BtnRecheck'); $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match '^Re-check finished' } 90 'Re-check finishes'; Assert-E2e ((& $text 'TxtStatus') -match '^Re-check finished') 'Re-check this PC'
+
+        # Cancel stops an analysis of everything
+        Push-Button (Find-Id $main 'BtnSelectAll'); Push-Button (Find-Id $main 'BtnAnalyze')
+        $null = Wait-For { (Find-Id $main 'BtnCancel').Current.IsEnabled -and (Get-NewestRun 'analyze') } 60 'the analysis starts'
+        Push-Button (Find-Id $main 'BtnCancel'); $null = Wait-For $idle 60 'the analysis stops'
+        $rep = Read-Report (Get-NewestRun 'analyze'); Assert-E2e ($rep.cancelled -and @($rep.items | Where-Object { $_.status -eq 'cancelled' }).Count -gt 0) "Cancel stops the analysis, and the report says so ($(& $text 'TxtStatus'))"
+
+        # Settings: a theme, an option, and the community rules, downloaded
+        $items = [int]([regex]::Match((& $text 'TxtHeaderSub'), '(\d+) items').Groups[1].Value)
+        Push-Button (Find-Id $main 'BtnSettings'); $null = Wait-For { Find-Id $main 'BtnSettingsOk' } 20 'Settings opens'
+        Select-Entry (Find-Id $main 'CmbTheme') 5; Switch-Box (Find-Id $main 'ChkCloseApps')
+        Push-Button (Find-Id $main 'BtnWinapp2Download')
+        $state = Wait-For { $t = & $text 'TxtWinapp2State'; if ($t -match 'OK shows its rules|failed') { $t } } 90 'winapp2.ini is downloaded'
+        Save-Shot (@(Get-Windows | Where-Object { $_.Current.NativeWindowHandle -ne $main.Current.NativeWindowHandle })[0]) '6-settings-rules'
+        Push-Button (Find-Id $main 'BtnSettingsOk'); $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match 'Community rules shown|Could not' } 180 'the rules are read'
+        $now = [int]([regex]::Match((& $text 'TxtHeaderSub'), '(\d+) items').Groups[1].Value)
+        $kept = Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'Fettle\settings.json') -Raw
+        Assert-E2e ($state -notmatch 'failed' -and $now -gt ($items + 1000)) "Settings downloads the community rules and shows them ($items items, then $now; $(& $text 'TxtStatus'))"
+        Assert-E2e ($kept -match 'Midnight' -and $kept -match '(?i)winapp2\W+true') "Settings remembers the theme and the rules ($($kept -replace '\s+', ' '))"
+        Save-Shot $main '7-community-rules'
+
+        # Undo a run, chosen in the file dialog
+        Push-Button (Find-Id $main 'BtnRestore'); Send-File (Wait-Box 'journal\.json') (Join-Path $toUndo 'journal.json'); Send-Command (Wait-Box 'Undo the registry') 1
+        $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match '^Undo finished' } 60 'the undo finishes'
+        Assert-E2e ((& $text 'TxtStatus') -match ', 0 failed' -and (Get-Value $mru 'a') -eq 'notepad\1') "Undo a run ($(& $text 'TxtStatus'))"
+
+        # Report a bug, the run folder, About's Copy
+        Push-Button (Find-Id $main 'BtnBugReport'); Send-Command (Wait-Box 'Bug report saved') 2; $null = Wait-For $idle 30 'the bug report is done'
+        Assert-E2e ((& $text 'TxtStatus') -match '^Bug report saved: (.+)$' -and [IO.File]::Exists((Join-Path $Matches[1] 'BUG.md'))) "Report a bug ($(& $text 'TxtStatus'))"
+        Push-Button (Find-Id $main 'BtnOpenRuns')
+        Push-Button (Find-Id $main 'BtnAbout'); $null = Wait-For { Find-Id $main 'BtnAboutCopy' } 20 'About opens'
+        Push-Button (Find-Id $main 'BtnAboutCopy'); Assert-E2e ([bool](Wait-For { (& $text 'TxtAboutHint') -match '^Copied' } 10 'About answers')) 'About copies its text'
+        Push-Button (Find-Id $main 'BtnAboutClose')
+        [void][E2e.Native]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        Assert-E2e ($p.WaitForExit(30000)) 'the window closes'
+    }
+    elseif ($main) {
         $idle = { (Find-Id $main 'BtnAnalyze').Current.IsEnabled }
         $status = { (Find-Id $main 'TxtStatus').Current.Name }
         $null = Wait-For { (& $idle) -and (& $status) -match 'Measure space finished' } 240 'the window checks the PC and measures it'
@@ -310,7 +599,7 @@ if ($Part -eq 'window') {
             else { Get-Windows | ForEach-Object { Write-Host "      window '$($_.Current.Name)' $($_.Current.ClassName): $((Get-Names $_ | Select-Object -First 6) -join ' | ')" }; Stop-Process -Id $p.Id -Force; break }
         }
     }
-    if ($main -and -not $p.HasExited) {
+    if ($main -and $Part -eq 'window' -and -not $p.HasExited) {
         $null = Wait-For { (& $idle) -and (& $status) -match '^Run finished' } 120 'the run finishes'
         Assert-E2e ((& $status) -match '^Run finished: 2 item') "the run finished ($(& $status))"
         Assert-E2e ($null -eq (Get-Value $mru 'a')) 'the run cleared the Run history'
