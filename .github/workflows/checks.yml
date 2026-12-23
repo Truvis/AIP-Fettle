@@ -1,32 +1,62 @@
+# Runs the development checks, the self-test and the end-to-end tests on every pull request and on main.
+# Nothing here has a secret or can write to the repository, and no action from outside is used except the upload of
+# the window's screenshots.
 name: checks
 on:
   push:
-    branches: [truai/vigilant-noether-21kvyh]
+    branches: [main, 'truai/**']
+  pull_request:
 permissions:
   contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # A plain clone, not actions/checkout: this repository uses SHA-256 object ids, which that action cannot fetch.
+  REPO: ${{ github.server_url }}/${{ github.repository }}
 jobs:
-  probe:
+  static:
+    name: static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: get the code
+        run: git clone --quiet --no-checkout "$REPO" . && git fetch --quiet origin "$GITHUB_REF" && git checkout --quiet FETCH_HEAD && git log --oneline -1
+      - run: sha256sum -c SHA256SUMS
+      - run: python3 -I dev/lint_catalog.py
+      - run: python3 -I dev/ps_static_check.py
+      - run: python3 -I dev/ps_audit.py
+      - run: python3 -I dev/mutation_lint.py
+      - name: self-test, the parts that need no Windows
+        run: pwsh -NoProfile -File Fettle.ps1 -SelfTest
+
+  windows:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        what:
-          - { name: self-test 5.1, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -SelfTest' }
-          - { name: self-test 7, run: 'pwsh.exe -NoProfile -File Fettle.ps1 -SelfTest' }
-          - { name: doctor and about, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -About & powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -Doctor' }
-          - { name: list, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -List' }
-          - { name: analyze deep, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -Analyze -Preset deep' }
-    name: ${{ matrix.what.name }} (${{ matrix.os }})
+        test:
+          - { name: self-test in 5.1, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -SelfTest' }
+          - { name: self-test in 7, run: 'pwsh.exe -NoProfile -File Fettle.ps1 -SelfTest' }
+          - { name: every mode, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part modes -Disposable' }
+          - { name: run and undo, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part run -Disposable' }
+          - { name: every low-risk item, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part broad -Disposable' }
+          - { name: the window, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part window -Disposable' }
+    name: ${{ matrix.test.name }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      # A plain clone, not actions/checkout: this repository uses SHA-256 object ids, which that action cannot fetch.
       - name: get the code
         shell: cmd
-        run: |
-          git clone --quiet --depth 1 --branch %GITHUB_REF_NAME% %GITHUB_SERVER_URL%/%GITHUB_REPOSITORY% . || exit /b 1
-          git log --oneline -1
-          whoami /groups | findstr "S-1-16"
-      - name: run
+        run: git clone --quiet --no-checkout "%REPO%" . && git fetch --quiet origin "%GITHUB_REF%" && git checkout --quiet FETCH_HEAD && git log --oneline -1
+      - name: test
         shell: cmd
-        run: ${{ matrix.what.run }}
+        run: ${{ matrix.test.run }}
+      - name: keep the screenshots
+        if: always() && matrix.test.name == 'the window'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: window-${{ matrix.os }}
+          path: C:\fettle-e2e\*.png
+          if-no-files-found: ignore
+          retention-days: 7

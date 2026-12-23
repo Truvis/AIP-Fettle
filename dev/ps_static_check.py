@@ -378,7 +378,7 @@ def main():
         if not (m_.get('codes') or m_.get('text') or m_.get('counters')) and i.get('id') not in referenced:
             errors.append(f"known issue '{i.get('id')}' has no match rules and is never named in the code")
     # Modes: every mode switch is counted for exclusivity and named in the message.
-    MODES = ['Gui', 'List', 'Analyze', 'Run', 'Restore', 'ExportCatalog', 'SelfTest', 'Doctor', 'BugReport', 'About']
+    MODES = ['Gui', 'List', 'Analyze', 'Run', 'Restore', 'ExportCatalog', 'SelfTest', 'Doctor', 'BugReport', 'RunReport', 'About']
     mm = re.search(r'(?m)^\$modes = @\((.*)\)', raw)
     cm = re.search(r"Choose one of ([^']*)\.'", raw)
     if not mm or not cm:

@@ -220,7 +220,12 @@
     log archives and other backups are never included. Nothing is sent anywhere.
 
 .PARAMETER RunFolder
-    With -BugReport, the run folder (or a file in it) to report instead of the newest run.
+    With -BugReport or -RunReport, the run folder (or a file in it) to report instead of the newest run.
+
+.PARAMETER RunReport
+    Report on the newest finished -Analyze or -Run, or the one in -RunFolder: print what each item did, and say where
+    its web page (report.html) and spreadsheet (report.csv) are. Every run keeps both in its folder; for a run made
+    before 1.13.0 they are written to %LOCALAPPDATA%\Fettle\reports. Runs nothing.
 
 .PARAMETER Theme
     The look of the window. Auto (the default) follows Windows: light or dark as its apps are, and a Windows
@@ -277,6 +282,10 @@
 .EXAMPLE
     .\Fettle.ps1 -Doctor
     Checks this PC for known problems and prints the fix for each one it finds.
+
+.EXAMPLE
+    .\Fettle.ps1 -RunReport
+    Prints what the newest run did and says where its web page and CSV file are.
 
 .EXAMPLE
     .\Fettle.ps1 -BugReport
@@ -350,6 +359,7 @@ param(
     [switch]$Doctor,
     [switch]$BugReport,
     [string]$RunFolder,
+    [switch]$RunReport,
     [ValidateSet('Auto', 'Light', 'Graphite', 'Sand', 'Ocean', 'Midnight', 'Forest', 'Cyberpunk', 'Starship', 'Phosphor')][string]$Theme = 'Auto',
     [switch]$About
 )
@@ -855,9 +865,11 @@ function New-FettleGuard {
 #   Out:     [bool]. Folders inside a user-data folder are not roots and return $false.
 function Test-FettleUserDataRoot($Guard, [string]$Path) {
     foreach ($u in $Guard.UserData) { if ($Path.Equals($u, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
-    $parent = [IO.Path]::GetDirectoryName($Path)
-    $leaf = [IO.Path]::GetFileName($Path)
-    if ($parent -and $leaf -and $leaf.StartsWith('OneDrive', [StringComparison]::OrdinalIgnoreCase)) {
+    # Split at the last backslash, not with [IO.Path], which knows no backslash on the macOS and Linux the self-test also
+    # runs on.
+    $cut = $Path.LastIndexOf('\')
+    if ($cut -gt 0 -and $Path.Substring($cut + 1).StartsWith('OneDrive', [StringComparison]::OrdinalIgnoreCase)) {
+        $parent = $Path.Substring(0, $cut)
         foreach ($p in $Guard.Profiles) { if ($parent.Equals($p, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
     }
     return $false
@@ -5815,6 +5827,202 @@ function Save-FettleJson($Object, [string]$Path) {
     }
 }
 
+# --- Reports on a finished run (1.13.0) -----------------------------------------------------------------------
+# report.json holds everything about a run, for programs. The functions below turn it into what a person reads: rows
+# and a few summary lines, which the window's Run report, -RunReport, report.html and report.csv all share.
+
+# The columns of a run's report, as Copy, Save as CSV and report.csv write them.
+$script:FettleRunColumns = @('Item', 'Id', 'Category', 'Risk', 'Result', 'Space', 'Bytes', 'Files', 'Registry keys', 'Registry values', 'Changed', 'In use', 'Denied', 'Refused', 'Seconds', 'Details', 'Fix')
+# The columns that hold plain numbers, which a spreadsheet may read as such.
+$script:FettleNumberColumns = @('Bytes', 'Files', 'Registry keys', 'Registry values', 'Changed', 'In use', 'Denied', 'Refused', 'Seconds')
+
+# Get-FettleRunRows: One row per item of a run's report: failed items first, then partial, done, cancelled and skipped,
+#   and within each the largest first, then in the order they ran.
+#   In:      $Report, from Invoke-FettleRun or read back from report.json.
+#   Out:     [object[]] of [pscustomobject] @{ Id; Name; Category; Risk; Status; Bytes; Space ('' when it freed none);
+#            Files; RegKeys; RegValues; Changed; Locked; Denied; Refused; Seconds; Detail; Fix; Rank; Order }.
+function Get-FettleRunRows($Report) {
+    $rank = @{ failed = 0; partial = 1; done = 2; cancelled = 3; skipped = 4 }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in @($Report.items)) {
+        if (-not $r) { continue }
+        $status = [string]$r.status
+        $rows.Add([pscustomobject]@{
+                Id = [string]$r.id; Name = [string]$r.name; Category = [string]$r.category; Risk = [string]$r.risk; Status = $status
+                Bytes = [int64]$r.bytes; Space = $(if ([int64]$r.bytes) { Format-FettleBytes $r.bytes } else { '' })
+                Files = [int64]$r.files; RegKeys = [int64]$r.regKeys; RegValues = [int64]$r.regValues; Changed = [int64]$r.changed
+                Locked = [int64]$r.locked; Denied = [int64]$r.denied; Refused = [int64]$r.refused; Seconds = [double]$r.seconds
+                Detail = Format-FettleResultLine $r; Fix = $(if ($r.fix) { [string]$r.fix.fix } else { '' })
+                Rank = $(if ($rank.ContainsKey($status)) { $rank[$status] } else { 5 }); Order = $rows.Count
+            })
+    }
+    return @($rows | Sort-Object -Property @{ Expression = { $_.Rank } }, @{ Expression = { $_.Bytes }; Descending = $true }, @{ Expression = { $_.Order } })
+}
+
+# Get-FettleRunCells: One row of a run's report as the text of its columns ($script:FettleRunColumns). Numbers are written
+#   the same way in every regional format.
+function Get-FettleRunCells($Row) {
+    return @($Row.Name, $Row.Id, $Row.Category, $Row.Risk, $Row.Status, $Row.Space, [string]$Row.Bytes, [string]$Row.Files, [string]$Row.RegKeys, [string]$Row.RegValues,
+        [string]$Row.Changed, [string]$Row.Locked, [string]$Row.Denied, [string]$Row.Refused, [string]$Row.Seconds, $Row.Detail, $Row.Fix)
+}
+
+# Format-FettleReportTime: A time of report.json as "2026-12-23 16:50:02", in this PC's time. PowerShell 7 reads it back
+#   as a date in local time, Windows PowerShell 5.1 as text with its offset; text that is not a time is returned as it is.
+function Format-FettleReportTime($Value) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    if ($Value -is [DateTime]) { return $(if ($Value.Kind -eq [DateTimeKind]::Utc) { $Value.ToLocalTime() } else { $Value }).ToString('yyyy-MM-dd HH:mm:ss', $inv) }
+    $at = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse([string]$Value, $inv, [Globalization.DateTimeStyles]::None, [ref]$at)) { return $at.LocalDateTime.ToString('yyyy-MM-dd HH:mm:ss', $inv) }
+    return [string]$Value
+}
+
+# Get-FettleRunTitle: "Run of 2026-12-23 16:50:02" or "Dry run of ...", the title of a run's report.
+function Get-FettleRunTitle($Report) {
+    return ('{0} of {1}' -f $(if ([string]$Report.mode -eq 'run') { 'Run' } else { 'Dry run' }), (Format-FettleReportTime $Report.started))
+}
+
+# Format-FettleRunSummary: The lines at the top of a run's report: where and how it ran, how many items ended how, the
+#   space, and what is left to do (a restart, programs to open again, known fixes).
+#   In:      $Report; $Rows (Get-FettleRunRows).
+function Format-FettleRunSummary($Report, $Rows) {
+    $rows = @($Rows)
+    $isRun = ([string]$Report.mode -eq 'run')
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $build = [string]$Report.os.build + $(if ($null -ne $Report.os.ubr -and [string]$Report.os.ubr) { '.' + [string]$Report.os.ubr } else { '' })
+    $lines.Add(('Fettle {0} on {1}, build {2}, as {3}{4}. Finished {5}.' -f $Report.version, $Report.os.product, $build, $Report.user, $(if ($Report.admin) { ' (administrator)' } else { ' (not administrator)' }), (Format-FettleReportTime $Report.finished)))
+    $counts = [ordered]@{ done = 0; partial = 0; failed = 0; cancelled = 0; skipped = 0 }
+    $sum = [int64]0; $fixes = 0
+    foreach ($r in $rows) { $counts[$r.Status] = 1 + [int]$counts[$r.Status]; $sum += $r.Bytes; if ($r.Fix) { $fixes++ } }
+    $lines.Add(('{0}: {1}.' -f (Format-FettleCount $rows.Count 'item' 'items'), $(if ($rows.Count) { @($counts.Keys | Where-Object { $counts[$_] } | ForEach-Object { '{0} {1}' -f $counts[$_], $_ }) -join ', ' } else { 'nothing ran' })))
+    $lines.Add(('{0}: {1}. Disk Cleanup and removed apps, Windows features and shadow copies are not counted in it.' -f $(if ($isRun) { 'Space freed' } else { 'Space to free' }), (Format-FettleBytes $sum)))
+    if ($Report.cancelled) { $lines.Add('It was cancelled before the end.') }
+    if ($Report.restorePoint) { $lines.Add(('Restore point: {0}.' -f ([string]$Report.restorePoint).TrimEnd('.'))) }
+    if ([int]$Report.restartQueued -gt 0) { $lines.Add(('Restart Windows to finish: {0} that were in use are queued for deletion.' -f (Format-FettleCount $Report.restartQueued 'file' 'files'))) }
+    $reopen = @(@($Report.reopenYourself) | Where-Object { $_ })
+    if ($reopen.Count) { $lines.Add(('Closed to delete files they had open; open them again if you need them: {0}.' -f ($reopen -join ', '))) }
+    if ($fixes) { $lines.Add(('{0} a known fix, in the last column.' -f (Format-FettleCount $fixes 'item has' 'items have'))) }
+    return $lines.ToArray()
+}
+
+# ConvertTo-FettleRunHtml: A run's report as one web page: the summary, the space by category and every item.
+#   What:    No script, no picture and no link to anywhere, and a content security policy that allows none, so opening it
+#            loads nothing. Every value is HTML-encoded: item names can come from winapp2.ini, startup apps and task
+#            names. Follows the light or dark setting of the browser, and prints.
+function ConvertTo-FettleRunHtml($Report) {
+    $rows = @(Get-FettleRunRows $Report)
+    $title = [Net.WebUtility]::HtmlEncode((Get-FettleRunTitle $Report))
+    $spaceHead = $(if ([string]$Report.mode -eq 'run') { 'Freed' } else { 'To free' })
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append(@"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fettle report: $title</title>
+<style>
+:root { color-scheme: light dark; --text: #1b1f24; --muted: #57606a; --back: #ffffff; --line: #d0d7de; --head: #f3f5f7; --ok: #116329; --warn: #7d4e00; --bad: #a40e26; }
+@media (prefers-color-scheme: dark) { :root { --text: #e6edf3; --muted: #9da7b3; --back: #0d1117; --line: #30363d; --head: #161b22; --ok: #56d364; --warn: #e3b341; --bad: #ff7b72; } }
+body { font: 14px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--back); margin: 24px; }
+h1 { font-size: 22px; margin: 0 0 8px; }
+h2 { font-size: 16px; margin: 24px 0 8px; }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+th { background: var(--head); }
+td.n, th.n { text-align: right; white-space: nowrap; }
+.id, .fix { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.done { color: var(--ok); }
+.partial, .cancelled { color: var(--warn); }
+.failed { color: var(--bad); font-weight: 600; }
+.skipped { color: var(--muted); }
+</style>
+</head>
+<body>
+<h1>$title</h1>
+<ul>
+
+"@)
+    foreach ($s in @(Format-FettleRunSummary $Report $rows)) { [void]$sb.Append('<li>').Append([Net.WebUtility]::HtmlEncode($s)).Append("</li>`n") }
+    [void]$sb.Append("</ul>`n")
+    $cats = @(Get-FettleCategorySpace @($Report.items | Where-Object { $_ }))
+    if ($cats.Count) {
+        [void]$sb.Append("<h2>By category</h2>`n<div class=`"wide`"><table>`n<tr><th>Category</th><th class=`"n`">Items</th><th class=`"n`">$spaceHead</th></tr>`n")
+        foreach ($c in $cats) {
+            [void]$sb.Append('<tr><td>').Append([Net.WebUtility]::HtmlEncode($c.category)).Append('</td><td class="n">').Append($c.items).Append('</td><td class="n">').Append([Net.WebUtility]::HtmlEncode((Format-FettleBytes $c.bytes))).Append("</td></tr>`n")
+        }
+        [void]$sb.Append("</table></div>`n")
+    }
+    [void]$sb.Append("<h2>Every item</h2>`n<div class=`"wide`"><table>`n<tr><th>Item</th><th>Category</th><th>Risk</th><th>Result</th><th class=`"n`">$spaceHead</th><th>Details</th></tr>`n")
+    foreach ($r in $rows) {
+        # Only the statuses Fettle writes name a style; a report.json from elsewhere can hold any text.
+        $class = $(if ($r.Rank -lt 5) { $r.Status } else { 'skipped' })
+        [void]$sb.Append('<tr><td>').Append([Net.WebUtility]::HtmlEncode($r.Name)).Append('<div class="id">').Append([Net.WebUtility]::HtmlEncode($r.Id)).Append('</div></td><td>').Append([Net.WebUtility]::HtmlEncode($r.Category))
+        [void]$sb.Append('</td><td>').Append([Net.WebUtility]::HtmlEncode($r.Risk)).Append('</td><td class="').Append($class).Append('">').Append([Net.WebUtility]::HtmlEncode($r.Status))
+        [void]$sb.Append('</td><td class="n">').Append([Net.WebUtility]::HtmlEncode($r.Space)).Append('</td><td>').Append([Net.WebUtility]::HtmlEncode($r.Detail))
+        if ($r.Fix) { [void]$sb.Append('<div class="fix">Fix: ').Append([Net.WebUtility]::HtmlEncode($r.Fix)).Append('</div>') }
+        [void]$sb.Append("</td></tr>`n")
+    }
+    [void]$sb.Append("</table></div>`n</body>`n</html>`n")
+    return $sb.ToString()
+}
+
+# Save-FettleRunReport: Writes a run's report into a folder as report.html and report.csv, and returns the path of
+#   report.html. The CSV has a byte order mark, which Excel needs to read the names right.
+function Save-FettleRunReport($Report, [string]$Folder) {
+    $html = Join-Path $Folder 'report.html'
+    [IO.File]::WriteAllText($html, (ConvertTo-FettleRunHtml $Report), $script:Utf8NoBom)
+    [IO.File]::WriteAllText((Join-Path $Folder 'report.csv'), (ConvertTo-FettleReportCsv (Get-FettleRunRows $Report) $true), (New-Object System.Text.UTF8Encoding($true)))
+    return $html
+}
+
+# Read-FettleRunReport: Reads a finished run's report back from its report.json.
+#   In:      $RunFolder: a run folder, or a file in it; '' for the newest run or dry run under $LogRoot. The window's
+#            measures and undos are not runs.
+#   Out:     [pscustomobject] @{ Folder; Report }. Throws when there is none, or it is not a report Fettle wrote.
+function Read-FettleRunReport([string]$LogRoot, [string]$RunFolder) {
+    $dir = $RunFolder
+    if ($dir) {
+        if ([IO.File]::Exists($dir)) { $dir = [IO.Path]::GetDirectoryName($dir) }
+        if (-not [IO.Directory]::Exists($dir)) { throw ('run folder not found: {0}' -f $RunFolder) }
+    } else {
+        if (-not $LogRoot) { $LogRoot = Join-Path (Get-FettleDataRoot) 'runs' }
+        foreach ($f in @(Find-FettleRunFolder $LogRoot)) { if ([IO.File]::Exists((Join-Path $f 'report.json'))) { $dir = $f; break } }
+        if (-not $dir) { throw ('no finished run was found under {0}. Use -Analyze or -Run first' -f $LogRoot) }
+    }
+    $path = Join-Path $dir 'report.json'
+    if (-not [IO.File]::Exists($path)) { throw ('there is no report.json in {0}: the run did not finish, or it was an undo' -f $dir) }
+    $fs = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    try {
+        # Elevated, it must be the file its path says (Write-FettleRedactedFile gives the reason).
+        if ((Test-FettleProcessElevated) -and (Test-FettleAppFileHandle ([pscustomobject]@{ IsAdmin = $true }) $fs.SafeFileHandle $path)) { throw ('{0} is reached through a link' -f $path) }
+        $bytes = Read-FettleStreamBytes $fs 64MB
+    } finally { $fs.Dispose() }
+    if ($null -eq $bytes) { throw ('{0} is too large to be a report' -f $path) }
+    $rep = $null
+    try { $rep = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)) } catch { throw ('{0} could not be read: {1}' -f $path, $_.Exception.Message) }
+    if (-not $rep -or [string]$rep.tool -ne 'Fettle' -or $null -eq $rep.PSObject.Properties['items']) { throw ('{0} is not a report Fettle wrote' -f $path) }
+    return [pscustomobject]@{ Folder = $dir; Report = $rep }
+}
+
+# Get-FettleRunReportFile: The report.html of a finished run. A run keeps one in its folder since 1.13.0; for an older run
+#   it is made now, with its report.csv, in %LOCALAPPDATA%\Fettle\reports\<run folder name>.
+#   Why there: the folder of an elevated run cannot be written without elevation, and an elevated Fettle does not write
+#            into a folder that programs running as you can swap for a junction (New-FettleProtectedDir).
+function Get-FettleRunReportFile($Ctx, [string]$Folder, $Report) {
+    $have = Join-Path $Folder 'report.html'
+    if ([IO.File]::Exists($have)) { return $have }
+    $out = Join-Path (Join-Path (Get-FettleDataRoot) 'reports') ([IO.Path]::GetFileName($Folder.TrimEnd('\')))
+    if (Test-FettleProcessElevated) {
+        if (-not $Ctx -or -not (Initialize-FettleSafeFs)) { throw 'the report cannot be written safely as administrator here; run -RunReport without elevation' }
+        $made = New-FettleProtectedDir $Ctx $out 'The report folder' ''
+        try { return (Save-FettleRunReport $Report $made.Path) } finally { $made.Hold.Dispose() }
+    }
+    [void][IO.Directory]::CreateDirectory($out)
+    return (Save-FettleRunReport $Report $out)
+}
+
 # Elevated runs also keep their undo journal under HKLM\SOFTWARE\Fettle\Runs\<run folder name>, a key only
 # administrators can change. An elevated undo replays only that copy, and only from backup files whose
 # SHA-256 matches the one recorded in it, so nothing a program running as you without elevation can write is
@@ -7328,7 +7536,8 @@ function Format-FettleResultLine($R) {
     return ($parts -join '; ')
 }
 
-# Invoke-FettleRun: Runs (or, with $Analyze, previews) the selected items and writes report.json; returns the report.
+# Invoke-FettleRun: Runs (or, with $Analyze, previews) the selected items and writes report.json, report.html and
+#   report.csv; returns the report.
 #   Steps:
 #     1. Creates the run folder, reopens programs left closed by an earlier run that stopped early, logs the
 #        context and warnings (elevated as another account, managed PC, Windows 7 or 8.1 without security
@@ -7501,6 +7710,11 @@ function Invoke-FettleRun {
     }
     try { Save-FettleJson $report (Join-Path $Ctx.RunDir 'report.json') }
     catch { Write-FettleLog $Ctx "could not save report.json: $($_.Exception.Message)" 'ERROR' }
+    # The same report for people, as a web page and a CSV file (1.13.0). A measure is not a run: it has none.
+    $forPeople = ''
+    if ($mode -ne 'measure') {
+        try { $forPeople = Save-FettleRunReport $report $Ctx.RunDir } catch { Write-FettleLog $Ctx "could not save report.html and report.csv: $($_.Exception.Message)" 'WARN' }
+    }
     if (-not $Analyze) { Save-FettleJournal $Ctx -Force }
     Write-FettleTiming $Ctx 'total' $runWatch
     $summary = "Fettle {0} finished: {1} item(s), {2}; {3}" -f $mode, $results.Count, (Format-FettleBytes $sumBytes), (($counts.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', ')
@@ -7512,7 +7726,7 @@ function Invoke-FettleRun {
     if ($Ctx.RestartQueued) { Write-FettleLog $Ctx ('Restart Windows to finish: {0} file(s) that were in use are queued for deletion at the next restart.' -f $Ctx.RestartQueued) 'WARN' }
     $fixable = @($results | Where-Object { $_.fix })
     if ($fixable.Count) { Write-FettleLog $Ctx ("{0} item(s) have a known cause and fix; see the fix notes above. For anything else: .\Fettle.ps1 -BugReport" -f $fixable.Count) 'WARN' }
-    Write-FettleLog $Ctx "report: $(Join-Path $Ctx.RunDir 'report.json')"
+    Write-FettleLog $Ctx "report: $(if ($forPeople) { $forPeople + ' (and report.csv, report.json)' } else { Join-Path $Ctx.RunDir 'report.json' })"
     if (-not $Analyze) { Write-FettleEvent $Ctx 1001 ($summary + "`r`nRun folder: " + $Ctx.RunDir) }
     if ($Ctx.OnProgress) { & $Ctx.OnProgress 100 'Done' }
     return $report
@@ -11150,6 +11364,8 @@ $script:FettleXaml = @'
           <TextBlock x:Name="TxtSelCount" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{DynamicResource Fe.Muted}"/>
           <Button x:Name="BtnReport" Content="Selection report" Margin="10,0,0,0"
                   ToolTip="Lists the selected items in the right panel, largest first: what each would free, its risk, and whether it applies here. The report can be copied or saved as CSV."/>
+          <Button x:Name="BtnRunReport" Content="Run report" Margin="6,0,0,0"
+                  ToolTip="Shows what the last Analyze or Run did, item by item: its result, the space, what to fix. It can be copied, saved as CSV or opened as a web page."/>
         </StackPanel>
       </WrapPanel>
     </Border>
@@ -11214,7 +11430,7 @@ $script:FettleXaml = @'
 
 $script:FettleUiNames = @('ImgLogo', 'TxtHeaderSub', 'BtnSettings', 'BtnRestore', 'BtnOpenRuns', 'BtnBugReport', 'BtnAbout',
     'Banner', 'BannerText', 'BtnElevate', 'CmbPreset', 'BtnApplyPreset', 'TxtFilter', 'CmbRisk', 'BtnSelectAll', 'BtnSelectNone',
-    'TxtSelCount', 'BtnReport', 'ChkShowAll', 'TxtRelevance', 'BtnRecheck', 'BtnMeasure', 'TxtSpace', 'BtnAnalyze', 'BtnRun', 'BtnCancel', 'TxtStatus', 'Progress', 'Tree',
+    'TxtSelCount', 'BtnReport', 'BtnRunReport', 'ChkShowAll', 'TxtRelevance', 'BtnRecheck', 'BtnMeasure', 'TxtSpace', 'BtnAnalyze', 'BtnRun', 'BtnCancel', 'TxtStatus', 'Progress', 'Tree',
     'Details', 'TxtLog')
 
 # The Settings dialog (Show-FettleSettings): the options for the next Analyze or Run, which were the bottom row of the
@@ -12256,28 +12472,35 @@ function ConvertTo-FettleSheetText([string]$Text) {
 }
 
 # ConvertTo-FettleReportCsv: A report as CSV: a header and a row per item, every field quoted (RFC 4180), text guarded
-#   against formulas (ConvertTo-FettleSheetText). The Bytes column holds plain numbers.
-function ConvertTo-FettleReportCsv($Rows) {
+#   against formulas (ConvertTo-FettleSheetText). The columns of $script:FettleNumberColumns hold plain numbers. With
+#   $Run the rows are those of a finished run (Get-FettleRunRows, 1.13.0).
+function ConvertTo-FettleReportCsv($Rows, [bool]$Run = $false) {
+    $columns = @($(if ($Run) { $script:FettleRunColumns } else { $script:FettleReportColumns }))
+    $plain = @($columns | ForEach-Object { $script:FettleNumberColumns -contains $_ })
     $sb = [System.Text.StringBuilder]::new()
-    $q = { param($v) '"' + ([string]$v).Replace('"', '""') + '"' }
-    [void]$sb.Append((@($script:FettleReportColumns | ForEach-Object { & $q $_ }) -join ',')).Append("`r`n")
+    [void]$sb.Append('"').Append(($columns -join '","')).Append("`"`r`n")
     foreach ($r in @($Rows)) {
-        $cells = @(Get-FettleReportCells $r)
-        $out = for ($i = 0; $i -lt $cells.Count; $i++) { & $q $(if ($script:FettleReportColumns[$i] -eq 'Bytes') { $cells[$i] } else { ConvertTo-FettleSheetText ([string]$cells[$i]) }) }
-        [void]$sb.Append((@($out) -join ',')).Append("`r`n")
+        $cells = @($(if ($Run) { Get-FettleRunCells $r } else { Get-FettleReportCells $r }))
+        for ($i = 0; $i -lt $cells.Count; $i++) {
+            $text = [string]$cells[$i]
+            if (-not $plain[$i]) { $text = [string](ConvertTo-FettleSheetText $text) }
+            [void]$sb.Append($(if ($i) { ',"' } else { '"' })).Append($text.Replace('"', '""')).Append('"')
+        }
+        [void]$sb.Append("`r`n")
     }
     return $sb.ToString()
 }
 
 # ConvertTo-FettleReportText: A report as text to paste: a title line, the summary, then the rows with tabs between
-#   the columns, so a spreadsheet takes them as columns. Tabs and line breaks inside a cell become spaces.
-function ConvertTo-FettleReportText([string]$Title, [string[]]$Summary, $Rows) {
+#   the columns, so a spreadsheet takes them as columns. Tabs and line breaks inside a cell become spaces. $Run as in
+#   ConvertTo-FettleReportCsv.
+function ConvertTo-FettleReportText([string]$Title, [string[]]$Summary, $Rows, [bool]$Run = $false) {
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add(('Fettle {0} report: {1}, {2:yyyy-MM-dd HH:mm}' -f $script:FettleVersion, $Title, (Get-Date)))
     foreach ($s in @($Summary)) { $lines.Add($s) }
     $lines.Add('')
-    $lines.Add(($script:FettleReportColumns -join "`t"))
-    foreach ($r in @($Rows)) { $lines.Add((@(Get-FettleReportCells $r | ForEach-Object { ConvertTo-FettleSheetText (([string]$_) -replace "[`t`r`n]+", ' ') }) -join "`t")) }
+    $lines.Add((@($(if ($Run) { $script:FettleRunColumns } else { $script:FettleReportColumns })) -join "`t"))
+    foreach ($r in @($Rows)) { $lines.Add((@($(if ($Run) { Get-FettleRunCells $r } else { Get-FettleReportCells $r }) | ForEach-Object { ConvertTo-FettleSheetText (([string]$_) -replace "[`t`r`n]+", ' ') }) -join "`t")) }
     return ($lines -join [Environment]::NewLine)
 }
 
@@ -12314,58 +12537,27 @@ function New-FettleReportCell($Grid, [int]$Row, [int]$Col, $Content, [string]$Co
 #            category, group or letter group of the tree); Title; Path, where it sits; Items, for a node }.
 function Show-FettleReport($Report) {
     $g = $script:FettleGui
+    if ($Report.Kind -eq 'run') { Show-FettleRunReport $Report; return }
     $g.Panel = 'report'; $g.Report = $Report
     $items = if ($Report.Kind -eq 'selection') { @(foreach ($x in $g.Catalog.Items) { if ($g.Sel.Contains([string]$x.id)) { $x } }) } else { @($Report.Items) }
     $rows = @(Get-FettleReportRows $items $g.Sel $g.Sizes ([bool]$g.Ctx.IsAdmin))
     $summary = @(Format-FettleReportSummary $rows ($Report.Kind -eq 'selection'))
-    $g.ReportData = [pscustomobject]@{ Title = [string]$Report.Title; Summary = $summary; Rows = $rows }
+    $g.ReportData = [pscustomobject]@{ Title = [string]$Report.Title; Summary = $summary; Rows = $rows; Run = $false }
     $p = $g.Ui.Details
-    $p.Children.Clear()
-    [void]$p.Children.Add((New-FettleText ([string]$Report.Title) 16 'SemiBold' 'Fe.Text' '0,0,0,2'))
-    [void]$p.Children.Add((New-FettleText ([string]$Report.Path) 11 'Normal' 'Fe.Muted' '0,0,0,8'))
     if ($Report.Kind -eq 'selection' -and $rows.Count -eq 0) {
+        Add-FettleReportHead $p $Report @()
         [void]$p.Children.Add((New-FettleText 'Nothing is selected. Tick items in the list, or click a section, category or group to report on what it holds.'))
         return
     }
-    foreach ($s in $summary) { [void]$p.Children.Add((New-FettleText $s 12 'Normal' 'Fe.Text' '0,0,0,3')) }
-    $bar = [Windows.Controls.WrapPanel]::new()
-    $bar.Margin = [Windows.Thickness]::new(0, 6, 0, 4)
-    $copy = [Windows.Controls.Button]::new(); $copy.Content = 'Copy'; $copy.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
-    $copy.ToolTip = 'Copy the report as text; pasted into a spreadsheet, each column lands in its own column'
-    $copy.Add_Click({ Copy-FettleReport })
-    $save = [Windows.Controls.Button]::new(); $save.Content = 'Save as CSV...'
-    $save.ToolTip = 'Save every row of the report as a CSV file'
-    $save.Add_Click({ Save-FettleReport })
-    [void]$bar.Children.Add($copy); [void]$bar.Children.Add($save)
-    [void]$p.Children.Add($bar)
-    $g.ReportNote = New-FettleText '' 11 'Normal' 'Fe.Muted' '0,0,0,6'
-    [void]$p.Children.Add($g.ReportNote)
-    $grid = [Windows.Controls.Grid]::new()
-    foreach ($w in @('*', 'Auto', 'Auto', 'Auto')) {
-        $cd = [Windows.Controls.ColumnDefinition]::new()
-        $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star) } else { [Windows.GridLength]::Auto })
-        [void]$grid.ColumnDefinitions.Add($cd)
-    }
+    Add-FettleReportHead $p $Report $summary
+    Add-FettleReportButtons $p
     $shown = @($rows | Select-Object -First $script:FettleReportMaxRows)
-    for ($i = 0; $i -le $shown.Count; $i++) {
-        $rd = [Windows.Controls.RowDefinition]::new()
-        $rd.Height = [Windows.GridLength]::Auto
-        [void]$grid.RowDefinitions.Add($rd)
-    }
+    $grid = New-FettleReportGrid $shown.Count @('*', 'Auto', 'Auto', 'Auto')
     $c = 0
     foreach ($h in @('Item', 'Risk', 'Space', 'Selected')) { New-FettleReportCell $grid 0 $c $h 'Fe.Muted' ($c -eq 2) $true; $c++ }
     $r = 1
     foreach ($row in $shown) {
-        $nameTb = [Windows.Controls.TextBlock]::new()
-        $nameTb.TextWrapping = 'Wrap'
-        $link = [Windows.Documents.Hyperlink]::new()
-        [void]$link.Inlines.Add($row.Name)
-        $link.Tag = $row.Id
-        $link.ToolTip = ($row.Id + $(if ($row.Note) { ': ' + $row.Note } else { '' }))
-        $link.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $(if ($row.Applies) { 'Fe.Text' } else { 'Fe.NA' }))
-        $link.Add_Click({ param($s, $e) Show-FettleDetails ([string]$s.Tag) $true })
-        [void]$nameTb.Inlines.Add($link)
-        New-FettleReportCell $grid $r 0 $nameTb ''
+        New-FettleReportCell $grid $r 0 (New-FettleReportLink $row.Name $row.Id $row.Note $row.Applies) ''
         New-FettleReportCell $grid $r 1 $row.Risk $script:RiskColors[$row.Risk]
         New-FettleReportCell $grid $r 2 $row.Space $(if ($row.Rank -eq 0) { 'Fe.Info' } else { 'Fe.Muted' }) $true
         New-FettleReportCell $grid $r 3 $(if ($row.Selected) { [string][char]0x2713 } else { '' }) 'Fe.Text' $false
@@ -12377,16 +12569,136 @@ function Show-FettleReport($Report) {
     }
 }
 
+# Add-FettleReportHead: Empties the right panel and starts a report in it: the title, where it sits, the summary lines.
+function Add-FettleReportHead($Panel, $Report, [string[]]$Summary) {
+    $Panel.Children.Clear()
+    [void]$Panel.Children.Add((New-FettleText ([string]$Report.Title) 16 'SemiBold' 'Fe.Text' '0,0,0,2'))
+    [void]$Panel.Children.Add((New-FettleText ([string]$Report.Path) 11 'Normal' 'Fe.Muted' '0,0,0,8'))
+    foreach ($s in @($Summary)) { if ($s) { [void]$Panel.Children.Add((New-FettleText $s 12 'Normal' 'Fe.Text' '0,0,0,3')) } }
+}
+
+# Add-FettleReportButtons: Copy and Save as CSV under a report's summary, with Open web page for a finished run (1.13.0),
+#   and the line that says how they went.
+function Add-FettleReportButtons($Panel, [bool]$WebPage = $false) {
+    $bar = [Windows.Controls.WrapPanel]::new()
+    $bar.Margin = [Windows.Thickness]::new(0, 6, 0, 4)
+    $copy = [Windows.Controls.Button]::new(); $copy.Content = 'Copy'; $copy.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
+    $copy.ToolTip = 'Copy the report as text; pasted into a spreadsheet, each column lands in its own column'
+    $copy.Add_Click({ Copy-FettleReport })
+    $save = [Windows.Controls.Button]::new(); $save.Content = 'Save as CSV...'; $save.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
+    $save.ToolTip = 'Save every row of the report as a CSV file'
+    $save.Add_Click({ Save-FettleReport })
+    [void]$bar.Children.Add($copy); [void]$bar.Children.Add($save)
+    if ($WebPage) {
+        $web = [Windows.Controls.Button]::new(); $web.Content = 'Open web page'
+        $web.ToolTip = 'Open this report in your browser, to read, print or save it. The file is report.html in the run folder.'
+        $web.Add_Click({ Open-FettleRunWebPage })
+        [void]$bar.Children.Add($web)
+    }
+    [void]$Panel.Children.Add($bar)
+    $script:FettleGui.ReportNote = New-FettleText '' 11 'Normal' 'Fe.Muted' '0,0,0,6'
+    [void]$Panel.Children.Add($script:FettleGui.ReportNote)
+}
+
+# New-FettleReportGrid: An empty table for the right panel: a header row and $Rows rows, with columns of these widths.
+function New-FettleReportGrid([int]$Rows, [string[]]$Widths) {
+    $grid = [Windows.Controls.Grid]::new()
+    foreach ($w in $Widths) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star) } else { [Windows.GridLength]::Auto })
+        [void]$grid.ColumnDefinitions.Add($cd)
+    }
+    for ($i = 0; $i -le $Rows; $i++) {
+        $rd = [Windows.Controls.RowDefinition]::new()
+        $rd.Height = [Windows.GridLength]::Auto
+        [void]$grid.RowDefinitions.Add($rd)
+    }
+    return $grid
+}
+
+# New-FettleReportLink: An item's name in a report, as a link to its details; muted when it does not apply here.
+function New-FettleReportLink([string]$Name, [string]$Id, [string]$Note, [bool]$Applies) {
+    $nameTb = [Windows.Controls.TextBlock]::new()
+    $nameTb.TextWrapping = 'Wrap'
+    $link = [Windows.Documents.Hyperlink]::new()
+    [void]$link.Inlines.Add($Name)
+    $link.Tag = $Id
+    $link.ToolTip = ($Id + $(if ($Note) { ': ' + $Note } else { '' }))
+    $link.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $(if ($Applies) { 'Fe.Text' } else { 'Fe.NA' }))
+    $link.Add_Click({ param($s, $e) Show-FettleDetails ([string]$s.Tag) $true })
+    [void]$nameTb.Inlines.Add($link)
+    return $nameTb
+}
+
+# Show-FettleRunReport: What a finished Analyze or Run did, item by item, in the right panel (1.13.0).
+#   What:    The selection's report says what would be freed, and a run forgets those sizes; this one keeps what
+#            happened: each item's result, space and details, failed ones first, with Copy, Save as CSV and Open web
+#            page. Without $Report, the last one of this window, else the newest in the run folder, so a run can be
+#            reported on after the window was closed.
+#   In:      $Report: [pscustomobject] @{ Kind 'run'; Title; Path, the run folder; Run, the report }, or $null.
+function Show-FettleRunReport($Report = $null) {
+    $g = $script:FettleGui
+    $p = $g.Ui.Details
+    if (-not $Report) {
+        $why = ''
+        if (-not $g.LastRun) { try { $g.LastRun = Read-FettleRunReport $g.Ctx.LogRoot '' } catch { $why = $_.Exception.Message } }
+        if (-not $g.LastRun) {
+            $g.Panel = ''; $g.Report = $null; $g.ReportData = $null
+            Add-FettleReportHead $p ([pscustomobject]@{ Title = 'Run report'; Path = 'What the last Analyze or Run did' }) @('There is nothing to report yet. Press Analyze (dry run) or Run selected first.', $why)
+            return
+        }
+        $Report = [pscustomobject]@{ Kind = 'run'; Title = (Get-FettleRunTitle $g.LastRun.Report); Path = [string]$g.LastRun.Folder; Run = $g.LastRun.Report }
+    }
+    $g.Panel = 'report'; $g.Report = $Report
+    $rows = @(Get-FettleRunRows $Report.Run)
+    $summary = @(Format-FettleRunSummary $Report.Run $rows)
+    $g.ReportData = [pscustomobject]@{ Title = [string]$Report.Title; Summary = $summary; Rows = $rows; Run = $true }
+    Add-FettleReportHead $p $Report $summary
+    Add-FettleReportButtons $p $true
+    $shown = @($rows | Select-Object -First $script:FettleReportMaxRows)
+    $grid = New-FettleReportGrid $shown.Count @('*', 'Auto', 'Auto', '*')
+    $c = 0
+    foreach ($h in @('Item', 'Result', $(if ([string]$Report.Run.mode -eq 'run') { 'Freed' } else { 'To free' }), 'Details')) { New-FettleReportCell $grid 0 $c $h 'Fe.Muted' ($c -eq 2) $true; $c++ }
+    $colors = @{ done = 'Fe.Pass'; partial = 'Fe.Warn'; failed = 'Fe.Fail'; cancelled = 'Fe.Warn' }
+    $r = 1
+    foreach ($row in $shown) {
+        New-FettleReportCell $grid $r 0 (New-FettleReportLink $row.Name $row.Id '' $true) ''
+        New-FettleReportCell $grid $r 1 $row.Status $(if ($colors.ContainsKey($row.Status)) { $colors[$row.Status] } else { 'Fe.Muted' })
+        New-FettleReportCell $grid $r 2 $row.Space 'Fe.Info' $true
+        $what = [Windows.Controls.TextBlock]::new()
+        $what.TextWrapping = 'Wrap'
+        $what.Text = $row.Detail + $(if ($row.Fix) { '. Fix: ' + $row.Fix } else { '' })
+        New-FettleReportCell $grid $r 3 $what 'Fe.Muted'
+        $r++
+    }
+    [void]$p.Children.Add($grid)
+    if ($rows.Count -gt $shown.Count) {
+        [void]$p.Children.Add((New-FettleText ('{0} more. Copy, Save as CSV and the web page take every item.' -f ($rows.Count - $shown.Count)) 11 'Normal' 'Fe.Muted' '0,6,0,0'))
+    }
+}
+
+# Open-FettleRunWebPage: The run report's Open web page button: report.html in the default browser. File Explorer opens
+#   it, so the browser starts as you do, without administrator rights when Fettle has them.
+function Open-FettleRunWebPage {
+    $g = $script:FettleGui
+    if (-not $g.Report -or $g.Report.Kind -ne 'run') { return }
+    try {
+        $file = Get-FettleRunReportFile $g.Ctx ([string]$g.Report.Path) $g.Report.Run
+        Start-Process -FilePath (Join-Path $g.Ctx.WinDir 'explorer.exe') -ArgumentList (ConvertTo-FettleExplorerArg $file)
+        $g.ReportNote.Text = "Opened $file"
+    } catch { $g.ReportNote.Text = "Could not open the web page: $($_.Exception.Message)" }
+}
+
 # Show-FettleSelectionReport: The right panel's report on the selected items (Show-FettleReport).
 function Show-FettleSelectionReport {
     Show-FettleReport ([pscustomobject]@{ Kind = 'selection'; Title = 'Selection report'; Path = 'The items selected in the list'; Items = @() })
 }
 
 # Request-FettleReportRefresh: When the right panel shows a report, shows it again a moment later, so it follows the
-#   selection and the sizes; a burst of changes (Select all, a run) shows it once.
+#   selection and the sizes; a burst of changes (Select all, a run) shows it once. A finished run's report does not change.
 function Request-FettleReportRefresh {
     $g = $script:FettleGui
-    if (-not $g -or $g.Panel -ne 'report' -or -not $g.ReportTimer) { return }
+    if (-not $g -or $g.Panel -ne 'report' -or -not $g.ReportTimer -or $g.Report.Kind -eq 'run') { return }
     $g.ReportTimer.Stop(); [void]$g.ReportTimer.Start()
 }
 
@@ -12396,7 +12708,7 @@ function Copy-FettleReport {
     $d = $g.ReportData
     if (-not $d) { return }
     try {
-        [Windows.Clipboard]::SetText((ConvertTo-FettleReportText $d.Title $d.Summary $d.Rows))
+        [Windows.Clipboard]::SetText((ConvertTo-FettleReportText $d.Title $d.Summary $d.Rows $d.Run))
         $g.ReportNote.Text = ('Copied {0}.' -f (Format-FettleCount @($d.Rows).Count 'row' 'rows'))
     } catch { $g.ReportNote.Text = "Could not copy: $($_.Exception.Message)" }
 }
@@ -12415,7 +12727,7 @@ function Save-FettleReport {
     if ($docs -and [IO.Directory]::Exists($docs)) { $dlg.InitialDirectory = $docs }
     if (-not $dlg.ShowDialog($g.Win)) { return }
     try {
-        [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-FettleReportCsv $d.Rows), (New-Object System.Text.UTF8Encoding($true)))
+        [IO.File]::WriteAllText($dlg.FileName, (ConvertTo-FettleReportCsv $d.Rows $d.Run), (New-Object System.Text.UTF8Encoding($true)))
         $g.ReportNote.Text = ('Saved {0} to {1}' -f (Format-FettleCount @($d.Rows).Count 'row' 'rows'), $dlg.FileName)
     } catch { $g.ReportNote.Text = "Could not save: $($_.Exception.Message)" }
 }
@@ -12428,7 +12740,7 @@ function Save-FettleReport {
 function Set-FettleBusy([bool]$Busy, [bool]$Browse = $false) {
     $g = $script:FettleGui
     $g.Busy = $Busy
-    $view = @('BtnApplyPreset', 'BtnSelectAll', 'BtnSelectNone', 'BtnReport', 'CmbPreset', 'CmbRisk', 'TxtFilter', 'ChkShowAll', 'Tree')
+    $view = @('BtnApplyPreset', 'BtnSelectAll', 'BtnSelectNone', 'BtnReport', 'BtnRunReport', 'CmbPreset', 'CmbRisk', 'TxtFilter', 'ChkShowAll', 'Tree')
     foreach ($n in @('BtnAnalyze', 'BtnRun', 'BtnMeasure', 'BtnSettings', 'BtnRestore', 'BtnBugReport', 'BtnRecheck') + $view) {
         $g.Ui[$n].IsEnabled = (-not $Busy) -or ($Browse -and $view -contains $n)
     }
@@ -12796,13 +13108,15 @@ function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$T
         if ($g.Ctx.Cancel -or $g.CloseWanted) { $g.Ui.TxtStatus.Text = 'Cancelled before anything ran.'; return }
         $report = Invoke-FettleRun -Ctx $g.Ctx -Catalog $g.Catalog -Items $items -Analyze $Analyze -Measure ($Measure -and $Analyze)
         $g.LastReport = $report
+        if (-not $Measure) { $g.LastRun = [pscustomobject]@{ Folder = $g.Ctx.RunDir; Report = $report } }
         Save-FettleGuiSizes $report $items $Analyze
         if ($Measure) { Reset-FettleRowStatus $items }
         Update-FettleSizes
         $fixable = @($report.items | Where-Object { $_.fix }).Count
         $g.Ui.TxtStatus.Text = ("{0} finished: {1} item(s), {2} {3}.{4} Report: {5}" -f $(if ($Title) { $Title } elseif ($Analyze) { 'Analyze' } else { 'Run' }), @($report.items).Count, (Format-FettleBytes $report.bytes), $(if ($Analyze) { 'to free' } else { 'freed' }),
             $(if ($fixable) { " $fixable item(s) have a known fix: select one to read it." } else { '' }), $g.Ctx.RunDir)
-        Update-FettlePanel
+        # After a real run the panel says what it did (1.13.0): the sizes the other reports show are gone by then.
+        if ($Analyze) { Update-FettlePanel } else { Show-FettleRunReport }
         $after = New-Object System.Collections.Generic.List[string]
         $reopen = @(@($report.reopenYourself) | Where-Object { $_ })
         if ($reopen.Count) { $after.Add("Fettle closed these programs to delete files they had open. Open them again if you need them:`n" + (($reopen | ForEach-Object { '- ' + $_ }) -join "`n")) }
@@ -12946,7 +13260,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         if ($null -eq $ui[$n]) { throw "GUI element '$n' missing from XAML" }
     }
     $script:FettleGui = [pscustomobject]@{
-        Win = $win; Ui = $ui; Catalog = $Catalog; Ctx = $Ctx; ScriptPath = $ScriptPath; Busy = $false; LastReport = $null
+        Win = $win; Ui = $ui; Catalog = $Catalog; Ctx = $Ctx; ScriptPath = $ScriptPath; Busy = $false; LastReport = $null; LastRun = $null
         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
         ItemChecks = @{}; ItemStatus = @{}; GroupChecks = ([System.Collections.Generic.List[object]]::new()); Syncing = $false
         ShownIds = [string[]]@(); LastStatus = @{}; Building = $false; Winapp2 = $null; FilterTimer = $null; Enabled = $null
@@ -13038,6 +13352,11 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
             $sel = $script:FettleGui.Ui.Tree.SelectedItem
             if ($sel -is [Windows.Controls.TreeViewItem]) { $sel.IsSelected = $false }
             Show-FettleSelectionReport
+        })
+    $ui.BtnRunReport.Add_Click({
+            $sel = $script:FettleGui.Ui.Tree.SelectedItem
+            if ($sel -is [Windows.Controls.TreeViewItem]) { $sel.IsSelected = $false }
+            Show-FettleRunReport
         })
     # The tree is rebuilt a moment after typing stops, not at every key: with the community rules shown it holds
     # thousands of items.
@@ -13470,6 +13789,8 @@ function Invoke-FettleSelfTest {
         Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @('FettleA') }) $true $st $back
         Assert-That ($did.Count -eq 0 -and $back.Count -eq 0 -and $st.Messages.Count -eq 1) 'a dry run names the service and stops nothing'
 
+        # No System32 to find the tool in when this runs on macOS or Linux.
+        ${function:local:Resolve-FettleSystemTool} = { param($Name) "C:\Windows\System32\$Name" }
         foreach ($case in @(@(0, 10), @(3, 3))) {
             $did.Clear()
             Invoke-FettleCommand $svcCtx ([pscustomobject]@{ id = 'test' }) ([pscustomobject]@{ type = 'command'; file = 'netsh.exe'; args = 'winsock reset'; okCodes = @(0); timeoutMin = $case[0] }) $false (New-FettleStats)
@@ -13873,6 +14194,63 @@ function Invoke-FettleSelfTest {
         $tail = Read-FettleTextTail $big 200
         Assert-That ($tail.StartsWith('[the start of this file is left out') -and $tail.TrimEnd().EndsWith('line 2000') -and $tail.Length -lt 400) 'long logs keep their last part'
     } finally { Remove-TempDir $bugRoot }
+
+    # 1.13.0: the report on a finished run: its rows, its summary, the CSV, the web page, and reading it back from the run
+    # folder. Item names can come from winapp2.ini, startup apps and tasks, so one here is markup and one a formula.
+    $rrMk = { param($id, $name, $status, $bytes, $reason, $fix) [pscustomobject]@{ id = $id; name = $name; category = 'C & D'; risk = 'low'; status = $status; reason = $reason; files = $(if ($bytes) { 2 } else { 0 }); bytes = [int64]$bytes; regKeys = 0; regValues = 0; changed = 0; unchanged = 0; locked = 0; denied = 0; refused = 0; seconds = 1.5; lockedBy = @(); queued = 0; fix = $fix } }
+    $rrReport = [pscustomobject]@{
+        tool = 'Fettle'; version = '9.9.9'; mode = 'run'; started = '2026-12-23T16:50:02.1234567+02:00'; finished = '2026-12-23T16:51:03.0000000+02:00'; user = 'PC\user'; admin = $true
+        os = [pscustomobject]@{ product = 'Windows 11 Pro'; build = 26100; ubr = 34 }; restorePoint = 'created'; cancelled = $false; restartQueued = 1; reopenYourself = @('App <1>')
+        items = @((& $rrMk 'a.skip' 'Skip' 'skipped' 0 'needs elevation' $null), (& $rrMk 'a.small' '=cmd()' 'done' 2KB $null $null), (& $rrMk 'a.big' '<script>alert(1)</script>' 'done' 3GB $null $null),
+            (& $rrMk 'a.fail' 'Fail "x"' 'failed' 0 'it broke' ([pscustomobject]@{ id = 'k'; title = 'T'; fix = 'Restart & retry.' })), (& $rrMk 'a.odd' 'Odd' '"><b>' 0 $null $null))
+    }
+    $rrRows = @(Get-FettleRunRows $rrReport)
+    Assert-That ((@($rrRows | ForEach-Object { $_.Id }) -join ',') -ceq 'a.fail,a.big,a.small,a.skip,a.odd') "a run's report lists failed items first, then the largest ($(@($rrRows | ForEach-Object { $_.Id }) -join ','))"
+    $rrSum = @(Format-FettleRunSummary $rrReport $rrRows)
+    $rrAt = [DateTimeOffset]::new(2026, 12, 23, 16, 50, 2, [TimeSpan]::FromHours(2)).LocalDateTime
+    $rrTitle = 'Run of {0:yyyy-MM-dd HH:mm:ss}' -f $rrAt
+    Assert-That ((Get-FettleRunTitle $rrReport) -ceq $rrTitle -and $rrSum[0] -ceq ('Fettle 9.9.9 on Windows 11 Pro, build 26100.34, as PC\user (administrator). Finished {0:yyyy-MM-dd HH:mm:ss}.' -f $rrAt.AddSeconds(61))) "a run's report says when and where it ran ($($rrSum[0]))"
+    Assert-That ($rrSum[1].StartsWith('5 items: 2 done, 1 failed, 1 skipped') -and $rrSum[2].StartsWith(('Space freed: {0}.' -f (Format-FettleBytes (3GB + 2KB)))) -and ($rrSum -join ' ') -match 'Restart Windows to finish: 1 file ' -and ($rrSum -join ' ') -match 'App <1>' -and $rrSum[-1] -ceq '1 item has a known fix, in the last column.') "a run's report adds up what happened and what is left to do ($($rrSum[1]) $($rrSum[2]))"
+    $rrCultureWas = [Threading.Thread]::CurrentThread.CurrentCulture
+    try {
+        # A format with a decimal comma and one with a minus sign of its own must not change the numbers.
+        foreach ($cn in @('de-DE', 'sv-SE')) {
+            [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($cn)
+            $rrCsv = @((ConvertTo-FettleReportCsv $rrRows $true) -split "`r`n")
+            Assert-That ($rrCsv.Count -eq 7 -and $rrCsv[0] -ceq ('"' + ($script:FettleRunColumns -join '","') + '"') -and $rrCsv[2] -match ',"3221225472","2",.*,"1\.5",') "a run's CSV holds plain numbers in the $cn format ($($rrCsv[2]))"
+            Assert-That ($rrCsv[1].StartsWith('"Fail ""x""","a.fail","C & D","low","failed","","0"') -and $rrCsv[3].StartsWith('"''=cmd()","a.small"')) "a run's CSV quotes text and guards formulas ($($rrCsv[3]))"
+        }
+    } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $rrCultureWas }
+    $rrText = @((ConvertTo-FettleReportText 'T' $rrSum $rrRows $true) -split [Environment]::NewLine)
+    Assert-That ($rrText[$rrSum.Count + 2] -ceq ($script:FettleRunColumns -join "`t") -and $rrText.Count -eq ($rrSum.Count + 3 + 5)) "a run's report pastes as columns ($($rrText.Count) lines)"
+    $rrHtml = ConvertTo-FettleRunHtml $rrReport
+    Assert-That ($rrHtml.Contains('&lt;script&gt;alert(1)&lt;/script&gt;') -and $rrHtml -notmatch '<script|<b>|<img|<a |https?:' -and $rrHtml.Contains('C &amp; D') -and $rrHtml.Contains('App &lt;1&gt;') -and $rrHtml.Contains('Restart &amp; retry.')) 'the web page encodes every value and links nowhere'
+    Assert-That ($rrHtml.Contains("default-src 'none'") -and $rrHtml.Contains('<td class="failed">failed</td>') -and $rrHtml.Contains('<td class="skipped">&quot;&gt;&lt;b&gt;</td>')) 'the web page loads nothing, and a status Fettle does not know names no style of its own'
+    $rrDry = [pscustomobject]@{ tool = 'Fettle'; mode = 'analyze'; started = [DateTime]::new(2026, 12, 23, 1, 2, 3); os = $null; items = @() }
+    Assert-That ((Get-FettleRunTitle $rrDry) -ceq 'Dry run of 2026-12-23 01:02:03' -and @(Get-FettleRunRows $rrDry).Count -eq 0 -and @(Format-FettleRunSummary $rrDry @())[1] -ceq '0 items: nothing ran.' -and (ConvertTo-FettleRunHtml $rrDry).Contains('</html>')) 'a dry run with no items still makes a report'
+    $rrRoot = New-TempDir 'fettle-report-'
+    try {
+        $rrNone = ''; try { $null = Read-FettleRunReport $rrRoot '' } catch { $rrNone = $_.Exception.Message }
+        Assert-That ($rrNone -match 'no finished run was found') "with no run there is nothing to report ($rrNone)"
+        foreach ($n in @('20261223-100000-run', '20261223-110000-restore', '20261223-120000-measure', '20261223-130000-run')) { [void][IO.Directory]::CreateDirectory((Join-Path $rrRoot $n)) }
+        $rrDir = Join-Path $rrRoot '20261223-100000-run'
+        Save-FettleJson $rrReport (Join-Path $rrDir 'report.json')
+        Save-FettleJson $rrReport (Join-Path (Join-Path $rrRoot '20261223-120000-measure') 'report.json')
+        foreach ($n in @('20261223-110000-restore', '20261223-130000-run')) { [IO.File]::WriteAllText((Join-Path (Join-Path $rrRoot $n) 'fettle.log'), 'x') }
+        $rrBack = Read-FettleRunReport $rrRoot ''
+        Assert-That ($rrBack.Folder -eq $rrDir) "the newest finished run is reported, not a measure, an undo or a run that stopped ($($rrBack.Folder))"
+        Assert-That ((ConvertTo-FettleRunHtml $rrBack.Report) -ceq $rrHtml -and (ConvertTo-FettleReportCsv (Get-FettleRunRows $rrBack.Report) $true) -ceq (ConvertTo-FettleReportCsv $rrRows $true)) 'a report read back from report.json says the same'
+        $rrPage = Save-FettleRunReport $rrBack.Report $rrDir
+        $rrBom = [IO.File]::ReadAllBytes((Join-Path $rrDir 'report.csv'))
+        Assert-That ([IO.File]::ReadAllText($rrPage) -ceq $rrHtml -and $rrBom[0] -eq 0xEF -and $rrBom[1] -eq 0xBB -and (Get-FettleRunReportFile $null $rrDir $rrBack.Report) -eq $rrPage) 'report.html and report.csv are written next to report.json, and found again'
+        $rrWhy = @(foreach ($bad in @('{"tool":"Other","items":[]}', '{"tool":"Fettle"}', '[1,', 'null')) {
+                [IO.File]::WriteAllText((Join-Path $rrDir 'report.json'), $bad)
+                try { $null = Read-FettleRunReport '' $rrDir; 'taken' } catch { $_.Exception.Message }
+            })
+        Assert-That ($rrWhy.Count -eq 4 -and $rrWhy -notcontains 'taken') "a report.json that is not a report is refused ($($rrWhy -join ' | '))"
+        $rrGone = ''; try { $null = Read-FettleRunReport '' (Join-Path $rrRoot '20261223-130000-run') } catch { $rrGone = $_.Exception.Message }
+        Assert-That ($rrGone -match 'did not finish') "a run folder without report.json says why ($rrGone)"
+    } finally { Remove-TempDir $rrRoot }
 
     # --- 7. Windows only ------------------------------------------------------------------------------------
     if (-not $onWindows) {
@@ -14586,7 +14964,7 @@ function Invoke-FettleSelfTest {
                     # back.
                     $pnl = [Windows.Controls.StackPanel]::new()
                     $script:FettleGui = [pscustomobject]@{
-                        Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ItemSize = @{}; LastStatus = @{}; ShownIds = [string[]]@(); LastReport = $null
+                        Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ItemSize = @{}; LastStatus = @{}; ShownIds = [string[]]@(); LastReport = $null; LastRun = $null
                         Ui = @{ TxtSelCount = (New-Object Windows.Controls.TextBlock); TxtSpace = (New-Object Windows.Controls.TextBlock); TxtStatus = (New-Object Windows.Controls.TextBlock); Details = $pnl }
                         Sel = [System.Collections.Generic.HashSet[string]]::new([string[]]@('selftest.zc'), [StringComparer]::OrdinalIgnoreCase)
                         GroupChecks = ([System.Collections.Generic.List[object]]::new()); Sizes = @{ 'selftest.za' = [int64]1GB }; SizeTexts = ([System.Collections.Generic.List[object]]::new())
@@ -14606,6 +14984,23 @@ function Invoke-FettleSelfTest {
                     # A TextBlock that holds a link keeps its words in its inlines, not in Text.
                     $pnlText = @($pnl.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object { [Windows.Documents.TextRange]::new($_.ContentStart, $_.ContentEnd).Text })
                     Assert-That ($script:FettleGui.Panel -eq 'item' -and $script:FettleGui.PanelItem -eq 'selftest.za' -and $pnlText[0] -eq 'Back to Z' -and $pnlText -contains ('Space: {0} to free, as last measured.' -f (Format-FettleBytes 1GB))) "an item opened from a report shows its space and a link back ($($pnlText[0]))"
+
+                    # 1.13.0: the panel after a run: what each item did, failed ones first, and the way back to it from an
+                    # item. A change of the selection leaves it alone.
+                    $script:FettleGui.LastRun = [pscustomobject]@{ Folder = $scratch; Report = $rrReport }
+                    Show-FettleRunReport
+                    Assert-That ($script:FettleGui.Panel -eq 'report' -and $script:FettleGui.Report.Kind -eq 'run' -and (& $pnlGrid).RowDefinitions.Count -eq 6 -and (& $pnlGrid).ColumnDefinitions.Count -eq 4 -and $script:FettleGui.ReportData.Run) 'the run report has a row for each item that ran'
+                    $rrButtons = @($pnl.Children | Where-Object { $_ -is [Windows.Controls.WrapPanel] } | ForEach-Object { $_.Children } | ForEach-Object { [string]$_.Content })
+                    Assert-That (($rrButtons -join ',') -eq 'Copy,Save as CSV...,Open web page') "the run report can be copied, saved and opened as a web page ($($rrButtons -join ','))"
+                    Show-FettleDetails 'selftest.za' $true
+                    $rrBackText = @($pnl.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object { [Windows.Documents.TextRange]::new($_.ContentStart, $_.ContentEnd).Text })[0]
+                    Assert-That ($rrBackText -eq ('Back to ' + $rrTitle)) "an item opened from the run report leads back to it ($rrBackText)"
+                    Show-FettleReport $script:FettleGui.Report
+                    Assert-That ($script:FettleGui.Report.Kind -eq 'run' -and (& $pnlGrid).RowDefinitions.Count -eq 6) 'the way back shows the run report again'
+                    $script:FettleGui.LastRun = $null
+                    $script:FettleGui.Ctx = [pscustomobject]@{ LogRoot = (Join-Path $scratch 'no-runs-here') }
+                    try { Show-FettleRunReport } finally { $script:FettleGui.Ctx = $ctx }
+                    Assert-That ($script:FettleGui.Panel -eq '' -and $null -eq (& $pnlGrid) -and @($pnl.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -like 'There is nothing to report yet*' }).Count -eq 1) 'before any run, the run report says how to make one'
                 } finally { $script:FettleGui = $guiWas }
             } else { Write-TestLine 'XAML check needs an STA thread; skipped.' 'Yellow' }
 
@@ -16428,16 +16823,16 @@ $Exclude = @(Split-FettleCliList $Exclude)
 $Category = @(Split-FettleCliList $Category -Category)
 
 if ($All -and -not $List) { Exit-Fettle 2 '-All only applies to -List.' }
-if ($RunFolder -and -not $BugReport) { Exit-Fettle 2 '-RunFolder only applies to -BugReport.' }
-if ($PSBoundParameters.ContainsKey('Theme') -and ($List -or $Analyze -or $Run -or $Restore -or $ExportCatalog -or $SelfTest -or $Doctor -or $BugReport -or $About)) {
+if ($RunFolder -and -not ($BugReport -or $RunReport)) { Exit-Fettle 2 '-RunFolder only applies to -BugReport and -RunReport.' }
+if ($PSBoundParameters.ContainsKey('Theme') -and ($List -or $Analyze -or $Run -or $Restore -or $ExportCatalog -or $SelfTest -or $Doctor -or $BugReport -or $RunReport -or $About)) {
     Exit-Fettle 2 '-Theme only applies to the window.'
 }
-if (($CloseLockingApps -or $DeleteAtRestart) -and ($List -or $Analyze -or $Restore -or $ExportCatalog -or $SelfTest -or $Doctor -or $BugReport)) {
+if (($CloseLockingApps -or $DeleteAtRestart) -and ($List -or $Analyze -or $Restore -or $ExportCatalog -or $SelfTest -or $Doctor -or $BugReport -or $RunReport)) {
     Exit-Fettle 2 '-CloseLockingApps and -DeleteAtRestart only apply to -Run and the window.'
 }
 # At most one mode. With none (and no -List, -Analyze or -Run), Fettle opens the window.
-$modes = @($Gui.IsPresent, $List.IsPresent, $Analyze.IsPresent, $Run.IsPresent, [bool]$Restore, [bool]$ExportCatalog, $SelfTest.IsPresent, $Doctor.IsPresent, $BugReport.IsPresent, $About.IsPresent) | Where-Object { $_ -eq $true }
-if (@($modes).Count -gt 1) { Exit-Fettle 2 'Choose one of -Gui, -List, -Analyze, -Run, -Restore, -ExportCatalog, -SelfTest, -Doctor, -BugReport, -About.' }
+$modes = @($Gui.IsPresent, $List.IsPresent, $Analyze.IsPresent, $Run.IsPresent, [bool]$Restore, [bool]$ExportCatalog, $SelfTest.IsPresent, $Doctor.IsPresent, $BugReport.IsPresent, $RunReport.IsPresent, $About.IsPresent) | Where-Object { $_ -eq $true }
+if (@($modes).Count -gt 1) { Exit-Fettle 2 'Choose one of -Gui, -List, -Analyze, -Run, -Restore, -ExportCatalog, -SelfTest, -Doctor, -BugReport, -RunReport, -About.' }
 
 # Restarting the window elevated takes these along; the paths are already absolute.
 $relaunch = New-Object System.Collections.Generic.List[string]
@@ -16484,6 +16879,24 @@ if ($Doctor -or $BugReport) {
     Write-Host ('Run included:      {0}' -f $(if ($b.RunFolder) { $b.RunFolder } else { 'none found' }))
     Write-Host ('Self-test log:     {0}' -f $(if ($b.SelfTestLog) { $b.SelfTestLog } else { 'none; run .\Fettle.ps1 -SelfTest first to include one' }))
     Write-Host 'Next: fill in the top of BUG.md, read every file (redaction is best effort), then attach the zip to your bug report.'
+    exit 0
+}
+
+# --- Report on a finished run (1.13.0) --------------------------------------------------------------
+if ($RunReport) {
+    $script:FettleMode = 'runreport'
+    try {
+        $done = Read-FettleRunReport $LogRoot $RunFolder
+        $doneRows = @(Get-FettleRunRows $done.Report)
+        Write-Host (Get-FettleRunTitle $done.Report) -ForegroundColor Green
+        foreach ($line in @(Format-FettleRunSummary $done.Report $doneRows)) { Write-Host $line }
+        $doneRows | Select-Object @{ n = 'id'; e = { $_.Id } }, @{ n = 'result'; e = { $_.Status } }, @{ n = 'space'; e = { $_.Space } }, @{ n = 'details'; e = { $_.Detail } }, @{ n = 'fix'; e = { $_.Fix } } | Format-Table -AutoSize -Wrap | Out-Host
+        # Only an elevated Fettle that has to write the files needs the context (New-FettleProtectedDir).
+        $page = Get-FettleRunReportFile $(if (Test-FettleProcessElevated) { Get-FettleContext -LogRoot $LogRoot }) $done.Folder $done.Report
+        Write-Host ('Run folder:  {0}' -f $done.Folder)
+        Write-Host ('Web page:    {0}' -f $page) -ForegroundColor Green
+        Write-Host ('CSV file:    {0}' -f (Join-Path ([IO.Path]::GetDirectoryName($page)) 'report.csv')) -ForegroundColor Green
+    } catch { Exit-Fettle 2 ('Could not report on a run: {0}.' -f $_.Exception.Message.TrimEnd('.')) }
     exit 0
 }
 
