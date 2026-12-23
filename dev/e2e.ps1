@@ -206,7 +206,7 @@ if ($Part -eq 'run') {
     # --- TEMP set to somewhere else in the user's environment, which an elevated run must not follow blindly
     $wasTemp = $env:TEMP; $wasTmp = $env:TMP
     $theirs = Join-Path $env:ProgramFiles 'fettle-e2e'; Set-TextFile (Join-Path $theirs 'app.dat') 'keep'
-    foreach ($t in @('C:\fettle-not-there', $theirs)) {
+    foreach ($t in @('Q:\fettle-not-there', $theirs)) {
         try {
             $env:TEMP = $t; $env:TMP = $t
             $r = Invoke-Fettle @('-Run', '-Include', 'sys.temp.user', '-AgeHours', '0', '-Force', '-LogRoot', $runs)
@@ -266,6 +266,8 @@ if ($Part -eq 'window') {
     function Find-Name($Root, [string]$Name) { return $Root.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::NameProperty, $Name))) }
     function Push-Button($El) { $El.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
     function Get-Texts($Root) { return @($Root.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name }) }
+    # Every name in a window, whatever its kind: this client sees the text and buttons of a native message box as panes.
+    function Get-Names($Root) { return @($Root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) }
     function Save-Shot($Win, [string]$Name) {
         try {
             [void][E2e.Native]::SetForegroundWindow([IntPtr]$Win.Current.NativeWindowHandle); Start-Sleep -Milliseconds 500
@@ -298,10 +300,13 @@ if ($Part -eq 'window') {
         # One box to confirm, and one for the item that destroys forensic artifacts: OK, then Yes. They are native message
         # boxes, whose buttons this client cannot press; the box takes its button's number (WM_COMMAND, IDOK 1, IDYES 6).
         foreach ($b in @(@('Run 2 item', 1), @('forensic artifacts', 6))) {
-            $box = Wait-For { foreach ($w in @(Get-Windows)) { if ($w.Current.ClassName -eq '#32770' -and @(Get-Texts $w) -match $b[0]) { return $w } } } 30 "the box that says '$($b[0])'"
+            $box = Wait-For { foreach ($w in @(Get-Windows)) { if ($w.Current.ClassName -eq '#32770' -and @(Get-Names $w) -match $b[0]) { return $w } } } 20 "the box that says '$($b[0])'"
             if ($box) { Save-Shot $box "2-box-$($b[1])"; [void][E2e.Native]::PostMessage([IntPtr]$box.Current.NativeWindowHandle, 0x111, [IntPtr]$b[1], [IntPtr]::Zero) }
+            else { Get-Windows | ForEach-Object { Write-Host "      window '$($_.Current.Name)' $($_.Current.ClassName): $((Get-Names $_ | Select-Object -First 6) -join ' | ')" }; Stop-Process -Id $p.Id -Force; break }
         }
-        $null = Wait-For { (& $idle) -and (& $status) -match '^Run finished' } 180 'the run finishes'
+    }
+    if ($main -and -not $p.HasExited) {
+        $null = Wait-For { (& $idle) -and (& $status) -match '^Run finished' } 120 'the run finishes'
         Assert-E2e ((& $status) -match '^Run finished: 2 item') "the run finished ($(& $status))"
         Assert-E2e ($null -eq (Get-Value $mru 'a')) 'the run cleared the Run history'
         $texts = @(Get-Texts $main)
@@ -320,7 +325,7 @@ if ($Part -eq 'window') {
                 Assert-E2e ([bool](Wait-For { -not (Find-Id $main $d[1]) } 20 "$($d[0]) closes")) "$($d[0]) opens and closes"
             }
         }
-        $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        [void][E2e.Native]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
         Assert-E2e ($p.WaitForExit(30000)) 'the window closes'
         Test-ReportFiles (Get-NewestRun 'run') 'window run'
     }
