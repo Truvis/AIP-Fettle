@@ -1452,7 +1452,11 @@ Everything Fettle writes for itself (runs, reports, settings, bug reports, self-
 
 `dev/e2e.ps1 -Part account` makes a second administrator on the hosted machine, lets it elevate itself, and runs a dry run, a run, `-RunReport`, `-SelfTest` and `-BugReport` as that account: once with a profile of its own, where Fettle must say that the files are out of reach, and once with an `AppData\Local` that is a link to the signed-in user's, where they must be within reach. It is a stand-in: Administrator protection itself is not on Windows Server.
 
-**Results.** Pending.
+The test for Cancel in the window searched the whole window for the button while the dry run was at work, which took most of the run, and once all of it. It looks the button up before now, and measures the answer: the work stopped 0.7 and 1.0 seconds after Cancel.
+
+**Results.** `lint_catalog.py`: 0 errors, 824/824 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 276/276. `-SelfTest`: 1706 passed on Windows Server 2022 and 2025 in both PowerShells, and 1201 on Linux. `e2e.ps1`: 177/177 on each, 16 of them the second administrator.
+
+Not tested: Administrator protection itself, and the window's buttons that open Explorer from an account other than the signed-in one.
 
 ## 10. Relevance: what Fettle shows on a given PC
 
