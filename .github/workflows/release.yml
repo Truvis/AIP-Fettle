@@ -1,0 +1,98 @@
+# Publishes a release of the version on main: Actions, "release", Run workflow. Nothing else starts it.
+#
+# It stops, and publishes nothing, unless it runs on the newest commit of main, the checks passed on that commit, and the
+# version has no tag or release yet. The files go into a draft first, which is published only when the SHA-256 GitHub
+# reports for each one is that of the file built here; a draft that fails is deleted again.
+#
+# The token can write to the repository's contents, for the release and its tag, and only the steps that talk to GitHub
+# get it. No action from outside is used.
+name: release
+run-name: release from ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  publish:
+    name: publish the version on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # A plain clone, not actions/checkout: this repository uses SHA-256 object ids, which that action cannot fetch.
+      # The newest commit only: a tag on an older one, with other workflow files, needs a right this token cannot have.
+      - name: get the newest commit of main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then echo "::error::Releases are made from main, not from $GITHUB_REF."; exit 1; fi
+          git clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then echo "::error::main has moved on from $GITHUB_SHA. Start this workflow again."; exit 1; fi
+          git checkout --quiet "$GITHUB_SHA"
+          git log --oneline -1
+
+      - name: the checks passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success" --jq .total_count)
+          if [ "$n" -lt 1 ]; then echo "::error::The checks have not passed on this commit of main. Wait for them, or fix what fails, and start this workflow again."; exit 1; fi
+
+      - name: build the package
+        id: build
+        run: |
+          python3 -I dev/package.py --out "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS ./*.zip.sha256
+          zip=$(ls Fettle-*.zip); zip=${zip#Fettle-}
+          echo "version=${zip%.zip}" >> "$GITHUB_OUTPUT"
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"; tag="v$VERSION"; id=''
+          there=$(git ls-remote origin "refs/tags/$tag")
+          if [ -n "$there" ]; then echo "::error::$tag exists already. A new release needs a new version in Fettle.ps1 and CHANGELOG.md."; exit 1; fi
+          there=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[] | select(.tag_name == "'"$tag"'") | .html_url')
+          if [ -n "$there" ]; then echo "::error::There is a draft or release for $tag already: $there. Publish or delete it."; exit 1; fi
+          cd "$RUNNER_TEMP/dist"
+
+          # A failure below takes the draft away again, but never a release that is out.
+          undo() {
+            [[ $id =~ ^[0-9]+$ ]] || return 0
+            if [ "$(gh api "$repo/releases/$id" --jq .draft)" = true ]; then
+              gh api -X DELETE "$repo/releases/$id" && echo "The draft was deleted; nothing was published."
+            else
+              echo "::warning::$tag may be out already. Look at the releases page."
+            fi
+          }
+          trap undo EXIT
+          id=$(jq -n --arg tag "$tag" --arg sha "$GITHUB_SHA" --arg name "Fettle $VERSION" --rawfile body "release-notes-$VERSION.md" \
+            '{tag_name: $tag, target_commitish: $sha, name: $name, body: $body, draft: true}' | gh api -X POST "$repo/releases" --input - --jq .id)
+
+          for f in "Fettle-$VERSION.zip" "Fettle-$VERSION.zip.sha256" Fettle.ps1 SHA256SUMS; do
+            type=application/octet-stream; case $f in *.zip) type=application/zip;; esac
+            want="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+            answer=$(curl -sS --fail-with-body -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "Content-Type: $type" \
+              --data-binary "@$f" "https://uploads.github.com/$repo/releases/$id/assets?name=$f") || { echo "::error::$f was not uploaded: $answer"; exit 1; }
+            got=$(jq -r .digest <<< "$answer")
+            if [ "$got" != "$want" ]; then echo "::error::$f arrived as $got, not $want."; exit 1; fi
+            echo "$f $got"
+          done
+
+          url=$(gh api -X PATCH "$repo/releases/$id" -F draft=false -f make_latest=true --jq .html_url)
+          id=''
+          for wait in 0 2 4 8; do
+            sleep $wait
+            at=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$tag" | cut -f1)
+            if [ -n "$at" ]; then break; fi
+          done
+          if [ "$at" != "$GITHUB_SHA" ]; then echo "::error::$url is out, but its tag is on '$at', not on $GITHUB_SHA."; exit 1; fi
+          echo "Published $url" | tee -a "$GITHUB_STEP_SUMMARY"
