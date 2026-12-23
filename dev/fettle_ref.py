@@ -60,6 +60,14 @@ def is_strict_ancestor(path, other):
     return _key(path) != _key(other) and is_under(other, path)
 
 
+# Mirror of $script:FettleSystemPathAllow: (folder below the Windows folder, file pattern).
+SYSTEM_PATH_ALLOW = (
+    ('\\System32', 'FNTCACHE.DAT'),
+    ('\\System32\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache', '*'),
+    ('\\System32\\spool\\PRINTERS', '*'),
+)
+
+
 class Context:
     """Paths the guardrails depend on. Mirrors Get-FettleContext in the engine."""
 
@@ -88,6 +96,17 @@ class Context:
             pd + '\\Microsoft\\Windows Defender', pd + '\\Microsoft\\Crypto',
             sd + '\\System Volume Information', sd + '\\Recovery', sd + '\\Boot',
         )]
+
+    def system_path_listed(self, root, patterns):
+        """Mirror of Test-FettleSystemPathListed: whether an item with allowSystemPath may work here."""
+        for tail, pat in SYSTEM_PATH_ALLOW:
+            p = norm(self.windir + tail)
+            if pat == '*':
+                if is_under(root, p):
+                    return True
+            elif _key(root) == _key(p) and patterns and all(x.lower() == pat.lower() for x in patterns):
+                return True
+        return False
 
     def winapp2_exception_zones(self):
         """The SYSTEM profile's AppData folders (System32 and SysWOW64 views): the only
@@ -175,7 +194,7 @@ def check_root(ctx, root, recurse, patterns, origin='catalog', allow_protected_r
         if origin == 'winapp2':
             if not any(is_under(r, z) for z in ctx.winapp2_exception_zones()):
                 return 'system-path'
-        elif not allow_system_path:
+        elif not (allow_system_path and ctx.system_path_listed(r, patterns)):
             return 'system-path'
     # 2. protected roots and their ancestors
     protected = [p for p in ctx.protected_roots()]
@@ -244,12 +263,14 @@ def expand(ctx, path, profile, dual_programfiles=False):
 
 
 # --- registry guardrail (mirror of Test-FettleRegKeyAllowed / ConvertTo-FettleRegPath) ---------------
-REG_DENY = ('HKLM\\SYSTEM', 'HKLM\\SECURITY', 'HKLM\\SAM', 'HKLM\\HARDWARE', 'HKLM\\BCD00000000')
+REG_DENY = ('HKLM\\SYSTEM', 'HKLM\\SECURITY', 'HKLM\\SAM', 'HKLM\\HARDWARE', 'HKLM\\BCD00000000',
+            'HKLM\\COMPONENTS', 'HKLM\\DRIVERS')
 REG_PROTECTED = (
     'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion',
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion', 'HKLM\\SOFTWARE\\Classes', 'HKCU\\Software\\Classes',
     'HKLM\\SOFTWARE\\Policies', 'HKCU\\Software\\Policies', 'HKLM\\SOFTWARE\\WOW6432Node', 'HKU\\.DEFAULT\\Software',
-    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer')
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer',
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer')
 HIVES = {'HKEY_CURRENT_USER': 'HKCU', 'HKEY_LOCAL_MACHINE': 'HKLM', 'HKEY_USERS': 'HKU', 'HKEY_CLASSES_ROOT': 'HKCR',
          'HKCU': 'HKCU', 'HKLM': 'HKLM', 'HKU': 'HKU', 'HKCR': 'HKCR'}
 
@@ -297,6 +318,8 @@ def check_regkey(path):
         rk = reg_rule_key(q).lower()
         if k == rk or rk.startswith(k + '\\'):
             return 'registry-protected-key'
+    if p.lower().startswith('hku\\') and '\\' not in k:
+        return 'registry-too-shallow'
     for _rid, key, subtree, _names, mode in REG_VALUE_DENY:
         rk = key.lower()
         if mode in ('all', 'weaken') and (k == rk or rk.startswith(k + '\\') or (subtree and k.startswith(rk + '\\'))):
@@ -711,11 +734,11 @@ def fix_hint(issues, text, exit_code=None, tool=None, counters=None):
 # ignored, and so are repeats (case-insensitive; the first token wins). Needles that contain a backslash
 # are also matched with doubled backslashes, the way they appear inside JSON text.
 
-EMAIL_PATTERN = r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+EMAIL_PATTERN = r'[\w.%+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}'
 PATH_END = r'''(?=[\\/:*?"<>|\s'),;\]]|\.(?![\w-])|$)'''
 WORD_START = r'(?<![\w-])'
 WORD_END = r'(?![\w-])'
-SID_PATTERNS = [r'(?<=\bS-1-5-21-)\d+-\d+-\d+', r'(?<=\bS-1-12-1-)\d+-\d+-\d+-\d+']
+SID_PATTERNS = [r'(?<=S-1-5-21-)\d+-\d+-\d+', r'(?<=S-1-12-1-)\d+-\d+-\d+-\d+']
 USERS_KEEP = r'''(?!(?:Public|Default|Default User|All Users)(?:[\\/"'\s]|$))'''
 USER_NAME = r'''[^\\/:*?"<>|\s),;\]]+'''
 # Account names that identify nobody; redacting them would replace ordinary words such as 'system' in every log line.
@@ -1166,6 +1189,15 @@ REG_VALUE_DENY = [
     ('shell-extension', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects', True, None, 'write'),
     ('shell-extension', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ShellServiceObjectDelayLoad', True, None, 'write'),
     ('active-setup', 'SOFTWARE\\Microsoft\\Active Setup\\Installed Components', True, None, 'write'),
+    ('uninstall-entry', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall', True, None, 'write'),
+    ('scheduled-task', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule', True, None, 'all'),
+    ('service-group', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Svchost', True, None, 'all'),
+    ('user-profiles', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList', True, None, 'all'),
+    ('servicing', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing', True, None, 'all'),
+    ('certificates', 'SOFTWARE\\Microsoft\\SystemCertificates', True, None, 'all'),
+    ('certificates', 'SOFTWARE\\Policies\\Microsoft\\SystemCertificates', True, None, 'all'),
+    ('cryptography', 'SOFTWARE\\Microsoft\\Cryptography', True, None, 'all'),
+    ('fettle-journal', 'SOFTWARE\\Fettle', True, None, 'all'),
     ('app-paths', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths', True, None, 'write'),
     ('gp-scripts', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts', True, None, 'write'),
     ('gp-scripts', 'SOFTWARE\\Policies\\Microsoft\\Windows\\System\\Scripts', True, None, 'write'),
@@ -1222,8 +1254,8 @@ def ps_string(v):
     return str(v)
 
 
-def reg_number_is_zero(kind, value):
-    """True when ConvertTo-FettleRegData would store this value as 0, or could not convert it."""
+def reg_number(kind, value):
+    """The number ConvertTo-FettleRegData would store for this value, or None when it could not convert it."""
     try:
         if value is None or isinstance(value, (bool, int)):
             n = int(value or 0)
@@ -1233,8 +1265,8 @@ def reg_number_is_zero(kind, value):
             s = ps_string(value).strip()
             n = 0 if not s else int(s, 16) if s.lower().startswith('0x') else round(float(s))
     except (ValueError, OverflowError):
-        return True
-    return (n & 0xFFFFFFFF if kind.lower() == 'dword' else n) == 0
+        return None
+    return n & 0xFFFFFFFF if kind.lower() == 'dword' else n
 
 
 def reg_value_denied(full, name, kind, value):
@@ -1245,9 +1277,10 @@ def reg_value_denied(full, name, kind, value):
     kl = k.lower()
     delete = (kind or '').lower() == 'delete'
     if (kind or '').lower() in ('dword', 'qword'):
-        zero = reg_number_is_zero(kind, value)
+        zero = reg_number(kind, value) in (None, 0)
     else:
-        zero = (not delete) and ps_string(value).strip() == '0'
+        zero = (not delete) and re.fullmatch(r'(?:[+-]?0+|0x0+)?', ps_string(value).strip()) is not None
+    one = (kind or '').lower() == 'dword' and reg_number(kind, value) == 1
     for rid, key, subtree, names, mode in REG_VALUE_DENY:
         kk = key.lower()
         if not (kl == kk or (subtree and kl.startswith(kk + '\\'))):
@@ -1255,7 +1288,7 @@ def reg_value_denied(full, name, kind, value):
         if names is not None and not any(fnmatchcase((name or '').lower(), n.lower()) for n in names):
             continue
         if (mode == 'all' or (mode == 'write' and not delete) or (mode == 'nonzero' and not delete and not zero)
-                or (mode == 'zero' and zero) or (mode == 'weaken' and (delete or zero))):
+                or (mode == 'zero' and zero) or (mode == 'weaken' and not one)):
             return rid
     return None
 

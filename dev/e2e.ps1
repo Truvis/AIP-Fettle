@@ -130,7 +130,7 @@ if ($Part -eq 'run') {
     [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($bin, 'OnlyErrorDialogs', 'SendToRecycleBin')
     $svcWas = (Get-Service -Name DiagTrack -ErrorAction SilentlyContinue).StartType
 
-    $ids = 'sys.temp.user,exp.runmru,ads.suggestions,startup.*,task.*,net.hosts,app.vlc.history,app.handbrake.history,browser.edge.cache,browser.firefox.cache,exp.shortcuts.broken,sys.recyclebin.user,ads.diagtrack,net.dns,log.eventlogs'
+    $ids = 'sys.temp.user,exp.runmru,ads.suggestions,startup.*,task.*,net.hosts,app.vlc.history,app.handbrake.history,browser.edge.cache,browser.firefox.cache,exp.shortcuts.broken,sys.recyclebin.user,ads.diagtrack,net.dns'
     $state = {
         [ordered]@{
             old = [IO.File]::Exists($old); new = [IO.File]::Exists($new); mru = [string](Get-Value $mru 'a'); cdm = Get-Value $cdm 'SystemPaneSuggestionsEnabled'
@@ -146,8 +146,13 @@ if ($Part -eq 'run') {
     $dry = Read-Report (Get-NewestRun 'analyze')
     Assert-E2e (((& $state) | ConvertTo-Json) -eq ($s0 | ConvertTo-Json)) 'the dry run changed nothing'
 
+    # --- what destroys forensic artifacts is skipped until it is acknowledged
+    $r = Invoke-Fettle @('-Run', '-Include', 'log.eventlogs,exp.runmru', '-Force', '-LogRoot', $runs)
+    $rep = Read-Report (Get-NewestRun 'run')
+    Assert-E2e (@($rep.items | Where-Object { $_.status -eq 'skipped' }).Count -eq 2 -and (Get-Value $mru 'a') -eq 'notepad\1') 'event logs and the Run history are not cleared without -AcknowledgeForensic'
+
     # --- real run
-    $r = Invoke-Fettle @('-Run', '-Include', $ids, '-Force', '-LogRoot', $runs)
+    $r = Invoke-Fettle @('-Run', '-Include', $ids, '-AcknowledgeForensic', '-Force', '-LogRoot', $runs)
     $dir = Get-NewestRun 'run'; $rep = Read-Report $dir
     Show-Problems $rep
     $by = @{}; foreach ($i in $rep.items) { $by[$i.id] = $i }
@@ -166,7 +171,7 @@ if ($Part -eq 'run') {
     Assert-E2e (-not $s1.lnk) 'the broken shortcut is moved away'
     if ($svcWas) { Assert-E2e ($s1.svc -eq 'Disabled') "the service is disabled (was $svcWas)" }
     foreach ($i in @('browser.edge.cache', 'browser.firefox.cache')) { Assert-E2e ([int64]$by[$i].bytes -gt 0 -and [int64]$by[$i].bytes -eq [int64]$dryBy[$i].bytes) "$i`: the dry run predicted what the run freed ($($by[$i].bytes) bytes)" }
-    Assert-E2e ($by['log.eventlogs'].status -eq 'skipped') 'event logs are not cleared without -AcknowledgeForensic'
+    Assert-E2e (@((New-Object -ComObject Shell.Application).NameSpace(10).Items()).Count -eq 0 -and [int64]$by['sys.recyclebin.user'].files -ge 1) "the Recycle Bin is empty ($($by['sys.recyclebin.user'].files) item(s))"
     $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Fettle' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     Assert-E2e ($ev -contains 1000 -and $ev -contains 1001) "the run wrote its events to the Application log ($(($ev | Sort-Object -Unique) -join ', '))"
     Test-ReportFiles $dir 'run'
@@ -196,6 +201,18 @@ if ($Part -eq 'run') {
     Assert-E2e ($r.Code -eq 0) "-Restore exits 0 ($(($r.Text -split "`n" | Select-Object -Last 2) -join ' '))"
     foreach ($k in @('mru', 'cdm', 'startup', 'task', 'hosts', 'vlc', 'hb', 'lnk', 'svc')) { Assert-E2e ([string]$s2[$k] -eq [string]$s0[$k]) "undo puts back: $k (now '$($s2[$k])', was '$($s0[$k])')" }
 
+    # --- TEMP set to somewhere else in the user's environment, which an elevated run must not follow blindly
+    $wasTemp = $env:TEMP; $wasTmp = $env:TMP
+    $theirs = Join-Path $env:ProgramFiles 'fettle-e2e'; Set-TextFile (Join-Path $theirs 'app.dat') 'keep'
+    foreach ($t in @('C:\fettle-not-there', $theirs)) {
+        try {
+            $env:TEMP = $t; $env:TMP = $t
+            $r = Invoke-Fettle @('-Run', '-Include', 'sys.temp.user', '-AgeHours', '0', '-Force', '-LogRoot', $runs)
+        } finally { $env:TEMP = $wasTemp; $env:TMP = $wasTmp }
+        Assert-E2e ($r.Code -eq 0 -and $r.Text -notmatch 'helper is unavailable' -and $r.Text -match 'is used instead') "TEMP=$t`: the standard folder is used, with the safe deletes (exit $($r.Code))"
+    }
+    Assert-E2e ([IO.File]::Exists((Join-Path $theirs 'app.dat'))) 'and a folder only administrators can clean is left alone'
+
     # --- event logs, acknowledged: archived, then cleared
     $r = Invoke-Fettle @('-Run', '-Include', 'log.eventlogs', '-AcknowledgeForensic', '-Force', '-LogRoot', $runs)
     $dir = Get-NewestRun 'run'; $rep = Read-Report $dir
@@ -214,6 +231,8 @@ if ($Part -eq 'broad') {
     Assert-E2e ($r.Code -le 1 -and @($rep.items).Count -gt 100) "a real run of every low-risk item finishes ($(@($rep.items).Count) items: $((@($rep.items) | Group-Object status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '))"
     Assert-E2e (@($rep.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0) 'and none fails'
     Test-ReportFiles $dir 'broad run'
+    $cert = (& (Join-Path $env:SystemRoot 'System32\certutil.exe') -urlcache 2>&1 | ForEach-Object { [string]$_ }) -join "`n"
+    Assert-E2e ($cert -notmatch '(?m)^\s*(ldap|https?)://') 'the certificate cache is empty'
     $r = Invoke-Fettle @('-Restore', $dir, '-LogRoot', $runs)
     Assert-E2e ($r.Code -eq 0) "and all of it that can be undone is ($(($r.Text -split "`n" | Select-Object -Last 2) -join ' '))"
     if ($r.Code) { $r.Text -split "`n" | Select-String 'WARN|ERROR|failed' | Select-Object -First 20 | ForEach-Object { Write-Host "      $_" } }
@@ -221,7 +240,7 @@ if ($Part -eq 'broad') {
 
 if ($Part -eq 'window') {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
-    Add-Type -Namespace E2e -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);'
+    Add-Type -Namespace E2e -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
     [void][E2e.Native]::SetProcessDPIAware()
     $AE = [Windows.Automation.AutomationElement]
     Set-TextFile (Join-Path ([IO.Path]::GetTempPath()) 'fettle-e2e\window.tmp') ('w' * 60000)
@@ -271,10 +290,11 @@ if ($Part -eq 'window') {
         Save-Shot $main '2-dry-run-report'
 
         Push-Button (Find-Id $main 'BtnRun')
-        # One box to confirm, and one for the item that destroys forensic artifacts: OK, then Yes.
-        foreach ($b in @('OK', 'Yes')) {
-            $btn = Wait-For { foreach ($w in @(Get-Windows)) { if ($w.Current.ClassName -eq '#32770') { $f = Find-Name $w $b; if ($f) { return $f } } } } 30 "the confirmation with $b"
-            if ($btn) { Push-Button $btn }
+        # One box to confirm, and one for the item that destroys forensic artifacts: OK, then Yes. They are native message
+        # boxes, whose buttons this client cannot press; the box takes its button's number (WM_COMMAND, IDOK 1, IDYES 6).
+        foreach ($b in @(@('Run 2 item', 1), @('forensic artifacts', 6))) {
+            $box = Wait-For { foreach ($w in @(Get-Windows)) { if ($w.Current.ClassName -eq '#32770' -and @(Get-Texts $w) -match $b[0]) { return $w } } } 30 "the box that says '$($b[0])'"
+            if ($box) { Save-Shot $box "2-box-$($b[1])"; [void][E2e.Native]::PostMessage([IntPtr]$box.Current.NativeWindowHandle, 0x111, [IntPtr]$b[1], [IntPtr]::Zero) }
         }
         $null = Wait-For { (& $idle) -and (& $status) -match '^Run finished' } 180 'the run finishes'
         Assert-E2e ((& $status) -match '^Run finished: 2 item') "the run finished ($(& $status))"

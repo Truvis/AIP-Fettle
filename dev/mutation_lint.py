@@ -394,7 +394,13 @@ def corpus_failures():
         rules = ref.redaction_rules(c['redactionFacts'][k['facts']])
         if (ref.redact_json if k['json'] else ref.redact)(k['input'], rules) != k['expect']:
             bad.append(k['id'])
+    cx = c['context']
+    cctx = ref.Context(cx['windir'], cx['systemdrive'], cx['programfiles'], cx['programfilesx86'], cx['programdata'],
+                       cx['usersroot'], cx['profiles'], cx['fixedDrives'], cx['oneDriveDirs'])
     for key, prefix, fn in (
+            ('cases', 'path', lambda k: ref.check_root(cctx, k['root'], k['recurse'], k['patterns'], k['origin'],
+                                                       k.get('allowProtectedRoot', False), k.get('allowSystemPath', False))),
+            ('registryCases', 'reg', lambda k: ref.check_regkey(k['path'])),
             ('finalPathCases', 'final', lambda k: ref.final_is_under(k['path'], k['root'], k['allowEqual'])),
             ('aclCases', 'acl', lambda k: ref.acl_writers(k['owner'], k['rules'], k['mask'])),
             ('journalCases', 'journal', lambda k: ref.journal_entry_problem(k['entry'], k['windir'], k['requireHash'], k.get('appFiles'))),
@@ -418,7 +424,7 @@ def corpus_failures():
             except Exception:  # noqa: BLE001 - a mutant that crashes on a case is caught by that case
                 got = '<exception>'
             if got != k['expect']:
-                bad.append(f'{prefix}:{k["id"]}')
+                bad.append(f'{prefix}:{k.get("id") or k["path"]}')
     return bad
 
 
@@ -703,7 +709,7 @@ def lm_redact_case_sensitive():
 
 
 def lm_sid_drops_rid():
-    return _with_const('SID_PATTERNS', [r'(?<=\bS-1-5-21-)\d+-\d+-\d+(-\d+)?', r'(?<=\bS-1-12-1-)\d+-\d+-\d+-\d+'], 'redaction_rules')
+    return _with_const('SID_PATTERNS', [r'(?<=S-1-5-21-)\d+-\d+-\d+(-\d+)?', r'(?<=S-1-12-1-)\d+-\d+-\d+-\d+'], 'redaction_rules')
 
 
 def lm_email_after_literals():
@@ -1033,6 +1039,54 @@ def lm_deny_zero_only_int():
             value = 'x'
         return orig(full, name, kind, value)
     return 'reg_value_denied', mutant
+
+
+def lm_deny_weaken_zero_only():
+    """The weaken rows as before 1.13.0: only a delete or a zero counted."""
+    orig = ref.reg_value_denied
+
+    def mutant(full, name, kind, value):
+        got = orig(full, name, kind, value)
+        k = (kind or '').lower()
+        if got == 'powershell-logging' and k in ('dword', 'qword') and ref.reg_number(kind, value) not in (None, 0):
+            return None
+        return got
+    return 'reg_value_denied', mutant
+
+
+def _without_rule(rid):
+    """reg_value_denied() without the rows of one rule."""
+    return _with_const('REG_VALUE_DENY', [r for r in ref.REG_VALUE_DENY if r[0] != rid], 'reg_value_denied')
+
+
+def lm_deny_no_certificates():
+    return _without_rule('certificates')
+
+
+def lm_deny_no_journal():
+    return _without_rule('fettle-journal')
+
+
+def lm_system_path_switch_enough():
+    """allowSystemPath opens the whole of System32."""
+    return 'SYSTEM_PATH_ALLOW', (('\\System32', '*'),)
+
+
+def lm_hku_sid_counts_as_a_level():
+    orig = ref.check_regkey
+
+    def mutant(path, *a, **kw):
+        got = orig(path, *a, **kw)
+        return None if got == 'registry-too-shallow' and path.upper().startswith('HKU\\') else got
+    return 'check_regkey', mutant
+
+
+def lm_sid_word_boundary():
+    return _with_const('SID_PATTERNS', [r'(?<=\bS-1-5-21-)\d+-\d+-\d+', r'(?<=\bS-1-12-1-)\d+-\d+-\d+-\d+'], 'redaction_rules')
+
+
+def lm_email_ascii_only():
+    return _with_const('EMAIL_PATTERN', r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}', 'redaction_rules')
 
 
 def lm_deny_names_case_sensitive():
@@ -1471,7 +1525,14 @@ LOGIC_MUTANTS = [
     (lm_deny_hkcr_unmapped, 'deny:classes-hkcr'),
     (lm_deny_write_blocks_deletes, 'deny:run-delete'),
     (lm_deny_weaken_allows_delete, 'deny:sbl-delete'),
-    (lm_deny_zero_only_int, 'deny:sbl-string-zero'),
+    (lm_deny_zero_only_int, 'deny:asr-double-zero'),
+    (lm_deny_weaken_zero_only, 'deny:scriptblock-two'),
+    (lm_deny_no_certificates, 'deny:root-certificate'),
+    (lm_deny_no_journal, 'deny:undo-journal-hash'),
+    (lm_system_path_switch_enough, 'path:system-path-drivers'),
+    (lm_hku_sid_counts_as_a_level, 'reg:HKU\\S-1-5-21-1111111111-2222222222-3333333333-1001\\Environment'),
+    (lm_sid_word_boundary, 'sid-after-word'),
+    (lm_email_ascii_only, 'email-umlaut'),
     (lm_deny_names_case_sensitive, 'deny:sbl-string-zero'),
     (lm_deny_no_subtrees, 'deny:ifeo-debugger'),
     (lm_runfile_any_folder, 'runfile:other-run'),
@@ -1619,7 +1680,7 @@ STATIC_MUTANTS = [
      "known issue 'pending-reboot'"),
     ('doctor-only issue never reported', lambda t: _sub_all(t, " -Issue 'controlled-folder-access'", ''),
      "known issue 'controlled-folder-access' (phase doctor) is never named"),
-    ('a mode left out of the exclusivity check', lambda t: _sub_once(t, ", $BugReport.IsPresent, $About.IsPresent)", ", $BugReport.IsPresent)"),
+    ('a mode left out of the exclusivity check', lambda t: _sub_once(t, ", $RunReport.IsPresent, $About.IsPresent)", ", $RunReport.IsPresent)"),
      '-About is missing from $modes'),
     # 1.4 review findings: each rule must notice its fix being undone
     ('files engine deletes by path again', lambda t: _sub_once(t, '[Fettle.SafeFs]::Delete($full, $rootFinal, $false, $false)', '[Fettle.SafeFs]::Delete($full, $null, $false, $false)'),

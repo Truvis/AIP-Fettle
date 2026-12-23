@@ -30,6 +30,7 @@ ${...}, and here-strings well enough to:
     and registry values pass their allowlist and deny list, backups in the journal carry a SHA-256, Add-Type
     compiles C# only where expected, and the SafeFs source is extracted for a compile test
 """
+import bisect
 import json
 import os
 import tempfile
@@ -88,6 +89,7 @@ class Lexer:
         self.s = src
         self.n = len(src)
         self.name = name
+        self.breaks = [m.start() for m in re.finditer('\n', src)]  # offsets of the line ends
         self.code = []          # chars of code with strings/comments replaced by spaces (newlines kept)
         self.stack = []         # (char, line)
         self.problems = []
@@ -95,7 +97,7 @@ class Lexer:
 
     def line_of(self, i):
         """The 1-based line of an offset."""
-        return self.s.count('\n', 0, i) + 1
+        return bisect.bisect_left(self.breaks, i) + 1
 
     def emit(self, ch):
         """Appends one character of code."""
@@ -103,8 +105,7 @@ class Lexer:
 
     def blank(self, a, b):
         """Appends s[a:b] as spaces, newlines kept, so line numbers stay right."""
-        for ch in self.s[a:b]:
-            self.code.append('\n' if ch == '\n' else ' ')
+        self.code.append(re.sub(r'[^\n]', ' ', self.s[a:b]))
 
     def run(self):
         """Lexes the whole file, reports brackets left open, and returns the code text."""
@@ -236,7 +237,7 @@ def main():
 
     defined, called, script_set, script_used = set(), {}, set(), {}
     for rel, c in code.items():
-        for m in re.finditer(r'(?im)^\s*function\s+([\w-]+)', c):
+        for m in re.finditer(r'(?im)^[ \t]*function\s+([\w-]+)', c):
             defined.add(m.group(1).lower())
         for ln, line in enumerate(c.split('\n'), 1):
             for pat, why in PS7_ONLY:
@@ -313,14 +314,14 @@ def main():
     # Top-level code runs in file order, so it may only call functions defined above it. Function bodies run
     # later, when everything is defined, so they are exempt.
     fn_spans, def_pos, named_spans = [], {}, []
+    brace = re.compile('[{}]')
     for m in re.finditer(r'(?im)^[ \t]*function\s+([\w-]+)[^{]*\{', flat):
-        depth, i = 1, m.end()
-        while i < len(flat) and depth:
-            if flat[i] == '{':
-                depth += 1
-            elif flat[i] == '}':
-                depth -= 1
-            i += 1
+        depth, i = 1, len(flat)
+        for b in brace.finditer(flat, m.end()):
+            depth += 1 if b.group() == '{' else -1
+            if not depth:
+                i = b.end()
+                break
         fn_spans.append((m.start(), i))
         named_spans.append((m.start(), i, m.group(1).lower()))
         def_pos.setdefault(m.group(1).lower(), m.start())
