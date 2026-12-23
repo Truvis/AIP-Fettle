@@ -176,8 +176,8 @@ and the panel starts with it. **Copy** puts the report on the clipboard as text 
 
 ### A report on what a run did
 
-After a run the right panel says what it did: the space freed, how many items finished, failed or were skipped, how
-long it took, and a table of every item with its result, the space it freed, what it changed, and the fix for a known
+After a run the right panel says what it did: when it ran, the space freed, how many items finished, failed or were
+skipped, and a table of every item with its result, the space it freed, what it changed, and the fix for a known
 problem. **Run report** brings it back, also for the newest run after Fettle was closed, and after a dry run it says
 what a run would do. **Copy** and **Save as CSV** work as above, and **Open web page** opens the same report as a page
 to keep, print or send.
@@ -185,7 +185,10 @@ to keep, print or send.
 Every run and dry run saves both files in its run folder, `report.html` and `report.csv`, beside the `report.json`
 that programs can read. The page is one file with no scripts and nothing loaded from elsewhere. `-RunReport` prints
 the report of the newest run, or of the one `-RunFolder` names, on the command line; a run made by an older version
-gets its two files in `...\Fettle\reports`. The reports hold the paths of your files: read one before you send it.
+gets its two files in `...\Fettle\reports`. The reports name your PC, your account and some of your folders: read one before
+you send it, or use `-BugReport`, which redacts.
+
+![The Fettle window after a run of two items: the right panel is headed Run of 2026-12-23 17:33:33 with the run folder, the version, the system and the account, 2 items: 2 done, Space freed 327.7 MB, the buttons Copy, Save as CSV and Open web page, and a table with Current user temp folder, done, 327.7 MB, 43 files, and Run dialog history, done, 1 keys/1 values; the log ends with the path of report.html, and the status line says Run finished](docs/images/window-run-report.png)
 
 ### Where an item works
 
@@ -560,7 +563,8 @@ stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
 
 ## About the screenshots
 
-The window images are captures of Fettle on the Windows 11 test PC (Enterprise, build 26300), in Windows
+The image of a run's report is of 1.13.0, from the end-to-end test on a hosted Windows Server 2025 machine. The other
+window images are captures of Fettle on the Windows 11 test PC (Enterprise, build 26300), in Windows
 PowerShell 5.1 without elevation, at 100% display scaling, in the Light theme (`-Theme Light`) except the theme
 gallery, whose nine views were switched in Settings. The opening, report, item, dry-run, Settings and About images
 are of 1.11.0. The filter, app history, Community rules and theme images are of 1.10.1, from before items showed
