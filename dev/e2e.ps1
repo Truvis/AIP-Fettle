@@ -252,7 +252,7 @@ if ($Part -eq 'window') {
     $mru = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU'
     $null = New-Item -Path $mru -Force; Set-ItemProperty -LiteralPath $mru -Name 'a' -Value 'notepad\1'
     $log = Join-Path $Out 'window-out.txt'
-    $p = Start-Process -FilePath $ps51 -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogRoot "{1}" -Theme Light -Include sys.temp.user,exp.runmru' -f $fettle, $runs) -PassThru -WindowStyle Minimized -RedirectStandardOutput $log
+    $p = Start-Process -FilePath $ps51 -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogRoot "{1}" -Theme Light -Include sys.temp.user,exp.runmru' -f $fettle, $runs) -PassThru -RedirectStandardOutput $log
 
     function Wait-For([scriptblock]$Test, [int]$Seconds, [string]$What) {
         $end = (Get-Date).AddSeconds($Seconds)
@@ -284,6 +284,7 @@ if ($Part -eq 'window') {
         $null = Wait-For { (& $idle) -and (& $status) -match 'Measure space finished' } 240 'the window checks the PC and measures it'
         Assert-E2e ((& $status) -match 'Ready\..*Measure space finished') "the window opened and measured ($(& $status))"
         Assert-E2e ((Find-Id $main 'TxtSelCount').Current.Name -match '^2 ') "-Include sets the first selection ($((Find-Id $main 'TxtSelCount').Current.Name))"
+        $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState('Maximized')
         Save-Shot $main '1-open'
 
         Push-Button (Find-Id $main 'BtnRunReport')
@@ -328,6 +329,7 @@ if ($Part -eq 'window') {
         [void][E2e.Native]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
         Assert-E2e ($p.WaitForExit(30000)) 'the window closes'
         Test-ReportFiles (Get-NewestRun 'run') 'window run'
+        Copy-Item -LiteralPath (Join-Path (Get-NewestRun 'run') 'report.html') -Destination (Join-Path $Out 'window-run-report.html')
     }
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     if ($script:Fail -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log | Select-Object -Last 30 }

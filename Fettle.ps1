@@ -11473,6 +11473,7 @@ function Get-FettleAboutText([int]$ItemCount, [string]$Generated, [bool]$IsAdmin
     $lines.Add('Everyday command lines, from the folder that holds Fettle.ps1:')
     foreach ($pair in @(@('.\Fettle.ps1', 'open the window'), @('.\Fettle.ps1 -Analyze -Preset safe', 'a dry run of the Safe preset; changes nothing'),
             @('.\Fettle.ps1 -Doctor', 'check this PC for the causes of known problems'), @('.\Fettle.ps1 -SelfTest', 'run the built-in tests'),
+            @('.\Fettle.ps1 -RunReport', 'show what the last run or dry run did'),
             @('.\Fettle.ps1 -Restore <run folder>', 'undo a run'), @('.\Fettle.ps1 -BugReport', 'package a redacted bug report'),
             @('.\Fettle.ps1 -About', 'print this text'))) {
         $lines.Add(('  {0,-38}{1}' -f $pair[0], $pair[1]))

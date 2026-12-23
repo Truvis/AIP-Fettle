@@ -1,10 +1,10 @@
 # Runs the development checks, the self-test and the end-to-end tests on every pull request and on main.
 # Nothing here has a secret or can write to the repository, and no action from outside is used except the upload of
-# the window's screenshots.
+# the window's screenshots and the report page.
 name: checks
 on:
   push:
-    branches: [main, 'truai/**']
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -52,11 +52,13 @@ jobs:
       - name: test
         shell: cmd
         run: ${{ matrix.test.run }}
-      - name: keep the screenshots
+      - name: keep the screenshots and the report page
         if: always() && matrix.test.name == 'the window'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: window-${{ matrix.os }}
-          path: C:\fettle-e2e\*.png
+          path: |
+            C:\fettle-e2e\*.png
+            C:\fettle-e2e\*.html
           if-no-files-found: ignore
           retention-days: 7

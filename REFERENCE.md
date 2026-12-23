@@ -1368,12 +1368,12 @@ Not tested: Windows 7 to 11 on a real desktop (the hosted machines are Windows S
 | Check | Result |
 | --- | --- |
 | Catalog | 455 items in 14 categories and 3 sections; 63 known issues (unchanged) |
-| `lint_catalog.py` | 0 errors, 0 warnings; @CORPUS@ corpus cases |
+| `lint_catalog.py` | 0 errors, 0 warnings; 821/821 corpus cases |
 | `ps_static_check.py`, `ps_audit.py` | 0 errors; 53 review notes |
 | `theme_check.py` | 0 findings |
 | `mutation_lint.py` | 273/273: 50/50 catalog, 120/120 logic, 91/91 static, 10/10 issues-table, 2/2 engine-list |
-| `-SelfTest` | @SELF@ passed, 0 failed, in Windows PowerShell 5.1 and PowerShell 7 on Windows Server 2022 and 2025, the winapp2 parity section skipped; on Linux, the parts that need no Windows, @SELFL@ |
-| `e2e.ps1` on Windows Server 2022 and 2025 | @E2E@ |
+| `-SelfTest` | 1680 passed, 0 failed, in Windows PowerShell 5.1 and PowerShell 7 on Windows Server 2022 and 2025, the winapp2 parity section skipped; on Linux, the parts that need no Windows, 1177 passed, and 1182 with the winapp2 parity check against the December 2026 file |
+| `e2e.ps1` on Windows Server 2022 and 2025 | 79/79 on each: 19 modes, 39 run and undo, 6 every low-risk item, 15 window |
 
 ## 10. Relevance: what Fettle shows on a given PC
 
