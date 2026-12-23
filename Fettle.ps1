@@ -8156,7 +8156,7 @@ function Get-FettleReachNote([string]$Path) {
     $who = ''
     try { $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $who = 'another account' }
     $to = Join-Path $(if ($env:PUBLIC) { $env:PUBLIC } else { "$env:SystemDrive\Users\Public" }) 'Documents'
-    return ("Fettle runs as {0} here, and you cannot open it from your own account. This copies it to where you can: Copy-Item -LiteralPath '{1}' -Destination '{2}'" -f $who, $Path.Replace("'", "''"), $to.Replace("'", "''"))
+    return ("Fettle runs as {0} here, and you cannot open it from your own account. Run this here, as administrator, to copy it to where you can: Copy-Item -LiteralPath '{1}' -Destination '{2}'" -f $who, $Path.Replace("'", "''"), $to.Replace("'", "''"))
 }
 
 # Get-FettleAdminProtection: Whether Windows 11's Administrator protection is on: 'on', 'off', or 'not set' (off, or a

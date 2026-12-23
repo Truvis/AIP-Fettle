@@ -526,6 +526,18 @@ if ($Part -eq 'account') {
             $told = $t -match 'cannot open it from your own account'
             Assert-E2e ($paths.Count -gt 0 -and ($lost.Count -eq 0 -or ($told -and -not $script:LinkTo))) "with $kind, $($step[0]): what it names is within the user's reach$(if (-not $script:LinkTo) { ', or it says it is not' }) ($($paths.Count) named, $($lost.Count) out of reach$(if ($lost.Count) { ': ' + ($lost | Select-Object -First 3) -join '; ' }))"
             if (-not $paths.Count) { $t -split "`n" | Select-Object -Last 8 | ForEach-Object { Write-Host "      $_" } }
+            if ($step[0] -eq '-BugReport') {
+                $md = @($paths | ForEach-Object { Join-Path $_ 'BUG.md' } | Where-Object { Test-Path -LiteralPath $_ })[0]
+                $row = $(if ($md) { @([IO.File]::ReadAllLines($md) | Where-Object { $_ -match '^\| Account \|' })[0] } else { '' })
+                Assert-E2e ($row -match $(if ($script:LinkTo) { 'your own folder all the same' } else { 'cannot open them without elevation' })) "with ${kind}, the bug report says whose folder it is in ($row)"
+                if (-not $script:LinkTo) {
+                    # The command it prints, run as printed.
+                    $cmd = [regex]::Match($t, "Copy-Item -LiteralPath '([^']+\.zip)' -Destination '([^']+)'")
+                    $null = Invoke-AsOther $cmd.Value
+                    $got = Join-Path $cmd.Groups[2].Value ([IO.Path]::GetFileName($cmd.Groups[1].Value))
+                    Assert-E2e ($cmd.Success -and (Test-Reach $got)) "the command it prints brings the zip within the user's reach ($got)"
+                }
+            }
         }
         if ($kind -ne 'its own profile') {
             $r = Invoke-Fettle @('-RunReport'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'Run of |Dry run of ') "the user's own Fettle finds the run the other account made (exit $($r.Code))"
