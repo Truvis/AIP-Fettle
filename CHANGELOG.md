@@ -2,6 +2,13 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.13.4
+
+"Rebuild font cache" failed now and then, with "stop failed", when Windows started the font cache service again right
+after Fettle stopped it. Nothing was damaged, and running it again worked. Fettle now stops such a service again, up to
+five times, before it gives up, and then says why. The same goes for the other items that stop a service, and for "Reset
+Windows Update components" and its undo. (REFERENCE.md 9.26)
+
 ## 1.13.3
 
 Run as administrator, Fettle can be another account than yours: where Windows 11's Administrator protection is on, Windows

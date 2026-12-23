@@ -526,7 +526,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.13.3'
+$script:FettleVersion = '1.13.4'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -4496,6 +4496,22 @@ function Test-FettleOtherUsersService($Ctx, [string]$Name) {
     } catch { return $false }
 }
 
+# Stop-FettleService: Stops a service and those that depend on it, and stops it again when it was started in between.
+#   Why:     Windows starts some services whenever a program needs them, the font cache for any that draws text. After
+#            the stop, Stop-Service looks for 2 seconds whether the service is stopped, about four times a second
+#            (ServiceController.WaitForStatus). One that was running again before a look counts as not stopped
+#            (StopServiceFailed), and "Rebuild font cache" failed now and then (1.13.4, REFERENCE.md 9.26).
+#   In:      $Service, from Get-Service.
+#   Notes:   five tries, about 10 seconds. Any other error, such as a service that may not be stopped, is thrown at
+#            once. A service can still be started after the stop: what it holds open then counts as in use.
+function Stop-FettleService($Service) {
+    foreach ($try in 1..5) {
+        try { Stop-Service -InputObject $Service -Force -ErrorAction Stop; return }
+        catch { if (-not ([string]$_.FullyQualifiedErrorId).StartsWith('StopServiceFailed', [StringComparison]::Ordinal)) { throw } }
+    }
+    throw "service $($Service.Name) starts again each time it is stopped; close other programs and try again"
+}
+
 # Stop-FettleItemServices: Stops the running services an item lists under "services" before its actions run, and adds
 #   what to restart to $Restart.
 #   Why:     the files such items clean are held open by their service (the Windows Update download cache, the font
@@ -4521,7 +4537,7 @@ function Stop-FettleItemServices($Ctx, $Item, [bool]$Analyze, $Stats, [System.Co
             # stopped does nothing.
             $Restart.Add($svc.Name)
             foreach ($d in $deps) { $Restart.Add($d) }
-            Stop-Service -InputObject $svc -Force -ErrorAction Stop
+            Stop-FettleService $svc
         }
     }
 }
@@ -9476,7 +9492,7 @@ function Stop-FettleUpdateServices {
     $wasRunning = @($svcs | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
     # Stopping a service with -Force also stops the ones that depend on it (AppIDSvc on cryptsvc): those start again too.
     $depsRunning = @(Get-Service -Name $svcs -ErrorAction SilentlyContinue | ForEach-Object { $_.DependentServices } | Where-Object { $_.Status -eq 'Running' -and $svcs -notcontains $_.Name } | ForEach-Object { $_.Name } | Sort-Object -Unique)
-    foreach ($s in $svcs) { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
+    foreach ($s in $svcs) { foreach ($svc in @(Get-Service -Name $s -ErrorAction SilentlyContinue)) { try { Stop-FettleService $svc } catch { $null = $_ } } }
     return @(@('cryptsvc') + @(@('bits', 'wuauserv') | Where-Object { $wasRunning -contains $_ }) + $depsRunning)
 }
 
@@ -14364,10 +14380,13 @@ function Invoke-FettleSelfTest {
             switch ($Name) {
                 'FettleA' { return (& $svcOf 'FettleA' @('FettleDep')) }
                 'FettleB' { return (& $svcOf 'FettleB' @()) }
+                { $_ -like 'FettleBack*' } { return (& $svcOf $Name @()) }
                 'FettleUser_*' { return @((& $svcOf 'FettleUser_1a' @()), (& $svcOf 'FettleUser_2b' @())) }
             }
         }
-        ${function:local:Stop-Service} = { param($InputObject, [switch]$Force, $ErrorAction) $did.Add("stop $($InputObject.Name)"); if ($InputObject.Name -eq 'FettleB') { throw 'will not stop' } }
+        ${function:local:Stop-Service} = { param($InputObject, [switch]$Force, $ErrorAction) $did.Add("stop $($InputObject.Name)"); if ($InputObject.Name -eq 'FettleB') { throw 'will not stop' }
+            # What Stop-Service says when the service runs again: for the first two stops, or for all of them.
+            if ($InputObject.Name -eq 'FettleBackForGood' -or ($InputObject.Name -eq 'FettleBackTwice' -and $did.Count -le 2)) { Write-Error -Message 'stop failed' -ErrorId 'StopServiceFailed' -ErrorAction Stop } }
         ${function:local:Start-Service} = { param($Name, $ErrorAction) $did.Add("start $Name") }
         ${function:local:Get-CimInstance} = { param($ClassName, $Filter, $Property, $ErrorAction)
             if ($ClassName -eq 'Win32_OptionalFeature') { $did.Add('asked CIM'); return [pscustomobject]@{ Name = 'FettleFeature'; InstallState = 2 } }
@@ -14382,6 +14401,12 @@ function Invoke-FettleSelfTest {
         try { Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @('FettleA', 'FettleB') }) $false (New-FettleStats) $back } catch { $why = $_.Exception.Message }
         Assert-That ($why -eq 'will not stop' -and ($did -join ',') -ceq 'stop FettleA,stop FettleB') "a service that will not stop ends the item ($why)"
         Assert-That (($back -join ',') -ceq 'FettleA,FettleDep,FettleB') "every service touched before the failure is listed for restart ($($back -join ','))"
+        $did.Clear(); $back.Clear(); $why = ''
+        try { Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @('FettleBackTwice') }) $false (New-FettleStats) $back } catch { $why = $_.Exception.Message }
+        Assert-That ($why -eq '' -and $did.Count -eq 3 -and ($back -join ',') -ceq 'FettleBackTwice') "a service that starts again by itself is stopped again ($why; $($did -join ','))"
+        $did.Clear(); $back.Clear(); $why = ''
+        try { Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @('FettleBackForGood') }) $false (New-FettleStats) $back } catch { $why = $_.Exception.Message }
+        Assert-That ($why -like '*FettleBackForGood starts again*' -and $did.Count -eq 5) "and after five tries its item says why it failed ($why; $($did.Count) tries)"
         $did.Clear(); $back.Clear()
         Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @('FettleUser_*') }) $false (New-FettleStats) $back
         Assert-That (($did -join ',') -ceq 'stop FettleUser_1a' -and ($back -join ',') -ceq 'FettleUser_1a') "another session's per-user service is left running ($($did -join ','))"
