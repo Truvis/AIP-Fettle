@@ -526,7 +526,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.13.0'
+$script:FettleVersion = '1.13.1'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -569,6 +569,13 @@ function New-FettleStats {
 #   Effects: appends to $Stats.Messages.
 function Add-FettleMessage($Stats, [string]$Message) {
     if ($Stats -and $Stats.Messages.Count -lt 60) { $Stats.Messages.Add($Message) }
+}
+
+# Add-FettleDenied: Counts a file or folder Windows does not let this account read or delete, and names the first three:
+#   "14 denied" alone does not say where to look (1.13.1).
+function Add-FettleDenied($Stats, [string]$Path) {
+    $Stats.Denied++
+    if ($Stats.Denied -le 3) { Add-FettleMessage $Stats "no access to $Path" }
 }
 
 # Test-FettleFlag: True when a catalog item carries the given flag (for example 'forensic', 'dataloss', 'signout').
@@ -1923,7 +1930,7 @@ function Get-FettleWin32Text([int]$Code) {
 function Add-FettleDeleteResult($Ctx, $Stats, [int]$Code, [string]$Path) {
     switch ($Code) {
         { $_ -eq 2 -or $_ -eq 3 -or $_ -eq 145 -or $_ -eq 303 } { return }
-        5 { $Stats.Denied++; return }
+        5 { Add-FettleDenied $Stats $Path; return }
         { $_ -eq 32 -or $_ -eq 33 } { $Stats.Locked++; return }
         -3 { $Stats.Reparse++; return }
         -2 {
@@ -2846,6 +2853,7 @@ function Get-FettleTokenMap($Ctx, $ProfileEntry) {
             $roam = Select-FettleUserFolder $Ctx $roam "$p\AppData\Roaming" $p '%APPDATA%'
             $temp = Select-FettleUserFolder $Ctx $temp "$p\AppData\Local\Temp" $p '%TEMP%'
         }
+        $script:FettleTempApart = -not (Test-FettleUnder $temp "$local\Temp")
         $low = ConvertTo-FettleNormPath (Join-Path ([IO.Path]::GetDirectoryName($local)) 'LocalLow')
         $uname = $env:USERNAME
     } else {
@@ -3180,7 +3188,7 @@ function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, 
         $dir = $stack.Pop()
         $entries = $null
         try { $entries = [IO.DirectoryInfo]::new($dir).GetFileSystemInfos() }
-        catch [UnauthorizedAccessException] { $Stats.Denied++; continue }
+        catch [UnauthorizedAccessException] { Add-FettleDenied $Stats $dir; continue }
         catch { $Stats.Errors++; Add-FettleMessage $Stats "cannot list ${dir}: $($_.Exception.Message)"; continue }
         foreach ($fsi in $entries) {
             if ($pumpOn -and $pw.ElapsedMilliseconds -ge 50) { Invoke-FettlePump $Ctx; if ($Ctx.Cancel) { $Stats.Cut = $true; return } }
@@ -3243,7 +3251,7 @@ function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, 
                 # The type is looked at here, not in two typed catches: once a function has run 100 times, Windows
                 # PowerShell 5.1 sends an exception that fits neither of them into the last one (static rule P5).
                 $why = $_.Exception.GetBaseException()
-                if ($why -is [UnauthorizedAccessException]) { $Stats.Denied++ }
+                if ($why -is [UnauthorizedAccessException]) { Add-FettleDenied $Stats $full }
                 elseif ($why -is [IO.IOException]) { $Stats.Locked++ }
                 else { $Stats.Errors++; Add-FettleMessage $Stats "${full}: $($why.Message)" }
             }
@@ -5894,6 +5902,44 @@ function Test-FettleSizable($It) {
     return $false
 }
 
+# Items whose files another item counts too, as 'part|whole' (1.13.1). Each shows its own size; a sum takes the files
+# once. Only items measured beforehand need this: in a run, the second one finds the files gone. The lint finds the
+# overlaps in the catalog and compares them with this list.
+$script:FettleSizePartOf = @('sys.recyclebin.user|sys.recyclebin.all', 'sys.temp.user|sys.temp.allusers', 'exp.quickaccess|exp.jumplists')
+# %TEMP% can be moved out of the profile; then the temp folders of all users do not hold it (Get-FettleTokenMap).
+$script:FettleTempApart = $false
+
+# Get-FettleCountedTwice: Which of the items summed together are part of another one in the same sum.
+#   In:      $Sizes, id to bytes, of the items in the sum. Out: a hashtable from the part's id to the whole's.
+#   Why:     the whole must be at least as large: a part that is larger holds something the whole does not, such as a
+#            Recycle Bin on a drive that is not fixed.
+function Get-FettleCountedTwice([hashtable]$Sizes) {
+    $twice = @{}
+    foreach ($pair in $script:FettleSizePartOf) {
+        $part, $whole = $pair.Split('|')
+        if ($part -eq 'sys.temp.user' -and $script:FettleTempApart) { continue }
+        if ($Sizes.ContainsKey($part) -and $Sizes.ContainsKey($whole) -and [int64]$Sizes[$whole] -ge [int64]$Sizes[$part]) { $twice[$part] = $whole }
+    }
+    return $twice
+}
+
+# Get-FettleSizeSum: The space of several items together, files that two of them count taken once.
+function Get-FettleSizeSum([hashtable]$Sizes) {
+    $sum = [int64]0
+    foreach ($b in $Sizes.Values) { $sum += [int64]$b }
+    $twice = Get-FettleCountedTwice $Sizes
+    foreach ($id in $twice.Keys) { $sum -= [int64]$Sizes[$id] }
+    return $sum
+}
+
+# Set-FettleCountedIn: Marks, in a dry run's results, each item whose files another result counts too (countedIn).
+function Set-FettleCountedIn($Results) {
+    $sizes = @{}
+    foreach ($r in $Results) { if ([int64]$r.bytes -gt 0) { $sizes[[string]$r.id] = [int64]$r.bytes } }
+    $twice = Get-FettleCountedTwice $sizes
+    foreach ($r in $Results) { if ($twice.ContainsKey([string]$r.id)) { $r.countedIn = $twice[[string]$r.id] } }
+}
+
 # Get-FettleCategorySpace: What a run's results free, or in Analyze would free, by category, in the order the results
 #   come (the catalog's) (1.10.0).
 #   In:      the result objects (Invoke-FettleItem). Out: [object[]] of [pscustomobject] @{ category; items; bytes }.
@@ -5903,7 +5949,7 @@ function Get-FettleCategorySpace($Results) {
         $c = [string]$r.category
         if (-not $by.Contains($c)) { $by[$c] = [pscustomobject]@{ category = $c; items = 0; bytes = [int64]0 } }
         $by[$c].items++
-        $by[$c].bytes += [int64]$r.bytes
+        if (-not $r.countedIn) { $by[$c].bytes += [int64]$r.bytes }
     }
     return @($by.Values)
 }
@@ -5997,19 +6043,23 @@ $script:FettleNumberColumns = @('Bytes', 'Files', 'Registry keys', 'Registry val
 #   and within each the largest first, then in the order they ran.
 #   In:      $Report, from Invoke-FettleRun or read back from report.json.
 #   Out:     [object[]] of [pscustomobject] @{ Id; Name; Category; Risk; Status; Bytes; Space ('' when it freed none);
-#            Files; RegKeys; RegValues; Changed; Locked; Denied; Refused; Seconds; Detail; Fix; Rank; Order }.
+#            Files; RegKeys; RegValues; Changed; Locked; Denied; Refused; Seconds; CountedIn
+#            (the id of an item that counts the same files, or ''); Detail; Fix; Rank; Order }.
 function Get-FettleRunRows($Report) {
     $rank = @{ failed = 0; partial = 1; done = 2; cancelled = 3; skipped = 4 }
     $rows = [System.Collections.Generic.List[object]]::new()
+    $names = @{}
+    foreach ($r in @($Report.items)) { if ($r) { $names[[string]$r.id] = [string]$r.name } }
     foreach ($r in @($Report.items)) {
         if (-not $r) { continue }
         $status = [string]$r.status
+        $in = [string]$r.countedIn
         $rows.Add([pscustomobject]@{
                 Id = [string]$r.id; Name = [string]$r.name; Category = [string]$r.category; Risk = [string]$r.risk; Status = $status
                 Bytes = [int64]$r.bytes; Space = $(if ([int64]$r.bytes) { Format-FettleBytes $r.bytes } else { '' })
                 Files = [int64]$r.files; RegKeys = [int64]$r.regKeys; RegValues = [int64]$r.regValues; Changed = [int64]$r.changed
                 Locked = [int64]$r.locked; Denied = [int64]$r.denied; Refused = [int64]$r.refused; Seconds = [double]$r.seconds
-                Detail = Format-FettleResultLine $r; Fix = $(if ($r.fix) { [string]$r.fix.fix } else { '' })
+                CountedIn = $in; Detail = (Format-FettleResultLine $r) + $(if ($in) { "; also in '$($names[$in])', so the total takes it once" } else { '' }); Fix = $(if ($r.fix) { [string]$r.fix.fix } else { '' })
                 Rank = $(if ($rank.ContainsKey($status)) { $rank[$status] } else { 5 }); Order = $rows.Count
             })
     }
@@ -6049,7 +6099,7 @@ function Format-FettleRunSummary($Report, $Rows) {
     $lines.Add(('Fettle {0} on {1}, build {2}, as {3}{4}. Finished {5}.' -f $Report.version, $Report.os.product, $build, $Report.user, $(if ($Report.admin) { ' (administrator)' } else { ' (not administrator)' }), (Format-FettleReportTime $Report.finished)))
     $counts = [ordered]@{ done = 0; partial = 0; failed = 0; cancelled = 0; skipped = 0 }
     $sum = [int64]0; $fixes = 0
-    foreach ($r in $rows) { $counts[$r.Status] = 1 + [int]$counts[$r.Status]; $sum += $r.Bytes; if ($r.Fix) { $fixes++ } }
+    foreach ($r in $rows) { $counts[$r.Status] = 1 + [int]$counts[$r.Status]; if (-not $r.CountedIn) { $sum += $r.Bytes }; if ($r.Fix) { $fixes++ } }
     $lines.Add(('{0}: {1}.' -f (Format-FettleCount $rows.Count 'item' 'items'), $(if ($rows.Count) { @($counts.Keys | Where-Object { $counts[$_] } | ForEach-Object { '{0} {1}' -f $counts[$_], $_ }) -join ', ' } else { 'nothing ran' })))
     $lines.Add(('{0}: {1}. Disk Cleanup and removed apps, Windows features and shadow copies are not counted in it.' -f $(if ($isRun) { 'Space freed' } else { 'Space to free' }), (Format-FettleBytes $sum)))
     if ($Report.cancelled) { $lines.Add('It was cancelled before the end.') }
@@ -7650,7 +7700,7 @@ function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
         changed = $stats.Changed; unchanged = $stats.Unchanged; locked = $stats.Locked; denied = $stats.Denied
         reparse = $stats.Reparse; refused = $stats.Refused; skipped = $stats.Skipped; errors = $stats.Errors
         seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1); messages = $stats.Messages.ToArray(); fix = $null
-        lockedBy = $stats.LockedBy.ToArray(); closed = $stats.Closed.ToArray(); queued = $stats.Queued
+        lockedBy = $stats.LockedBy.ToArray(); closed = $stats.Closed.ToArray(); queued = $stats.Queued; countedIn = $null
     }
     $res.fix = Get-FettleResultFix $res
     return $res
@@ -7660,7 +7710,7 @@ function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
 function New-FettleSkippedResult($Item, [string]$Status, [string]$Reason) {
     $r = [pscustomobject]@{ id = $Item.id; name = $Item.name; category = $Item.category; risk = $Item.risk; status = $Status; reason = $Reason
         files = 0; bytes = 0; dirs = 0; regKeys = 0; regValues = 0; changed = 0; unchanged = 0; locked = 0; denied = 0; reparse = 0; refused = 0; skipped = 0; errors = 0; seconds = 0; messages = @(); fix = $null
-        lockedBy = @(); closed = @(); queued = 0 }
+        lockedBy = @(); closed = @(); queued = 0; countedIn = $null }
     $r.fix = Get-FettleResultFix $r
     return $r
 }
@@ -7855,7 +7905,8 @@ function Invoke-FettleRun {
         if (-not $ranIds.Contains([string]$it.id)) { $results.Add((New-FettleSkippedResult $it 'cancelled' 'cancelled before it ran')) }
     }
 
-    $sumBytes = [int64]0; foreach ($r in $results) { $sumBytes += [int64]$r.bytes }
+    if ($Analyze) { Set-FettleCountedIn $results }
+    $sumBytes = [int64]0; foreach ($r in $results) { if (-not $r.countedIn) { $sumBytes += [int64]$r.bytes } }
     $catSpace = @(Get-FettleCategorySpace $results)
     $counts = @{}; foreach ($r in $results) { $counts[$r.status] = 1 + [int]$counts[$r.status] }
     $report = [pscustomobject]@{
@@ -8869,8 +8920,13 @@ function Format-FettleBugMarkdown {
             if ($r.statusCounts) { $counts = @($r.statusCounts.PSObject.Properties | Sort-Object Name | ForEach-Object { '{0}={1}' -f $_.Name, $_.Value }) }
             $L.Add(('Fettle {0} {1}, {2} item(s), started {3}, finished {4}; {5}.' -f $r.version, $r.mode, @($r.items).Count, $r.started, $r.finished, ($counts -join ', ')))
             if ($r.restorePoint) { $L.Add(''); $L.Add(('Restore point: {0}' -f (ConvertTo-FettleMdCode ([string]$r.restorePoint)))) }
-            $bad = @(@($r.items) | Where-Object { @('failed', 'partial') -contains [string]$_.status -or $_.fix })
-            if ($bad.Count) {
+            # Failed items first, then partial ones: the table stops at 60 rows. Skipped for want of administrator rights
+            # is one row for all of them; without elevation that is a third of the catalog (1.13.1).
+            $all = @(@($r.items) | Where-Object { @('failed', 'partial') -contains [string]$_.status -or $_.fix })
+            $needAdmin = @($all | Where-Object { [string]$_.status -eq 'skipped' -and $_.fix -and [string]$_.fix.id -eq 'needs-admin' })
+            $bad = @(@($all | Where-Object { [string]$_.status -eq 'failed' }) + @($all | Where-Object { [string]$_.status -eq 'partial' }) +
+                @($all | Where-Object { @('failed', 'partial') -notcontains [string]$_.status -and $needAdmin -notcontains $_ }))
+            if ($all.Count) {
                 $L.Add('')
                 $L.Add('### Items that failed, finished partly, or have a known fix')
                 $L.Add('')
@@ -8880,6 +8936,9 @@ function Format-FettleBugMarkdown {
                     $why = [string]$b.reason
                     if (-not $why -and @($b.messages).Count) { $why = (@($b.messages) | Select-Object -First 3) -join ' | ' }
                     $L.Add(('| {0} | {1} | {2} | {3} | {4} |' -f (ConvertTo-FettleMdCode $b.id), $b.status, (ConvertTo-FettleMdCode $why), $(if ($b.fix) { ConvertTo-FettleMdCell $b.fix.id } else { '' }), $(if ($b.fix) { ConvertTo-FettleMdCell $b.fix.fix } else { '' })))
+                }
+                if ($needAdmin.Count) {
+                    $L.Add(('| {0} | skipped | {1} | needs-admin | {2} |' -f (Format-FettleCount $needAdmin.Count 'item' 'items'), (ConvertTo-FettleMdCode 'needs elevation'), (ConvertTo-FettleMdCell $needAdmin[0].fix.fix)))
                 }
                 if ($bad.Count -gt 60) { $L.Add(''); $L.Add(('{0} more in report.json.' -f ($bad.Count - 60))) }
             }
@@ -8913,7 +8972,7 @@ function Format-FettleBugMarkdown {
     $L.Add('')
     if ($SelfTest -and $SelfTest.Name) {
         $same = if ($null -eq $SelfTest.SameCopy) { 'It does not say which copy of Fettle it tested.' } elseif ($SelfTest.SameCopy) { 'It tested this copy of Fettle.' } else { 'It tested a different copy of Fettle than this report describes.' }
-        $L.Add(('{0}: {1} {2}' -f (ConvertTo-FettleMdCode $SelfTest.Name), $(if ($SelfTest.Summary) { $SelfTest.Summary } else { 'no summary line (it may have stopped early).' }), $same))
+        $L.Add(('{0}: {1} {2}' -f (ConvertTo-FettleMdCode $SelfTest.Name), $(if ($SelfTest.Summary) { ([string]$SelfTest.Summary).TrimEnd('.') + '.' } else { 'no summary line (it may have stopped early).' }), $same))
     } else {
         $L.Add('No self-test log was found. Run .\Fettle.ps1 -SelfTest, then -BugReport again, to include one.')
     }
@@ -9063,7 +9122,10 @@ function New-FettleBugReport {
     $crash = Get-FettleNewestFile (Join-Path (Get-FettleDataRoot) 'crash') 'crash-*.log'
     if ($crash) {
         [void](Write-FettleRedactedFile -Source $crash -Dest (Join-Path $folder 'crash.log') -Rules $rules -Json $false -MaxBytes 1MB)
-        $files.Add([pscustomobject]@{ Name = 'crash.log'; About = ('the newest unexpected error Fettle recorded ({0}), redacted' -f [IO.Path]::GetFileName($crash)) })
+        # One from another version may be long fixed.
+        $by = ''
+        try { if (([IO.File]::ReadAllText($crash)) -match '\AFettle (\d+\.\d+\.\d+) stopped' -and $Matches[1] -ne $script:FettleVersion) { $by = ', from Fettle ' + $Matches[1] } } catch { $by = '' }
+        $files.Add([pscustomobject]@{ Name = 'crash.log'; About = ('the newest unexpected error Fettle recorded ({0}{1}), redacted' -f [IO.Path]::GetFileName($crash), $by) })
     }
 
     # Environment and doctor results.
@@ -9740,7 +9802,7 @@ function Invoke-FettleHandler_BrokenShortcuts { param($Ctx, $Item, $HArgs, [bool
                     $Ctx.Journal.Add([pscustomobject]@{ type = 'file'; original = $lnk; backup = $bk; sha256 = $sha })
                     $Stats.Changed++
                     Add-FettleMessage $Stats "moved $lnk (missing $missing)"
-                } catch [UnauthorizedAccessException] { $Stats.Denied++ }
+                } catch [UnauthorizedAccessException] { Add-FettleDenied $Stats $lnk }
                   catch { $Stats.Errors++; Add-FettleMessage $Stats "${lnk}: $($_.Exception.Message)" }
             }
         }
@@ -11824,13 +11886,15 @@ function Update-FettleSelCount {
 function Get-FettleSpaceSummary($Items, $Sel, $Sizes) {
     $s = [pscustomobject]@{ Bytes = [int64]0; Measured = 0; Unmeasured = 0; Unsized = 0 }
     if (-not $Sel -or $Sel.Count -eq 0) { return $s }
+    $mine = @{}
     foreach ($it in $Items) {
         $id = [string]$it.id
         if (-not $Sel.Contains($id)) { continue }
-        if ($Sizes -and $Sizes.ContainsKey($id)) { $s.Bytes += [int64]$Sizes[$id]; $s.Measured++ }
+        if ($Sizes -and $Sizes.ContainsKey($id)) { $mine[$id] = $Sizes[$id]; $s.Measured++ }
         elseif (Test-FettleSizable $it) { $s.Unmeasured++ }
         elseif ($it.perf -eq 'space') { $s.Unsized++ }
     }
+    $s.Bytes = Get-FettleSizeSum $mine
     return $s
 }
 
@@ -11855,9 +11919,11 @@ function Format-FettleSpaceSummary($S) {
 #   until Analyze or Measure space has measured one of them (1.10.0).
 function Set-FettleSizeText($Tb) {
     $sizes = $script:FettleGui.Sizes
-    $sum = [int64]0; $n = 0
-    if ($sizes -and $sizes.Count) { foreach ($id in @($Tb.Tag)) { if ($sizes.ContainsKey($id)) { $sum += [int64]$sizes[$id]; $n++ } } }
+    $mine = @{}
+    if ($sizes -and $sizes.Count) { foreach ($id in @($Tb.Tag)) { if ($sizes.ContainsKey($id)) { $mine[[string]$id] = $sizes[$id] } } }
+    $n = $mine.Count
     if ($n) {
+        $sum = Get-FettleSizeSum $mine
         $Tb.Text = Format-FettleBytes $sum
         $Tb.ToolTip = ('{0} to free, measured on {1} of the {2} item(s) here that apply to this PC' -f (Format-FettleBytes $sum), $n, @($Tb.Tag).Count)
     } else { $Tb.Text = ''; $Tb.ToolTip = $null }
@@ -12634,12 +12700,12 @@ function Format-FettleReportSummary($Rows, [bool]$Selection) {
     $rows = @($Rows)
     $n = $rows.Count
     # One pass over the rows: with the community rules shown there are thousands.
-    $applies = 0; $notYet = 0; $adminOnly = 0; $byRun = 0; $sum = [int64]0
+    $applies = 0; $notYet = 0; $adminOnly = 0; $byRun = 0; $sizes = @{}
     $chosen = [System.Collections.Generic.List[object]]::new(); $measured = [System.Collections.Generic.List[object]]::new()
     foreach ($r in $rows) {
         if ($r.Applies) { $applies++ }
         if ($r.Selected) { $chosen.Add($r) }
-        if ($r.Rank -eq 0) { $measured.Add($r); $sum += [int64]$r.Bytes }
+        if ($r.Rank -eq 0) { $measured.Add($r); $sizes[$r.Id] = [int64]$r.Bytes }
         # Not measured yet, and those this window cannot measure without elevation (Space says so in their row).
         elseif ($r.Rank -eq 1) { if ($r.Applies) { if ($r.Space -eq 'needs administrator') { $adminOnly++ } else { $notYet++ } } }
         elseif ($r.Rank -eq 2) { $byRun++ }
@@ -12651,15 +12717,15 @@ function Format-FettleReportSummary($Rows, [bool]$Selection) {
     $selText = if ($Selection) { '' } elseif ($chosen.Count -eq 0) { '; none selected' } elseif ($chosen.Count -eq $n) { $(if ($n -eq 1) { '; selected' } else { '; all selected' }) } else { '; {0} selected' -f $chosen.Count }
     if ($n) { $lines.Add(('{0}, {1}{2}.' -f (Format-FettleCount $n 'item' 'items'), $applyText, $selText)) } else { $lines.Add('No items.') }
     $parts = [System.Collections.Generic.List[string]]::new()
-    if ($measured.Count) { $parts.Add(('{0} to free, measured on {1}' -f (Format-FettleBytes $sum), (Format-FettleCount $measured.Count 'item' 'items'))) }
+    if ($measured.Count) { $parts.Add(('{0} to free, measured on {1}' -f (Format-FettleBytes (Get-FettleSizeSum $sizes)), (Format-FettleCount $measured.Count 'item' 'items'))) }
     if ($notYet) { $parts.Add(('{0} not measured yet' -f $notYet)) }
     if ($adminOnly) { $parts.Add(('{0} measured only when Fettle runs as administrator' -f $adminOnly)) }
     if ($byRun) { $parts.Add(('{0} free space Fettle counts only when they run' -f $byRun)) }
     if ($parts.Count) { $lines.Add('Space: ' + ($parts -join '; ') + '.') } else { $lines.Add('Space: none of these items frees disk space.') }
     $selMeasured = @($chosen | Where-Object { $_.Rank -eq 0 })
     if ($chosen.Count -and $selMeasured.Count -and $chosen.Count -ne $rows.Count) {
-        $ss = [int64]0; foreach ($r in $selMeasured) { $ss += [int64]$r.Bytes }
-        $lines.Add(('The selected ones: {0}{1} to free.' -f $(if ($selMeasured.Count -lt @($chosen | Where-Object { $_.Rank -le 2 }).Count) { 'at least ' } else { '' }), (Format-FettleBytes $ss)))
+        $mine = @{}; foreach ($r in $selMeasured) { $mine[$r.Id] = [int64]$r.Bytes }
+        $lines.Add(('The selected ones: {0}{1} to free.' -f $(if ($selMeasured.Count -lt @($chosen | Where-Object { $_.Rank -le 2 }).Count) { 'at least ' } else { '' }), (Format-FettleBytes (Get-FettleSizeSum $mine))))
     }
     return $lines.ToArray()
 }
@@ -14540,6 +14606,49 @@ function Invoke-FettleSelfTest {
         $rrGone = ''; try { $null = Read-FettleRunReport '' (Join-Path $rrRoot '20261223-130000-run') } catch { $rrGone = $_.Exception.Message }
         Assert-That ($rrGone -match 'did not finish') "a run folder without report.json says why ($rrGone)"
     } finally { Remove-TempDir $rrRoot }
+
+    # 1.13.1: files that two items count are in a sum once. Found on a PC whose dry run said 26 GB for 15.
+    $twWas = $script:FettleTempApart
+    try {
+        $script:FettleTempApart = $false
+        $twAll = @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]12GB; 'sys.temp.user' = [int64]1GB; 'sys.temp.allusers' = [int64]1GB; 'x.y' = [int64]2GB }
+        Assert-That ((Get-FettleSizeSum $twAll) -eq 15GB -and (Get-FettleSizeSum @{}) -eq 0) "a sum takes the Recycle Bin and the temp folder once ($(Format-FettleBytes (Get-FettleSizeSum $twAll)))"
+        Assert-That ((Get-FettleSizeSum @{ 'sys.recyclebin.user' = [int64]11GB; 'x.y' = [int64]2GB }) -eq 13GB) 'an item whose larger sibling is not in the sum counts in full'
+        Assert-That ((Get-FettleSizeSum @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]1GB }) -eq 12GB) 'a part larger than the whole holds something else, so both count'
+        $script:FettleTempApart = $true
+        Assert-That ((Get-FettleSizeSum $twAll) -eq 16GB) 'a %TEMP% outside the profile counts beside the temp folders of all users'
+        $script:FettleTempApart = $false
+        $twMk = { param($id, $cat, $bytes, $st) [pscustomobject]@{ id = $id; name = "Name of $id"; category = $cat; risk = 'low'; status = $st; reason = $null; files = 1; bytes = [int64]$bytes; dirs = 0; regKeys = 0; regValues = 0; changed = 0; unchanged = 0; locked = 0; denied = 0
+                reparse = 0; refused = 0; skipped = 0; errors = 0; seconds = 0.1; messages = @(); fix = $null; lockedBy = @(); closed = @(); queued = 0; countedIn = $null } }
+        $twRes = @((& $twMk 'sys.recyclebin.user' 'S' 11GB 'done'), (& $twMk 'sys.recyclebin.all' 'S' 12GB 'done'), (& $twMk 'x.y' 'T' 2GB 'done'), (& $twMk 'sys.temp.user' 'S' 0 'done'))
+        Set-FettleCountedIn $twRes
+        $twCat = @(Get-FettleCategorySpace $twRes)
+        Assert-That ($twRes[0].countedIn -eq 'sys.recyclebin.all' -and -not $twRes[1].countedIn -and -not $twRes[3].countedIn -and $twCat[0].bytes -eq 12GB -and $twCat[0].items -eq 3 -and $twCat[1].bytes -eq 2GB) 'a dry run marks what another item counts too, and its categories take it once'
+        $twRep = [pscustomobject]@{ mode = 'analyze'; version = '0'; started = '2026-12-23T10:00:00Z'; finished = '2026-12-23T10:00:01Z'; user = 'u'; admin = $true; os = [pscustomobject]@{ product = 'W'; build = 1; ubr = 1 }; items = $twRes; categories = $twCat; cancelled = $false; restartQueued = 0 }
+        $twRows = @(Get-FettleRunRows $twRep)
+        $twSum = (Format-FettleRunSummary $twRep $twRows) -join ' '
+        $twRow = @($twRows | Where-Object { $_.Id -eq 'sys.recyclebin.user' })[0]
+        Assert-That ($twSum.Contains((Format-FettleBytes 14GB)) -and $twRow.Bytes -eq 11GB -and $twRow.Detail -like "*also in 'Name of sys.recyclebin.all', so the total takes it once") "its report gives the item's own size, says where else it is counted, and adds it up once ($twSum)"
+        $twItems = @(foreach ($r in $twRes) { [pscustomobject]@{ id = $r.id; name = $r.name; category = 'S'; group = 'G'; risk = 'low'; admin = $false; applicable = $true; detected = 'present'; perf = 'space'; actions = @([pscustomobject]@{ type = 'files' }) } })
+        $twSizes = @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]12GB; 'x.y' = [int64]2GB; 'sys.temp.user' = [int64]0 }
+        $twSel = [System.Collections.Generic.HashSet[string]]::new([string[]]@('sys.recyclebin.user', 'sys.recyclebin.all', 'x.y'), [StringComparer]::OrdinalIgnoreCase)
+        $twPanel = @(Format-FettleReportSummary @(Get-FettleReportRows $twItems $twSel $twSizes $true) $false) -join ' '
+        Assert-That ((Get-FettleSpaceSummary $twItems $twSel $twSizes).Bytes -eq 14GB -and ([regex]::Matches($twPanel, [regex]::Escape((Format-FettleBytes 14GB)))).Count -eq 2) "the window's selection and its reports add up the same way ($twPanel)"
+    } finally { $script:FettleTempApart = $twWas }
+
+    # What Windows does not let this account read is named, the first three.
+    $st = New-FettleStats
+    foreach ($n in 1..5) { Add-FettleDenied $st "Q:\x\$n" }
+    Assert-That ($st.Denied -eq 5 -and ($st.Messages -join '|') -ceq 'no access to Q:\x\1|no access to Q:\x\2|no access to Q:\x\3') "folders without access are counted, and three named ($($st.Messages -join '|'))"
+
+    # The bug report's table holds what failed, however many items were skipped before it for want of elevation.
+    $baFix = [pscustomobject]@{ id = 'needs-admin'; title = 't'; fix = 'Run Fettle as administrator.' }
+    $baItems = @(foreach ($n in 1..70) { [pscustomobject]@{ id = "skip.$n"; status = 'skipped'; reason = 'needs elevation'; messages = @(); fix = $baFix } }) +
+        @([pscustomobject]@{ id = 'part.x'; status = 'partial'; reason = $null; messages = @('no access to Q:\x'); fix = $null }, [pscustomobject]@{ id = 'fail.x'; status = 'failed'; reason = 'why'; messages = @(); fix = $null })
+    $baRun = [pscustomobject]@{ Name = 'r'; Report = [pscustomobject]@{ version = '0'; mode = 'analyze'; started = ''; finished = ''; statusCounts = $null; restorePoint = $null; items = $baItems }; Problems = @(); LogTail = @(); OtherRuns = @(); Note = $null }
+    $baMd = Format-FettleBugMarkdown -Environment @() -Checks @() -Run $baRun -SelfTest $null -Files @() -LeftOut @()
+    $baRows = @(($baMd -split "\r?\n") | Where-Object { $_ -match '^\| .*(fail\.x|part\.x|skip\.|70 items)' })
+    Assert-That ($baRows.Count -eq 3 -and $baRows[0] -match 'fail\.x' -and $baRows[1] -match 'part\.x' -and $baRows[2] -match '^\| 70 items \| skipped \|') "the bug report lists failed and partial items first and sums up those that need elevation ($($baRows.Count) rows)"
 
     # --- 7. Windows only ------------------------------------------------------------------------------------
     if (-not $onWindows) {

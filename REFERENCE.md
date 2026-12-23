@@ -1375,6 +1375,27 @@ Not tested: Windows 7 to 11 on a real desktop (the hosted machines are Windows S
 | `-SelfTest` | 1680 passed, 0 failed, in Windows PowerShell 5.1 and PowerShell 7 on Windows Server 2022 and 2025, the winapp2 parity section skipped; on Linux, the parts that need no Windows, 1177 passed, and 1182 with the winapp2 parity check against the December 2026 file |
 | `e2e.ps1` on Windows Server 2022 and 2025 | 79/79 on each: 19 modes, 39 run and undo, 6 every low-risk item, 15 window |
 
+### 9.23 Fettle 1.13.1: the first runs on real desktops
+
+The owner ran the self-test, a dry run of every item and `-BugReport` of 1.13.0 on two PCs and sent the redacted reports.
+
+| | Windows 10 Pro 22H2 (19045.6466) | Windows 11 Enterprise 26H2 (26300.10251) |
+| --- | --- | --- |
+| PowerShell | 5.1.19041.6456, as administrator | 5.1.26100.10248, not as administrator |
+| `-SelfTest` | 1680 passed, 0 failed | 1679 passed, 0 failed (one check needs the right to make a symbolic link) |
+| Dry run of every item | 471 items in 17.6 s: 213 done, 258 skipped, none failed, none refused | 477 items in 13.7 s: 120 done, 2 partial, 355 skipped (161 for want of elevation), none failed, none refused |
+| Redaction | no account or computer name, SID, profile path or address left in the report | the same |
+
+**Counted twice.** The Windows 10 dry run gave 26.14 GB to free. `sys.recyclebin.all` holds what `sys.recyclebin.user` empties, 10.32 GB there, `sys.temp.allusers` what `sys.temp.user` cleans, and `exp.jumplists` the one file of `exp.quickaccess`. A real run was never wrong, because the second item finds the files gone; the sums of a dry run, of Measure space, of the sections and of the selection were. `$script:FettleSizePartOf` lists the three pairs, and `Get-FettleSizeSum` takes the part out of a sum that has the whole. The whole must be at least as large, and a `%TEMP%` that was moved out of the profile counts on its own. In `report.json` such an item has `countedIn`, the id of the other. The lint works out from the catalog which items reach the same files and compares that with the list. The same report now gives 14.72 GB. Community rules from `winapp2.ini` that clean what an item of the catalog cleans are still counted beside it.
+
+**Denied.** Both partial items on Windows 11 said "14 denied" and nothing else. `Add-FettleDenied` names the first three places.
+
+**Bug report.** Its table stops at 60 rows, in the order of the run, and 161 skipped items came before the two partial ones, which were left out; a failed item could have been too. Failed items now come first, then partial ones, and those that need elevation are one row.
+
+Not tested on these PCs yet: a real run, the window, and Windows 11 as administrator.
+
+**Results.** `lint_catalog.py`: 0 errors, 821/821 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 275/275. `-SelfTest`: 1689 passed on Windows Server 2022 and 2025 in both PowerShells, and 1186 on Linux. `e2e.ps1`: 80/80 on each.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
