@@ -2,6 +2,20 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.13.1
+
+The first fixes from runs on real desktops, Windows 10 22H2 and Windows 11 26H2, where the self-test passes and a dry run
+of every item fails on none. No item was added or removed.
+
+**Fixed.** Dry runs, Measure space and the window's totals counted some files twice: your own Recycle Bin and temp folder
+again as part of those of all users, and Quick Access as part of the jump lists. On one PC a dry run of everything said
+26 GB for 15. Each item still shows its own size, a report says which item is also counted in another, and every total
+takes the files once. What a real run freed was always right.
+
+**Reports that say more.** An item that was denied access names the first three places, not only how many. The table in a
+bug report starts with what failed or finished partly, and sums up in one row the items skipped for want of administrator
+rights, which filled it before. A crash log from another version of Fettle says so. (REFERENCE.md 9.23)
+
 ## 1.13.0
 
 A second review of the whole script, and the first version tested on real Windows machines as administrator: every

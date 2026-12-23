@@ -67,7 +67,9 @@ function Test-ReportFiles([string]$Folder, [string]$What) {
     $rep = Read-Report $Folder
     $csv = @(Import-Csv -LiteralPath (Join-Path $Folder 'report.csv') -Encoding UTF8)
     $html = Get-Content -LiteralPath (Join-Path $Folder 'report.html') -Raw -Encoding UTF8
-    $sum = [int64]0; foreach ($r in $csv) { $sum += [int64]$r.Bytes }
+    # What another item counts too is in the total once.
+    $twice = @{}; foreach ($i in @($rep.items)) { if ($i.countedIn) { $twice[[string]$i.id] = 1 } }
+    $sum = [int64]0; foreach ($r in $csv) { if (-not $twice.ContainsKey([string]$r.Id)) { $sum += [int64]$r.Bytes } }
     Assert-E2e ($csv.Count -eq @($rep.items).Count -and $sum -eq [int64]$rep.bytes) "$What`: report.csv has every item and the same total ($($csv.Count) items, $sum bytes)"
     Assert-E2e ($html.Contains('</html>') -and ([regex]::Matches($html, '<div class="id">')).Count -eq @($rep.items).Count) "$What`: report.html has every item"
 }
@@ -91,6 +93,8 @@ if ($Part -eq 'modes') {
     Assert-E2e ($rep.mode -eq 'analyze' -and @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Force).Count -ge $before) 'a dry run deletes nothing in the temp folder'
     Assert-E2e (-not (Test-Path -LiteralPath (Join-Path $dir 'journal.json')) -or @((Get-Content -LiteralPath (Join-Path $dir 'journal.json') -Raw | ConvertFrom-Json).entries).Count -eq 0) 'a dry run journals no change'
     Test-ReportFiles $dir 'dry run'
+    $both = @($rep.items | Where-Object { $_.id -eq 'sys.temp.user' })[0]
+    Assert-E2e ([int64]$both.bytes -gt 0 -and $both.countedIn -eq 'sys.temp.allusers') "a dry run counts the user's temp folder once ($($both.bytes) bytes, also in '$($both.countedIn)')"
     $r = Invoke-Fettle @('-RunReport', '-LogRoot', $runs); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'Dry run of ' -and $r.Text -match 'report\.html') '-RunReport reports on the dry run'
 }
 
