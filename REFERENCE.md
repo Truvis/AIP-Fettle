@@ -1437,7 +1437,7 @@ The owner asked for another full pass once 1.13.1 was out: speed, security, anyt
 
 Not tested: Windows 11 as administrator; OneDrive, Wi-Fi and vendor apps; the wipes, DISM, SFC and component cleanup; `net.reset`, Winsock and TCP/IP, which would cut off the test machine.
 
-**Results.** `lint_catalog.py`: 0 errors, 824/824 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `-SelfTest`: 1198 passed on Linux. The results on Windows and of `mutation_lint.py` are pending.
+**Results.** `lint_catalog.py`: 0 errors, 824/824 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 276/276. `-SelfTest`: 1703 passed on Windows Server 2022 and 2025 in both PowerShells, and 1198 on Linux. `e2e.ps1`: 160/160 on each: 20 modes, 39 run and undo, 6 every low-risk item, 25 switches and rules, 29 resets and repairs, 8 removals, 15 window, 18 its controls.
 
 ## 10. Relevance: what Fettle shows on a given PC
 
