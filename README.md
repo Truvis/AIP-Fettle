@@ -549,7 +549,7 @@ python3 -I dev/mutation_lint.py
 | `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |
 | `logo.py` | Draws the logo: the outline and the icon in `Fettle.ps1` (`--write`) and `docs/images/logo.svg`. `ps_static_check.py` checks that `Fettle.ps1` holds what it draws | |
 | `embed.py` | Extracts and replaces the JSON embedded in `Fettle.ps1` (catalog, test corpus, known issues) | |
-| `package.py` | Builds a release from a commit into `dist/`: `Fettle-<version>.zip` with `Fettle.ps1`, `SHA256SUMS`, the licence and the docs, its SHA-256, and the two files on their own. It refuses a commit whose `SHA256SUMS` does not match `Fettle.ps1`, or whose version is not the newest in `CHANGELOG.md` | |
+| `package.py` | Builds a release from a commit into `dist/`: `Fettle-<version>.zip` with `Fettle.ps1`, `SHA256SUMS`, the licence and the docs, its SHA-256, the two files on their own, and the text of the release page from `CHANGELOG.md`. It refuses a commit whose `SHA256SUMS` does not match `Fettle.ps1`, or whose version is not the newest in `CHANGELOG.md` | |
 | `fettle_ref.py`, `ps_tokens.py` | The Python reference implementation and the PowerShell tokenizer the other tools use | |
 | `dotnet/` | Two optional .NET checks; the header of each file says how to build and run it | |
 
@@ -560,6 +560,12 @@ lint; `embed.py` keeps one entry per line, so a change shows up as a small diff.
 `.gitattributes` stores `Fettle.ps1` byte for byte (CRLF line endings and a UTF-8 byte order mark), so Git does not
 rewrite its line endings and the SHA-256 in `SHA256SUMS`, which Fettle also prints in `-Doctor` and bug reports,
 stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
+
+**To publish a release**, merge the new version to `main`, wait for its checks to pass, then open **Actions**,
+**release**, **Run workflow** on GitHub (`.github/workflows/release.yml`). It starts only by hand and takes no input:
+it builds the newest commit of `main` with `package.py`, uploads the files to a draft, compares the SHA-256 GitHub
+reports for each with the file it built, and only then publishes the release and its tag. It stops when the checks did
+not pass on that commit or the version is out already.
 
 ## About the screenshots
 

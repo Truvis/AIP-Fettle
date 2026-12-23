@@ -18,8 +18,12 @@ It writes to DIR (default dist/, which .gitignore leaves out):
                                so the same commit gives the same zip with the same Python
   Fettle-<version>.zip.sha256  its SHA-256, in the format sha256sum -c reads
   Fettle.ps1, SHA256SUMS       the two files on their own, for the release page
+  release-notes-<version>.md   the text for the release page: the changelog of this version and of every one since the
+                               last released version (the newest v* tag before it), and how to check the files
 
 The zip is a convenience: Fettle is still the one file, and SHA256SUMS is still how to check it.
+
+.github/workflows/release.yml runs this and publishes the result.
 """
 import argparse
 import hashlib
@@ -63,6 +67,37 @@ def check(files):
     return version
 
 
+def number(version):
+    """1.10.0 as (1, 10, 0), to compare versions."""
+    return tuple(int(x) for x in version.split('.'))
+
+
+def unwrap(text):
+    """A release page shows every line end, so the lines of a paragraph become one; list items, tables and headings stay."""
+    return re.sub(r'(?<!\n)\n(?![ \t]*(?:\n|[-*>#|] |\d+\. ))[ \t]*', ' ', text)
+
+
+def notes(version, changelog, tags, digest):
+    """The text for the release page. tags: the versions released before, in any order."""
+    parts = re.split(r'^## (\d+\.\d+\.\d+)[ \t]*\n', changelog, flags=re.M)
+    sections = list(zip(parts[1::2], (unwrap(p.strip()) for p in parts[2::2])))
+    before = [number(t) for t in tags if number(t) < number(version)]
+    out = [sections[0][1]]
+    if before:
+        for v, text in sections[1:]:
+            if number(v) > max(before):
+                out += ['## Also new since the last release: ' + v, text]
+    base = 'Fettle-' + version
+    out += ['## Files',
+            '- `%s.zip`: %s and `%s`, built from the commit of this release with `dev/package.py`.\n'
+            '- `%s.zip.sha256`: the zip\'s SHA-256, for `sha256sum -c`.\n'
+            '- `Fettle.ps1` and `SHA256SUMS`: the tool on its own and its SHA-256.'
+            % (base, ', '.join('`%s`' % f for f in FILES[:-1]), FILES[-1], base),
+            'Check the file before running it: `(Get-FileHash .\\Fettle.ps1).Hash` should be `%s`, the line in `SHA256SUMS`. Then '
+            'start with `.\\Fettle.ps1 -Doctor`; the README\'s Quick start has the safe order.' % digest]
+    return '\n\n'.join(out) + '\n'
+
+
 def main():
     ap = argparse.ArgumentParser(description='Build the release package of Fettle from a commit.')
     ap.add_argument('--rev', default='HEAD', help='the commit to package (default HEAD)')
@@ -93,6 +128,10 @@ def main():
     for name in ('Fettle.ps1', 'SHA256SUMS'):
         with open(os.path.join(a.out, name), 'wb') as f:
             f.write(files[name])
+    tags = re.findall(r'^v(\d+\.\d+\.\d+)$', git('tag', '--list', 'v*', '--merged', commit).decode('ascii'), re.M)
+    text = notes(version, files['CHANGELOG.md'].decode('utf-8'), tags, hashlib.sha256(files['Fettle.ps1']).hexdigest())
+    with open(os.path.join(a.out, 'release-notes-%s.md' % version), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
 
     # Read the zip back: every file as committed, and Fettle.ps1 still matching SHA256SUMS.
     with zipfile.ZipFile(zpath) as z:
