@@ -561,11 +561,13 @@ lint; `embed.py` keeps one entry per line, so a change shows up as a small diff.
 rewrite its line endings and the SHA-256 in `SHA256SUMS`, which Fettle also prints in `-Doctor` and bug reports,
 stays valid. After you change `Fettle.ps1`, update `SHA256SUMS`.
 
-**To publish a release**, merge the new version to `main`, wait for its checks to pass, then open **Actions**,
-**release**, **Run workflow** on GitHub (`.github/workflows/release.yml`). It starts only by hand and takes no input:
-it builds the newest commit of `main` with `package.py`, uploads the files to a draft, compares the SHA-256 GitHub
-reports for each with the file it built, and only then publishes the release and its tag. It stops when the checks did
-not pass on that commit or the version is out already.
+**To publish a release**, merge the new version to `main`, wait for its checks to pass, then run this in an up-to-date
+clone, with the version in place of `<version>` (it needs the GitHub CLI, signed in):
+
+```bash
+python3 -I dev/package.py
+gh release create v<version> dist/Fettle-<version>.zip dist/Fettle-<version>.zip.sha256 dist/Fettle.ps1 dist/SHA256SUMS --target main --title "Fettle <version>" --notes-file dist/release-notes-<version>.md
+```
 
 ## About the screenshots
 

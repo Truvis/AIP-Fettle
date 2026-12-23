@@ -22,8 +22,6 @@ It writes to DIR (default dist/, which .gitignore leaves out):
                                last released version (the newest v* tag before it), and how to check the files
 
 The zip is a convenience: Fettle is still the one file, and SHA256SUMS is still how to check it.
-
-.github/workflows/release.yml runs this and publishes the result.
 """
 import argparse
 import hashlib
