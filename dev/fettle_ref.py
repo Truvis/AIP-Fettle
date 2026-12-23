@@ -1196,6 +1196,7 @@ REG_VALUE_DENY = [
     ('servicing', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing', True, None, 'all'),
     ('certificates', 'SOFTWARE\\Microsoft\\SystemCertificates', True, None, 'all'),
     ('certificates', 'SOFTWARE\\Policies\\Microsoft\\SystemCertificates', True, None, 'all'),
+    ('certificates', 'SOFTWARE\\Microsoft\\EnterpriseCertificates', True, None, 'all'),
     ('cryptography', 'SOFTWARE\\Microsoft\\Cryptography', True, None, 'all'),
     ('fettle-journal', 'SOFTWARE\\Fettle', True, None, 'all'),
     ('app-paths', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths', True, None, 'write'),
@@ -1491,6 +1492,8 @@ def result_line(r):
         parts.append(f'{r["refused"]} refused by guardrails')
     if r.get('reason'):
         parts.append(r['reason'])
+    elif r.get('errors'):
+        parts.append(format_count(r['errors'], 'error', 'errors'))
     if not parts:
         parts.append('nothing to do')
     return '; '.join(parts)

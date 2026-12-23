@@ -526,7 +526,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.13.1'
+$script:FettleVersion = '1.13.2'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -559,6 +559,8 @@ function New-FettleStats {
         LockedFiles = ([System.Collections.Generic.List[object]]::new()); LockedDirs = ([System.Collections.Generic.List[object]]::new())
         LockedBy = (New-Object System.Collections.Generic.List[string]); Closed = (New-Object System.Collections.Generic.List[string]); Queued = 0
         Cut = $false   # an action stopped part way because the user cancelled
+        # Whose files these are, and the bytes that an earlier item of the same dry run counted too, by its id (1.13.2).
+        Owner = ''; Shared = @{}
     }
 }
 
@@ -732,7 +734,7 @@ function ConvertTo-FettleNormPath([string]$Path) {
     $p = $Path.Trim().Replace('/', '\')
     if ($p -notmatch '^[A-Za-z]:(\\|$)') { return $null }
     # A second colon means an alternate data stream (file.txt:hidden) or a device name; neither is a folder.
-    if ($p.IndexOf(':', 2) -ge 0) { return $null }
+    if ($p.IndexOf([char]':', 2) -ge 0) { return $null }
     $drive = $p.Substring(0, 2).ToUpperInvariant()
     # ::new(), not New-Object, here and in Expand-FettlePath and Resolve-FettleDirs: New-Object costs about a third of
     # a millisecond in Windows PowerShell 5.1, and detection runs these for thousands of winapp2 paths.
@@ -757,7 +759,7 @@ function ConvertTo-FettleNormPath([string]$Path) {
 function Test-FettleUnder([string]$Path, [string]$Root) {
     if (-not $Path -or -not $Root) { return $false }
     if ($Path.Equals($Root, [StringComparison]::OrdinalIgnoreCase)) { return $true }
-    $r = if ($Root.EndsWith('\')) { $Root } else { $Root + '\' }
+    $r = if ($Root.EndsWith('\', [StringComparison]::Ordinal)) { $Root } else { $Root + '\' }
     return $Path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)
 }
 
@@ -778,13 +780,13 @@ function Test-FettleStrictAncestor([string]$Path, [string]$Other) {
 #   Effects: reads directory listings only.
 function Get-FettleLongPath([string]$Path) {
     $p = ConvertTo-FettleNormPath $Path
-    if (-not $p -or $p.IndexOf('~') -lt 0) { return $p }
+    if (-not $p -or $p.IndexOf([char]'~') -lt 0) { return $p }
     $segs = $p.Split('\')
     $cur = $segs[0] + '\'
     for ($i = 1; $i -lt $segs.Length; $i++) {
         $s = $segs[$i]
         if ($s -eq '') { continue }
-        if ($s.IndexOf('~') -ge 0) {
+        if ($s.IndexOf([char]'~') -ge 0) {
             $m = @()
             try { $m = @([IO.Directory]::GetFileSystemEntries($cur, $s)) } catch { }
             if ($m.Count -eq 1) { $cur = $m[0]; continue }
@@ -884,7 +886,7 @@ function Test-FettleUserDataRoot($Guard, [string]$Path) {
     foreach ($u in $Guard.UserData) { if ($Path.Equals($u, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
     # Split at the last backslash, not with [IO.Path], which knows no backslash on the macOS and Linux the self-test also
     # runs on.
-    $cut = $Path.LastIndexOf('\')
+    $cut = $Path.LastIndexOf([char]'\')
     if ($cut -gt 0 -and $Path.Substring($cut + 1).StartsWith('OneDrive', [StringComparison]::OrdinalIgnoreCase)) {
         $parent = $Path.Substring(0, $cut)
         foreach ($p in $Guard.Profiles) { if ($parent.Equals($p, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
@@ -939,7 +941,7 @@ function Test-FettleRootAllowed {
     # and a function call per protected path took 38 ms for each on the test PC, against 1 ms to list one (1.12.0).
     # The tests are Test-FettleUnder's and Test-FettleStrictAncestor's; -SelfTest compares both on the corpus.
     $oic = [StringComparison]::OrdinalIgnoreCase
-    $rs = if ($r.EndsWith('\')) { $r } else { $r + '\' }
+    $rs = if ($r.EndsWith('\', [StringComparison]::Ordinal)) { $r } else { $r + '\' }
     foreach ($z in $Guard.Deny) { if ($rs.StartsWith($z + '\', $oic)) { $inDeny = $true; break } }
     if ($inDeny) {
         if ($Origin -eq 'winapp2') {
@@ -1028,7 +1030,7 @@ function Test-FettleRegKeyAllowed($Guard, [string]$Path) {
         if ($k.Equals($rk, $oic) -or $rk.StartsWith($k + '\', $oic)) { return 'registry-protected-key' }
     }
     # HKU\<SID> is one level, like HKCU: HKU\<SID>\Environment is as shallow as HKCU\Environment.
-    if ($p.StartsWith('HKU\', $oic) -and $k.IndexOf('\') -lt 0) { return 'registry-too-shallow' }
+    if ($p.StartsWith('HKU\', $oic) -and $k.IndexOf([char]'\') -lt 0) { return 'registry-too-shallow' }
     foreach ($r in $script:FettleRegValueDeny) {
         if (@('all', 'weaken') -notcontains $r.Mode) { continue }
         $rk = [string]$r.Key
@@ -1047,7 +1049,7 @@ function ConvertTo-FettleRegPath([string]$Path) {
     # one that is opened.
     if (-not $Path -or $Path -match '[\x00-\x1F]') { return $null }
     $p = [regex]::Replace($Path.Trim(), '\\{2,}', '\').TrimEnd('\')
-    $i = $p.IndexOf('\')
+    $i = $p.IndexOf([char]'\')
     $head = if ($i -lt 0) { $p } else { $p.Substring(0, $i) }
     $rest = if ($i -lt 0) { '' } else { $p.Substring($i + 1) }
     switch ($head.ToUpperInvariant()) {
@@ -1906,7 +1908,7 @@ function Enable-FettleRedirectionGuard($Ctx) {
 function Get-FettleDenyZonesNear($Guard, [string]$Root) {
     $near = [System.Collections.Generic.List[string]]::new()
     $oic = [StringComparison]::OrdinalIgnoreCase
-    $rs = if ($Root.EndsWith('\')) { $Root } else { $Root + '\' }
+    $rs = if ($Root.EndsWith('\', [StringComparison]::Ordinal)) { $Root } else { $Root + '\' }
     # The zone holds the root (or is it), or lies inside it; inline for the same reason as in Test-FettleRootAllowed.
     foreach ($z in $Guard.Deny) { if ($z -and ($rs.StartsWith($z + '\', $oic) -or $z.StartsWith($rs, $oic))) { $near.Add($z) } }
     return ,$near.ToArray()
@@ -2487,7 +2489,7 @@ function Get-FettleContext {
         StartupLog = (New-Object System.Collections.Generic.List[string])
         Journal = ([System.Collections.Generic.List[object]]::new())
         DefaultUserWrites = ([System.Collections.Generic.List[object]]::new())
-        Cache = @{}; Cancel = $false; Pump = $null; OnLog = $null; OnItemStatus = $null; OnProgress = $null
+        Counted = $null; Cache = @{}; Cancel = $false; Pump = $null; OnLog = $null; OnItemStatus = $null; OnProgress = $null
         ExplorerStopped = $false; ProtectedAppx = @(); AppxAvailable = (Test-FettleAppxAvailable $build)
     }
 }
@@ -2819,11 +2821,12 @@ function Update-FettleApplicability($Ctx, $Items) {
 function Select-FettleUserFolder($Ctx, [string]$Path, [string]$Default, [string]$ProfilePath, [string]$Name) {
     if (-not $Path -or (Test-FettleUnder $Path $ProfilePath) -or (Test-FettleUnder $Path "$($Ctx.WinDir)\Temp")) { return $Path }
     $own = $true
-    foreach ($z in @($Ctx.WinDir, $Ctx.ProgramFiles, $Ctx.ProgramFilesX86, $Ctx.ProgramData)) { if ($z -and (Test-FettleUnder $Path $z)) { $own = $false } }
+    # Another account's profile is not the user's, though that account can delete there.
+    foreach ($z in @($Ctx.WinDir, $Ctx.ProgramFiles, $Ctx.ProgramFilesX86, $Ctx.ProgramData, $Ctx.UsersRoot)) { if ($z -and (Test-FettleUnder $Path $z)) { $own = $false } }
     # DELETE and FILE_DELETE_CHILD: what a cleanup needs.
     if ($own) { try { $info = Get-FettleAclInfo $Path; $own = (@(Get-FettleAclWriters $info.Owner $info.Rules 0x10040).Count -gt 0) } catch { $own = $false } }
     if ($own) { return $Path }
-    Write-FettleLog $Ctx "$Name is $Path, which this account could not clean without administrator rights; $Default is used instead" 'WARN'
+    Write-FettleLog $Ctx "$Name is $Path, which this account could not clean without administrator rights; $(if ($Default) { "$Default is used instead" } else { 'it is left alone' })" 'WARN'
     return $Default
 }
 
@@ -2853,7 +2856,6 @@ function Get-FettleTokenMap($Ctx, $ProfileEntry) {
             $roam = Select-FettleUserFolder $Ctx $roam "$p\AppData\Roaming" $p '%APPDATA%'
             $temp = Select-FettleUserFolder $Ctx $temp "$p\AppData\Local\Temp" $p '%TEMP%'
         }
-        $script:FettleTempApart = -not (Test-FettleUnder $temp "$local\Temp")
         $low = ConvertTo-FettleNormPath (Join-Path ([IO.Path]::GetDirectoryName($local)) 'LocalLow')
         $uname = $env:USERNAME
     } else {
@@ -3021,7 +3023,7 @@ function Test-FettleExcluded([string]$FullName, [string]$Name, [string]$Dir, $Ex
 function Get-FettleWildcardBase([string]$Path) {
     $i = $Path.IndexOfAny([char[]]'*?')
     if ($i -lt 0) { return $Path }
-    $cut = $Path.LastIndexOf('\', $i)
+    $cut = $Path.LastIndexOf([char]'\', $i)
     if ($cut -lt 0) { return '' }
     return $Path.Substring(0, $cut)
 }
@@ -3116,46 +3118,6 @@ function Invoke-FettleFiles($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
 #            ConvertTo-FettleExcludes).
 #   Effects: deletes files and folders; updates counters, LockedFiles and LockedDirs on $Stats.
 function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, $Stats, [string]$Origin, $Excludes) {
-    $guard = $Ctx.Guard
-    $allowSys = ([bool]$Action.allowSystemPath -and $Origin -ne 'winapp2')
-    # '*.*' becomes '*': in Windows it matches names without a dot too, which WildcardPattern would not.
-    $patterns = @(@($Action.patterns) | Where-Object { $_ } | ForEach-Object { New-FettleWildcard ($(if ($_ -eq '*.*') { '*' } else { $_ })) })
-    if ($patterns.Count -eq 0) { $patterns = @(New-FettleWildcard '*') }
-    $cutoff = Get-FettleAgeCutoff $Ctx $Action.age
-    # keep entries are paths relative to the root that must survive; the temp items keep Temp\Low, the low-integrity
-    # temp folder that Internet Explorer and other sandboxed programs use.
-    $keep = @(@($Action.keep) | Where-Object { $_ } | ForEach-Object { ConvertTo-FettleNormPath ([IO.Path]::Combine($Root, $_)) })
-    $recurse = [bool]$Action.recurse
-    # Which per-entry checks can ever match below this root, worked out once: a function call per entry is
-    # what makes PowerShell loops slow (1.4 review, P1).
-    $denyGuard = [pscustomobject]@{ Deny = (Get-FettleDenyZonesNear $guard $Root); Winapp2Exception = $guard.Winapp2Exception }
-    $checkDeny = (@($denyGuard.Deny).Count -gt 0)
-    $checkProt = $false
-    # Is a protected or user-data folder strictly below this root, or a profile at or below it? Compared inline, as in
-    # Test-FettleRootAllowed.
-    $oic = [StringComparison]::OrdinalIgnoreCase
-    $rootS = if ($Root.EndsWith('\')) { $Root } else { $Root + '\' }
-    foreach ($p in $guard.Protected) { if ($p -and $p.StartsWith($rootS, $oic) -and -not $p.Equals($Root, $oic)) { $checkProt = $true; break } }
-    if (-not $checkProt) { foreach ($p in $guard.UserData) { if ($p -and $p.StartsWith($rootS, $oic) -and -not $p.Equals($Root, $oic)) { $checkProt = $true; break } } }
-    if (-not $checkProt) { foreach ($p in $guard.Profiles) { if ($p -and ($p.Equals($Root, $oic) -or $p.StartsWith($rootS, $oic))) { $checkProt = $true; break } } }
-    $checkKeep = ($keep.Count -gt 0)
-    # winapp2 data exclusions (Get-FettleWinapp2DataExcludes) either refuse, counted and named, or let the file go and
-    # name what is lost, once per kind; the others skip quietly. Only data exclusions whose folder can be at or below
-    # this root are kept for the walk.
-    $skipEx = @(@($Excludes) | Where-Object { $_ -and -not $_.Refuse -and -not $_.Warn })
-    $dataEx = @(@($Excludes) | Where-Object { $_ -and ($_.Refuse -or $_.Warn) -and ((Test-FettleUnder $_.Base $Root) -or (Test-FettleUnder $Root $_.Base)) })
-    $checkExcl = ($skipEx.Count -gt 0)
-    $checkData = ($dataEx.Count -gt 0)
-    $lossNamed = New-Object 'System.Collections.Generic.HashSet[string]'
-    $dataHit = $null
-    # Local copies of the pump switch and stopwatch: checking them inline is much cheaper than calling
-    # Invoke-FettlePump for every file.
-    $pumpOn = [bool]$Ctx.Pump
-    $pw = $script:PumpWatch
-    # Files in use are remembered (with the root they were found under) for Invoke-FettleLockedFiles (1.5).
-    $lockList = $Stats.LockedFiles
-    $lockedAtStart = if ($null -ne $lockList) { $lockList.Count } else { 0 }
-
     # Deletes go through SafeFs when it is available: by handle, and only while the handle still points
     # inside this root, which itself must lead where its path says. Without SafeFs an elevated run leaves
     # alone every root that an account other than SYSTEM and Administrators can write to, because there a
@@ -3178,6 +3140,56 @@ function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, 
         }
         if (Test-FettleUserWritablePath $Ctx $Root) { $Stats.Refused++; Add-FettleMessage $Stats "refused unsafe-delete-unavailable: $Root"; return }
     }
+    # Most folders a wildcard leads to are empty (three for every Store app): they need none of what follows (1.13.2).
+    if (-not $Action.removeSelf) {
+        $any = $true; $en = $null
+        try { $en = [IO.Directory]::EnumerateFileSystemEntries($Root).GetEnumerator(); $any = $en.MoveNext() } catch { $any = $true } finally { if ($en) { $en.Dispose() } }
+        if (-not $any) { return }
+    }
+
+    $guard = $Ctx.Guard
+    $allowSys = ([bool]$Action.allowSystemPath -and $Origin -ne 'winapp2')
+    # '*.*' becomes '*': in Windows it matches names without a dot too, which WildcardPattern would not.
+    $patterns = @(@($Action.patterns) | Where-Object { $_ } | ForEach-Object { New-FettleWildcard ($(if ($_ -eq '*.*') { '*' } else { $_ })) })
+    if ($patterns.Count -eq 0) { $patterns = @(New-FettleWildcard '*') }
+    $cutoff = Get-FettleAgeCutoff $Ctx $Action.age
+    # keep entries are paths relative to the root that must survive; the temp items keep Temp\Low, the low-integrity
+    # temp folder that Internet Explorer and other sandboxed programs use.
+    $keep = @(@($Action.keep) | Where-Object { $_ } | ForEach-Object { ConvertTo-FettleNormPath ([IO.Path]::Combine($Root, $_)) })
+    $recurse = [bool]$Action.recurse
+    # Which per-entry checks can ever match below this root, worked out once: a function call per entry is
+    # what makes PowerShell loops slow (1.4 review, P1).
+    $denyGuard = [pscustomobject]@{ Deny = (Get-FettleDenyZonesNear $guard $Root); Winapp2Exception = $guard.Winapp2Exception }
+    $checkDeny = (@($denyGuard.Deny).Count -gt 0)
+    $checkProt = $false
+    # Is a protected or user-data folder strictly below this root, or a profile at or below it? Compared inline, as in
+    # Test-FettleRootAllowed.
+    $oic = [StringComparison]::OrdinalIgnoreCase
+    $rootS = if ($Root.EndsWith('\', [StringComparison]::Ordinal)) { $Root } else { $Root + '\' }
+    foreach ($p in $guard.Protected) { if ($p -and $p.StartsWith($rootS, $oic) -and -not $p.Equals($Root, $oic)) { $checkProt = $true; break } }
+    if (-not $checkProt) { foreach ($p in $guard.UserData) { if ($p -and $p.StartsWith($rootS, $oic) -and -not $p.Equals($Root, $oic)) { $checkProt = $true; break } } }
+    if (-not $checkProt) { foreach ($p in $guard.Profiles) { if ($p -and ($p.Equals($Root, $oic) -or $p.StartsWith($rootS, $oic))) { $checkProt = $true; break } } }
+    $checkKeep = ($keep.Count -gt 0)
+    # winapp2 data exclusions (Get-FettleWinapp2DataExcludes) either refuse, counted and named, or let the file go and
+    # name what is lost, once per kind; the others skip quietly. Only data exclusions whose folder can be at or below
+    # this root are kept for the walk.
+    $skipEx = @(@($Excludes) | Where-Object { $_ -and -not $_.Refuse -and -not $_.Warn })
+    $dataEx = @(@($Excludes) | Where-Object { $_ -and ($_.Refuse -or $_.Warn) -and ((Test-FettleUnder $_.Base $Root) -or (Test-FettleUnder $Root $_.Base)) })
+    $checkExcl = ($skipEx.Count -gt 0)
+    $checkData = ($dataEx.Count -gt 0)
+    $lossNamed = New-Object 'System.Collections.Generic.HashSet[string]'
+    $dataHit = $null
+    # Local copies of the pump switch and stopwatch: checking them inline is much cheaper than calling
+    # Invoke-FettlePump for every file.
+    $pumpOn = [bool]$Ctx.Pump
+    $pw = $script:PumpWatch
+    # In a dry run, which item counted a file before: the catalog's items, community rules and the lines of one rule can
+    # reach the same files.
+    $seen = if ($Analyze) { $Ctx.Counted } else { $null }
+    $first = $null
+    # Files in use are remembered (with the root they were found under) for Invoke-FettleLockedFiles (1.5).
+    $lockList = $Stats.LockedFiles
+    $lockedAtStart = if ($null -ne $lockList) { $lockList.Count } else { 0 }
 
     # Step 3: the walk. $dirs records every folder seen (with its write time) for the empty-folder pass below.
     $dirs = [System.Collections.Generic.List[object]]::new()
@@ -3230,7 +3242,18 @@ function Invoke-FettleFilesInRoot($Ctx, [string]$Root, $Action, [bool]$Analyze, 
             $len = [int64]0
             try { $len = $fsi.Length } catch { }
             # Analyze counts what would be deleted and changes nothing.
-            if ($Analyze) { $Stats.Files++; $Stats.Bytes += $len; continue }
+            if ($Analyze) {
+                if ($null -ne $seen) {
+                    # The item that counted it last is remembered, so that another line of the same item finds it counted.
+                    if ($seen.TryGetValue($full, [ref]$first)) {
+                        if ($first -eq $Stats.Owner) { continue }
+                        $Stats.Shared[$first] = $len + [int64]$Stats.Shared[$first]
+                        $seen[$full] = $Stats.Owner
+                    } elseif ($seen.Count -lt $script:FettleCountedMax) { $seen[$full] = $Stats.Owner }
+                }
+                $Stats.Files++; $Stats.Bytes += $len
+                continue
+            }
             if ($safe) {
                 $rc = [Fettle.SafeFs]::Delete($full, $rootFinal, $false, $false)
                 if ($rc -eq 0) { $Stats.Files++; $Stats.Bytes += $len; continue }
@@ -3413,7 +3436,7 @@ function Format-FettleHolderList($Holders, [int]$Max = 3) {
 # the same on any OS. Mirrors parent_path().
 function Get-FettleParentPath([string]$Path) {
     if (-not $Path -or $Path.Length -le 3) { return $null }
-    $i = $Path.LastIndexOf('\')
+    $i = $Path.LastIndexOf([char]'\')
     if ($i -lt 2) { return $null }
     if ($i -eq 2) { return $Path.Substring(0, 3) }
     return $Path.Substring(0, $i)
@@ -3758,7 +3781,7 @@ function Get-FettleRegBase([string]$Hive) {
 function Split-FettleRegPath([string]$Path) {
     $p = ConvertTo-FettleRegPath $Path
     if (-not $p) { throw "bad registry path '$Path'" }
-    $i = $p.IndexOf('\')
+    $i = $p.IndexOf([char]'\')
     if ($i -lt 0) { return [pscustomobject]@{ Hive = $p; Sub = ''; Full = $p } }
     return [pscustomobject]@{ Hive = $p.Substring(0, $i); Sub = $p.Substring($i + 1); Full = $p }
 }
@@ -3870,7 +3893,7 @@ function Invoke-FettleRegKey($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
         }
         switch ($Action.mode) {
             'delete' {
-                $cut = $r.Sub.LastIndexOf('\')
+                $cut = $r.Sub.LastIndexOf([char]'\')
                 $parentPath = $r.Sub.Substring(0, $cut)
                 $leaf = $r.Sub.Substring($cut + 1)
                 $parent = $base.OpenSubKey($parentPath, $true)
@@ -3984,8 +4007,8 @@ function Set-FettleRegValueCore($Ctx, [string]$Hive, [string]$Sub, [string]$Name
         # What the undo could not write back (a value without a name, or of a type .NET does not know) is saved in an
         # export of its key first.
         if ($existed -and $JournalHive -ne 'DefaultUser' -and @('bad-name', 'bad-kind') -contains (Test-FettleJournalEntry $entry $Ctx.WinDir $false $null)) {
-            Backup-FettleRegKey $Ctx "$JournalHive\$Sub"
-            $entry = $null
+            if ($Ctx.RegistryBackup) { Backup-FettleRegKey $Ctx "$JournalHive\$Sub"; $entry = $null }
+            else { Add-FettleMessage $Stats "the old value of $JournalHive\$Sub\$Name is of a type an undo cannot write back, and no registry backup was made" }
         }
         $w = $base.CreateSubKey($Sub)
         try {
@@ -4023,10 +4046,19 @@ function Test-FettleSystemValueAllowed([string]$Full, [string]$Name) {
 # write these telemetry opt-out variables there.
 $script:FettleEnvValueAllow = @('POWERSHELL_TELEMETRY_OPTOUT', 'DOTNET_CLI_TELEMETRY_OPTOUT')
 
+# Test-FettleLike: -like that does not depend on the region Windows is set to. -like compares by the PC's culture, and in
+#   Turkish and Azeri I is not the capital of i: DISABLEANTISPYWARE would then not be DisableAntiSpyware (1.13.2).
+$script:FettleLikeCache = @{}
+function Test-FettleLike([string]$Text, [string]$Pattern) {
+    $w = $script:FettleLikeCache[$Pattern]
+    if ($null -eq $w) { $w = New-FettleWildcard $Pattern; $script:FettleLikeCache[$Pattern] = $w }
+    return $w.IsMatch($Text)
+}
+
 # Test-FettleEnvValueAllowed: True unless the value is in HKCU\Environment and not one of the allowlisted telemetry
 #   opt-outs.
 function Test-FettleEnvValueAllowed([string]$Full, [string]$Name) {
-    if ($Full -notmatch '^(HKCU|HKU\\[^\\]+)\\Environment$') { return $true }
+    if (-not [regex]::IsMatch($Full, '^(HKCU|HKU\\[^\\]+)\\Environment\z', 'IgnoreCase, CultureInvariant')) { return $true }
     return ($script:FettleEnvValueAllow -contains $Name)
 }
 
@@ -4068,6 +4100,7 @@ $script:FettleRegValueDeny = @(
     @{ Id = 'servicing'; Key = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'; Sub = $true; Names = $null; Mode = 'all' }
     @{ Id = 'certificates'; Key = 'SOFTWARE\Microsoft\SystemCertificates'; Sub = $true; Names = $null; Mode = 'all' }
     @{ Id = 'certificates'; Key = 'SOFTWARE\Policies\Microsoft\SystemCertificates'; Sub = $true; Names = $null; Mode = 'all' }
+    @{ Id = 'certificates'; Key = 'SOFTWARE\Microsoft\EnterpriseCertificates'; Sub = $true; Names = $null; Mode = 'all' }
     @{ Id = 'cryptography'; Key = 'SOFTWARE\Microsoft\Cryptography'; Sub = $true; Names = $null; Mode = 'all' }
     @{ Id = 'fettle-journal'; Key = 'SOFTWARE\Fettle'; Sub = $true; Names = $null; Mode = 'all' }
     @{ Id = 'app-paths'; Key = 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths'; Sub = $true; Names = $null; Mode = 'write' }
@@ -4100,11 +4133,11 @@ $script:FettleRegValueDeny = @(
 function ConvertTo-FettleRegRuleKey([string]$Full) {
     $p = ConvertTo-FettleRegPath $Full
     if (-not $p) { return $null }
-    $i = $p.IndexOf('\')
+    $i = $p.IndexOf([char]'\')
     $head = if ($i -lt 0) { $p } else { $p.Substring(0, $i) }
     $rest = if ($i -lt 0) { '' } else { $p.Substring($i + 1) }
     if ($head -eq 'HKU') {
-        $j = $rest.IndexOf('\')
+        $j = $rest.IndexOf([char]'\')
         $user = if ($j -lt 0) { $rest } else { $rest.Substring(0, $j) }
         $rest = if ($j -lt 0) { '' } else { $rest.Substring($j + 1) }
         # HKU\<SID>_Classes is that user's SOFTWARE\Classes, loaded as a hive of its own.
@@ -4138,13 +4171,22 @@ function Test-FettleRegValueDenied([string]$Full, [string]$Name, [string]$Kind, 
         if (-not ($k.Equals($rk, [StringComparison]::OrdinalIgnoreCase) -or ($r.Sub -and $k.StartsWith($rk + '\', [StringComparison]::OrdinalIgnoreCase)))) { continue }
         if ($null -ne $r.Names) {
             $hit = $false
-            foreach ($n in @($r.Names)) { if ($Name -like $n) { $hit = $true; break } }
+            foreach ($n in @($r.Names)) { if (Test-FettleLike $Name $n) { $hit = $true; break } }
             if (-not $hit) { continue }
         }
         $m = [string]$r.Mode
         if ($m -eq 'all' -or ($m -eq 'write' -and -not $delete) -or ($m -eq 'nonzero' -and -not $delete -and -not $zero) -or ($m -eq 'zero' -and $zero) -or ($m -eq 'weaken' -and -not $one)) { return [string]$r.Id }
     }
     return $null
+}
+
+# Test-FettleRegValueStricter: Whether a value already has a setting the action lists as stricter than its own, such as
+#   diagnostic data off where the item sets it to Required: the item then leaves it alone (1.13.2).
+function Test-FettleRegValueStricter($Action, $State) {
+    # Compared with $null: a list that holds only 0 is false to PowerShell.
+    if ($null -eq $Action.stricter -or -not $State.Existed -or $State.Kind -ne 'DWord') { return $false }
+    foreach ($v in @($Action.stricter)) { if ([int64]$State.Value -eq [int64]$v) { return $true } }
+    return $false
 }
 
 # Invoke-FettleRegValue: Runs (or measures) one 'regvalue' action, after the registry guardrails.
@@ -4172,6 +4214,10 @@ function Invoke-FettleRegValue($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
         Add-FettleMessage $Stats "refused registry-value-denied ($deny): $($r.Full)\$($Action.name)"
         Write-FettleLog $Ctx "guardrail refused $($r.Full)\$($Action.name) for $($Item.id): Windows reads it to start programs or to keep a protection on ($deny)" 'WARN'
         return
+    }
+    if ($null -ne $Action.stricter) {
+        $base = Get-FettleRegBase $r.Hive
+        try { if (Test-FettleRegValueStricter $Action (Get-FettleRegValueState $base $r.Sub $Action.name)) { $Stats.Unchanged++; return } } finally { $base.Close() }
     }
     Set-FettleRegValueCore $Ctx $r.Hive $r.Sub $Action.name $Action.kind $Action.value $Analyze $Stats $r.Hive
     if ($Action.defaultUser -and $r.Hive -eq 'HKCU') {
@@ -4466,7 +4512,7 @@ function Stop-FettleItemServices($Ctx, $Item, [bool]$Analyze, $Stats, [System.Co
     foreach ($pat in @($Item.services)) {
         foreach ($svc in @(Get-Service -Name $pat -ErrorAction SilentlyContinue)) {
             if ($svc.Status -ne 'Running') { continue }
-            if (([string]$pat).EndsWith('_*') -and (Test-FettleOtherUsersService $Ctx $svc.Name)) { continue }
+            if (([string]$pat).EndsWith('_*', [StringComparison]::Ordinal) -and (Test-FettleOtherUsersService $Ctx $svc.Name)) { continue }
             if ($Analyze) { Add-FettleMessage $Stats "would stop service $($svc.Name)"; continue }
             $deps = @($svc.DependentServices | Where-Object { $_.Status -eq 'Running' } | ForEach-Object { $_.Name })
             Write-FettleLog $Ctx "stopping service $($svc.Name)"
@@ -4641,7 +4687,7 @@ function Get-FettleTaskList([switch]$UseCom, [switch]$SkipMicrosoft) {
         $f = $stack.Pop()
         try { foreach ($sub in @($f.GetFolders(0))) { if (-not ($SkipMicrosoft -and [string]$sub.Path -eq '\Microsoft')) { $stack.Push($sub) } } } catch { }
         $path = [string]$f.Path
-        if (-not $path.EndsWith('\')) { $path += '\' }
+        if (-not $path.EndsWith('\', [StringComparison]::Ordinal)) { $path += '\' }
         $tasks = $null
         try { $tasks = $f.GetTasks(1) } catch { continue }   # 1 = TASK_ENUM_HIDDEN: include hidden tasks, as the module does
         foreach ($t in @($tasks)) {
@@ -4781,7 +4827,7 @@ function Get-FettleAppxSnapshot($Ctx) {
 #   Why:     those packages (the Store, App Installer, frameworks, shell hosts, codecs and the like) break Windows,
 #            the Store or other apps when removed, so no item or selection can remove them.
 function Test-FettleAppxProtected($Ctx, [string]$Name) {
-    foreach ($p in @($Ctx.ProtectedAppx)) { if ($Name -like $p) { return $true } }
+    foreach ($p in @($Ctx.ProtectedAppx)) { if (Test-FettleLike $Name $p) { return $true } }
     return $false
 }
 
@@ -4852,7 +4898,7 @@ function Invoke-FettleAppx($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
     if ($Analyze) {
         $label = if ($perUserOnly) { 'this account' } else { $scope }
         foreach ($pkg in $(if ($perUserOnly) { $mine } else { $f.Main })) { $Stats.Changed++; Add-FettleMessage $Stats "would remove $($pkg.PackageFullName) ($label)" }
-        if ($scope -eq 'AllUsersAndNew') { foreach ($pp in $f.Prov) { Add-FettleMessage $Stats "would deprovision $($pp.PackageName)" } }
+        if ($scope -eq 'AllUsersAndNew') { foreach ($pp in $f.Prov) { $Stats.Changed++; Add-FettleMessage $Stats "would deprovision $($pp.PackageName)" } }
         return
     }
     $errorsBefore = $Stats.Errors
@@ -4887,6 +4933,7 @@ function Invoke-FettleAppx($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
     # What went comes off the kept lists; listing every app again after each one took most of a long debloat (1.13.0).
     # After an error or a Cancel, or when other accounts keep their copy, the lists are read anew.
     if ($Stats.Errors -ne $errorsBefore -or $Stats.Cut -or ($perUserOnly -and $Ctx.IsAdmin)) { $Ctx.Cache.Remove('Appx'); return }
+    $Ctx.Cache.ListsEdited = $true
     foreach ($k in @('Appx', 'AppxBundles')) { $Ctx.Cache[$k] = @(foreach ($p in $Ctx.Cache[$k]) { if ($names -notcontains $p.Name) { $p } }) }
     if ($scope -eq 'AllUsersAndNew') { $Ctx.Cache.AppxProv = @(foreach ($p in $Ctx.Cache.AppxProv) { if ($names -notcontains $p.DisplayName) { $p } }) }
 }
@@ -4965,6 +5012,7 @@ function Invoke-FettleCapability($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
         if ($r -and $r.RestartNeeded) { Add-FettleMessage $Stats 'restart needed' }
         $Stats.Changed++
         # Off the list, instead of listing them all again for the next item, which can take a minute (1.13.0).
+        $Ctx.Cache.ListsEdited = $true
         $Ctx.Cache.Caps = @(foreach ($x in $Ctx.Cache.Caps) { if ($x.Name -ne $c.Name) { $x } })
     }
 }
@@ -5030,7 +5078,7 @@ function Invoke-FettleFeature($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
     $map = $Ctx.Cache.Features
     $Ctx.Cache.Remove('Features')
     if (Disable-FettleFeature $Ctx $Action.name ([bool]$Action.remove) $Stats) { Add-FettleMessage $Stats 'restart needed' }
-    if ($map -is [hashtable]) { $map[[string]$Action.name] = 2; $Ctx.Cache.Features = $map }
+    if ($map -is [hashtable]) { $map[[string]$Action.name] = 2; $Ctx.Cache.Features = $map; $Ctx.Cache.ListsEdited = $true }
     $Stats.Changed++
 }
 
@@ -5086,7 +5134,7 @@ function Get-FettleUninstallEntries($Ctx) {
                     $list.Add([pscustomobject]@{
                         Key = $sn; DisplayName = $dn; Publisher = [string]$s.GetValue('Publisher'); Scope = $r[2]
                         Uninstall = [string]$s.GetValue('UninstallString'); Quiet = [string]$s.GetValue('QuietUninstallString')
-                        Msi = ([string]$s.GetValue('WindowsInstaller', 0) -eq '1')
+                        Msi = ([string]$s.GetValue('WindowsInstaller', 0) -eq '1'); Hive = $r[0]; Root = $r[1]
                     })
                 } catch { continue } finally { $s.Close() }
             }
@@ -5104,14 +5152,14 @@ function Get-FettleUninstallEntries($Ctx) {
 #            splits in the wrong place; the caller's file-exists check then refuses it.
 function Split-FettleCommandLine([string]$Line) {
     $l = $Line.Trim()
-    if ($l.StartsWith('"')) {
-        $end = $l.IndexOf('"', 1)
+    if ($l.StartsWith('"', [StringComparison]::Ordinal)) {
+        $end = $l.IndexOf([char]'"', 1)
         if ($end -lt 0) { return $null }
         return [pscustomobject]@{ Exe = $l.Substring(1, $end - 1); Args = $l.Substring($end + 1).Trim() }
     }
     $i = $l.IndexOf('.exe', [StringComparison]::OrdinalIgnoreCase)
     if ($i -gt 0) { return [pscustomobject]@{ Exe = $l.Substring(0, $i + 4); Args = $l.Substring($i + 4).Trim() } }
-    $sp = $l.IndexOf(' ')
+    $sp = $l.IndexOf([char]' ')
     if ($sp -lt 0) { return [pscustomobject]@{ Exe = $l; Args = '' } }
     return [pscustomobject]@{ Exe = $l.Substring(0, $sp); Args = $l.Substring($sp + 1) }
 }
@@ -5150,6 +5198,19 @@ function Test-FettleHostedUninstall($Ctx, [string]$Exe, [string]$Arguments) {
     if ($paths.Count -eq 0) { return $true }
     foreach ($p in $paths) { if (-not [IO.File]::Exists($p) -or (Test-FettleUserWritablePath $Ctx $p)) { return $true } }
     return $false
+}
+
+# Wait-FettleUninstalled: Waits until a program's uninstall entry is gone, at most $Seconds. Out: whether it is.
+function Wait-FettleUninstalled($Ctx, $Entry, [int]$Seconds) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+    while ($true) {
+        $base = Get-FettleRegBase $Entry.Hive; $k = $null
+        try { $k = $base.OpenSubKey("$($Entry.Root)\$($Entry.Key)", $false); if (-not $k -or -not $k.GetValue('DisplayName')) { return $true } }
+        catch { return $false } finally { if ($k) { $k.Close() }; $base.Close() }
+        if ($Ctx.Cancel -or [DateTime]::UtcNow -ge $until) { return $false }
+        Invoke-FettlePump $Ctx -Force
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 # Invoke-FettleWin32: Applies one 'win32' action: uninstalls the desktop programs whose display name matches a regex.
@@ -5199,7 +5260,10 @@ function Invoke-FettleWin32($Ctx, $Item, $Action, [bool]$Analyze, $Stats) {
         $r = Invoke-FettleProcess -Ctx $Ctx -FilePath $cmd.Exe -Arguments $cmd.Args -TimeoutMin 45 -Interactive:(-not $e.Quiet)
         if ($r.Cancelled) { $Stats.Cut = $true; break }
         # Many uninstallers pass Windows Installer's exit codes on: 1641 and 3010 are successes that need a restart.
-        if (@(0, 1641, 3010) -contains $r.ExitCode) { $Stats.Changed++; if ($r.ExitCode) { Add-FettleMessage $Stats "$($e.DisplayName): restart needed" } }
+        # 0 says little: many uninstallers start a copy of themselves and end at once, and one that was cancelled ends the
+        # same way. The program is gone when its entry is.
+        if ($r.ExitCode -eq 0 -and -not (Wait-FettleUninstalled $Ctx $e 30)) { $Stats.Errors++; Add-FettleMessage $Stats "$($e.DisplayName): its uninstaller ended, but it is still installed: it was cancelled, or is still at work" }
+        elseif (@(0, 1641, 3010) -contains $r.ExitCode) { $Stats.Changed++; if ($r.ExitCode) { Add-FettleMessage $Stats "$($e.DisplayName): restart needed" } }
         else { $Stats.Errors++; Add-FettleMessage $Stats "$($e.DisplayName): uninstaller $(if ($r.TimedOut) { 'timed out' } else { "exit $($r.ExitCode)" })" }
     }
     $Ctx.Cache.Remove('Uninstall')
@@ -5407,12 +5471,19 @@ function Test-FettleDetect($Ctx, $D) {
         'bitlocker' {
             if (-not $Ctx.IsAdmin) { return $null }
             try {
-                $v = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop | Where-Object { $_.ProtectionStatus -eq 1 })
+                $v = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop | Where-Object { $_.ProtectionStatus -eq 1 -and [int]$_.VolumeType -ne 2 })
                 return ($v.Count -gt 0)
             } catch { return $null }
         }
         default { return $null }
     }
+}
+
+# Clear-FettleInstalledLists: Forgets the lists of apps, features and programs, so that the next check asks Windows.
+#   After a removal Fettle takes what went off its lists instead of reading them again; what was put back since is not on
+#   them (1.13.2).
+function Clear-FettleInstalledLists($Ctx) {
+    foreach ($k in @('Appx', 'AppxBundles', 'AppxProv', 'AppxError', 'Features', 'Caps', 'Uninstall', 'ListsEdited')) { $Ctx.Cache.Remove($k) }
 }
 
 # Update-FettleDetection: Sets detected ('present', 'absent', 'unknown' or 'n/a') and detectWhy on catalog items.
@@ -5615,7 +5686,7 @@ function Test-FettleRegValueProbe($A) {
         $base = Get-FettleRegBase $r.Hive
         try {
             $cur = Get-FettleRegValueState $base $r.Sub $A.name
-            if (Test-FettleRegValueSame $cur.Existed $cur.Kind $cur.Value $A.kind $A.value) { return (New-FettleProbeResult 'absent' 'already-set') }
+            if ((Test-FettleRegValueSame $cur.Existed $cur.Kind $cur.Value $A.kind $A.value) -or (Test-FettleRegValueStricter $A $cur)) { return (New-FettleProbeResult 'absent' 'already-set') }
             return (New-FettleProbeResult 'present' $null)
         } finally { $base.Close() }
     } catch { return (New-FettleProbeResult 'unknown' $null) }
@@ -5902,43 +5973,64 @@ function Test-FettleSizable($It) {
     return $false
 }
 
-# Items whose files another item counts too, as 'part|whole' (1.13.1). Each shows its own size; a sum takes the files
-# once. Only items measured beforehand need this: in a run, the second one finds the files gone. The lint finds the
-# overlaps in the catalog and compares them with this list.
-$script:FettleSizePartOf = @('sys.recyclebin.user|sys.recyclebin.all', 'sys.temp.user|sys.temp.allusers', 'exp.quickaccess|exp.jumplists')
-# %TEMP% can be moved out of the profile; then the temp folders of all users do not hold it (Get-FettleTokenMap).
-$script:FettleTempApart = $false
+# An item whose space another item counts too, as 'part|whole', where a dry run cannot see it from the files (it remembers
+# who counted each one, $Ctx.Counted): your own Recycle Bin is asked for its size as a whole. The lint checks the list.
+$script:FettleSizePartOf = @('sys.recyclebin.user|sys.recyclebin.all')
+# How many files a dry run remembers; past that, files are counted without looking. A million take about 250 MB.
+$script:FettleCountedMax = 1000000
 
-# Get-FettleCountedTwice: Which of the items summed together are part of another one in the same sum.
-#   In:      $Sizes, id to bytes, of the items in the sum. Out: a hashtable from the part's id to the whole's.
-#   Why:     the whole must be at least as large: a part that is larger holds something the whole does not, such as a
+# Get-FettleSharedBytes: The bytes of one item that others in the same sum count too.
+#   In:      $Id; $Sizes, id to bytes, of the items in the sum; $Shared, id to a hashtable of the other's id to bytes.
+#   Out:     a hashtable from the other's id to the bytes.
+#   Why:     a whole must be at least as large as its part: a larger part holds something the whole does not, such as a
 #            Recycle Bin on a drive that is not fixed.
-function Get-FettleCountedTwice([hashtable]$Sizes) {
-    $twice = @{}
+function Get-FettleSharedBytes([string]$Id, [hashtable]$Sizes, [hashtable]$Shared) {
+    $out = @{}
+    if ($Shared -and $Shared[$Id]) { foreach ($o in $Shared[$Id].Keys) { if ($Sizes.ContainsKey($o)) { $out[$o] = [int64]$Shared[$Id][$o] } } }
     foreach ($pair in $script:FettleSizePartOf) {
         $part, $whole = $pair.Split('|')
-        if ($part -eq 'sys.temp.user' -and $script:FettleTempApart) { continue }
-        if ($Sizes.ContainsKey($part) -and $Sizes.ContainsKey($whole) -and [int64]$Sizes[$whole] -ge [int64]$Sizes[$part]) { $twice[$part] = $whole }
+        if ($part -eq $Id -and [int64]$Sizes[$part] -gt 0 -and $Sizes.ContainsKey($whole) -and [int64]$Sizes[$whole] -ge [int64]$Sizes[$part]) { $out[$whole] = [int64]$Sizes[$part] }
     }
-    return $twice
+    return $out
 }
 
 # Get-FettleSizeSum: The space of several items together, files that two of them count taken once.
-function Get-FettleSizeSum([hashtable]$Sizes) {
+function Get-FettleSizeSum([hashtable]$Sizes, [hashtable]$Shared = $null) {
     $sum = [int64]0
-    foreach ($b in $Sizes.Values) { $sum += [int64]$b }
-    $twice = Get-FettleCountedTwice $Sizes
-    foreach ($id in $twice.Keys) { $sum -= [int64]$Sizes[$id] }
+    foreach ($id in $Sizes.Keys) {
+        $sum += [int64]$Sizes[$id]
+        foreach ($b in (Get-FettleSharedBytes $id $Sizes $Shared).Values) { $sum -= $b }
+    }
     return $sum
 }
 
-# Set-FettleCountedIn: Marks, in a dry run's results, each item whose files another result counts too (countedIn).
-function Set-FettleCountedIn($Results) {
-    $sizes = @{}
-    foreach ($r in $Results) { if ([int64]$r.bytes -gt 0) { $sizes[[string]$r.id] = [int64]$r.bytes } }
-    $twice = Get-FettleCountedTwice $sizes
-    foreach ($r in $Results) { if ($twice.ContainsKey([string]$r.id)) { $r.countedIn = $twice[[string]$r.id] } }
+# Get-FettleSharedMap: From results, id to a hashtable of the other's id to the bytes both counted.
+function Get-FettleSharedMap($Results) {
+    $map = @{}
+    foreach ($r in $Results) {
+        $mine = @{}
+        foreach ($s in @($r.shared)) { if ($s) { $mine[[string]$s.id] = [int64]$s.bytes } }
+        if ($mine.Count) { $map[[string]$r.id] = $mine }
+    }
+    return $map
 }
+
+# Set-FettleInTotal: Gives each result of a dry run what it adds to the totals (inTotal): its bytes less those that
+#   another result counts too, which 'shared' then names.
+function Set-FettleInTotal($Results) {
+    $sizes = @{}
+    foreach ($r in $Results) { $sizes[[string]$r.id] = [int64]$r.bytes }
+    $map = Get-FettleSharedMap $Results
+    foreach ($r in $Results) {
+        $twice = Get-FettleSharedBytes ([string]$r.id) $sizes $map
+        $r.inTotal = [int64]$r.bytes
+        foreach ($b in $twice.Values) { $r.inTotal -= $b }
+        $r.shared = @(foreach ($k in $twice.Keys) { [pscustomobject]@{ id = [string]$k; bytes = $twice[$k] } })
+    }
+}
+
+# Get-FettleInTotal: What one result adds to the totals. Reports made before 1.13.2 say only what it freed.
+function Get-FettleInTotal($R) { if ($null -ne $R.inTotal) { return [int64]$R.inTotal }; return [int64]$R.bytes }
 
 # Get-FettleCategorySpace: What a run's results free, or in Analyze would free, by category, in the order the results
 #   come (the catalog's) (1.10.0).
@@ -5949,7 +6041,7 @@ function Get-FettleCategorySpace($Results) {
         $c = [string]$r.category
         if (-not $by.Contains($c)) { $by[$c] = [pscustomobject]@{ category = $c; items = 0; bytes = [int64]0 } }
         $by[$c].items++
-        if (-not $r.countedIn) { $by[$c].bytes += [int64]$r.bytes }
+        $by[$c].bytes += Get-FettleInTotal $r
     }
     return @($by.Values)
 }
@@ -6043,8 +6135,8 @@ $script:FettleNumberColumns = @('Bytes', 'Files', 'Registry keys', 'Registry val
 #   and within each the largest first, then in the order they ran.
 #   In:      $Report, from Invoke-FettleRun or read back from report.json.
 #   Out:     [object[]] of [pscustomobject] @{ Id; Name; Category; Risk; Status; Bytes; Space ('' when it freed none);
-#            Files; RegKeys; RegValues; Changed; Locked; Denied; Refused; Seconds; CountedIn
-#            (the id of an item that counts the same files, or ''); Detail; Fix; Rank; Order }.
+#            Files; RegKeys; RegValues; Changed; Locked; Denied; Refused; Seconds; InTotal
+#            (Bytes less what another item counts too); Detail; Fix; Rank; Order }.
 function Get-FettleRunRows($Report) {
     $rank = @{ failed = 0; partial = 1; done = 2; cancelled = 3; skipped = 4 }
     $rows = [System.Collections.Generic.List[object]]::new()
@@ -6053,13 +6145,23 @@ function Get-FettleRunRows($Report) {
     foreach ($r in @($Report.items)) {
         if (-not $r) { continue }
         $status = [string]$r.status
-        $in = [string]$r.countedIn
+        $also = @(@($r.shared) | Where-Object { $_ -and $_.bytes })
+        $twice = [int64]0; foreach ($s in $also) { $twice += [int64]$s.bytes }
+        # Why an item failed or finished partly stands in its messages (1.13.2).
+        $why = ''
+        if (@('failed', 'partial') -contains $status) {
+            $said = @(@($r.messages) | Where-Object { $_ -and [string]$_ -ne [string]$r.reason })
+            $why = @($said | Select-Object -First 6) -join ' | '
+            if ($why.Length -gt 1000) { $why = $why.Substring(0, 1000) + '...' }
+            if ($said.Count -gt 6) { $why += ' | {0} more in report.json' -f ($said.Count - 6) }
+        }
         $rows.Add([pscustomobject]@{
                 Id = [string]$r.id; Name = [string]$r.name; Category = [string]$r.category; Risk = [string]$r.risk; Status = $status
                 Bytes = [int64]$r.bytes; Space = $(if ([int64]$r.bytes) { Format-FettleBytes $r.bytes } else { '' })
                 Files = [int64]$r.files; RegKeys = [int64]$r.regKeys; RegValues = [int64]$r.regValues; Changed = [int64]$r.changed
                 Locked = [int64]$r.locked; Denied = [int64]$r.denied; Refused = [int64]$r.refused; Seconds = [double]$r.seconds
-                CountedIn = $in; Detail = (Format-FettleResultLine $r) + $(if ($in) { "; also in '$($names[$in])', so the total takes it once" } else { '' }); Fix = $(if ($r.fix) { [string]$r.fix.fix } else { '' })
+                InTotal = (Get-FettleInTotal $r)
+                Detail = (Format-FettleResultLine $r) + $(if ($twice) { "; $(if ($twice -lt [int64]$r.bytes) { (Format-FettleBytes $twice) + ' of it ' })also in $((@($also | Select-Object -First 3 | ForEach-Object { "'$($names[[string]$_.id])'" }) -join ', ')), so the total takes it once" } else { '' }) + $(if ($why) { ': ' + $why } else { '' }); Fix = $(if ($r.fix) { [string]$r.fix.fix } else { '' })
                 Rank = $(if ($rank.ContainsKey($status)) { $rank[$status] } else { 5 }); Order = $rows.Count
             })
     }
@@ -6099,7 +6201,7 @@ function Format-FettleRunSummary($Report, $Rows) {
     $lines.Add(('Fettle {0} on {1}, build {2}, as {3}{4}. Finished {5}.' -f $Report.version, $Report.os.product, $build, $Report.user, $(if ($Report.admin) { ' (administrator)' } else { ' (not administrator)' }), (Format-FettleReportTime $Report.finished)))
     $counts = [ordered]@{ done = 0; partial = 0; failed = 0; cancelled = 0; skipped = 0 }
     $sum = [int64]0; $fixes = 0
-    foreach ($r in $rows) { $counts[$r.Status] = 1 + [int]$counts[$r.Status]; if (-not $r.CountedIn) { $sum += $r.Bytes }; if ($r.Fix) { $fixes++ } }
+    foreach ($r in $rows) { $counts[$r.Status] = 1 + [int]$counts[$r.Status]; $sum += $r.InTotal; if ($r.Fix) { $fixes++ } }
     $lines.Add(('{0}: {1}.' -f (Format-FettleCount $rows.Count 'item' 'items'), $(if ($rows.Count) { @($counts.Keys | Where-Object { $counts[$_] } | ForEach-Object { '{0} {1}' -f $counts[$_], $_ }) -join ', ' } else { 'nothing ran' })))
     $lines.Add(('{0}: {1}. Disk Cleanup and removed apps, Windows features and shadow copies are not counted in it.' -f $(if ($isRun) { 'Space freed' } else { 'Space to free' }), (Format-FettleBytes $sum)))
     if ($Report.cancelled) { $lines.Add('It was cancelled before the end.') }
@@ -6221,6 +6323,9 @@ function Get-FettleRunReportFile($Ctx, [string]$Folder, $Report) {
     $have = Join-Path $Folder 'report.html'
     if ([IO.File]::Exists($have)) { return $have }
     $out = Join-Path (Join-Path (Get-FettleDataRoot) 'reports') ([IO.Path]::GetFileName($Folder.TrimEnd('\')))
+    # Made before: a finished run does not change, and one made as administrator cannot be written again without.
+    $have = Join-Path $out 'report.html'
+    if ([IO.File]::Exists($have)) { return $have }
     if (Test-FettleProcessElevated) {
         if (-not $Ctx -or -not (Initialize-FettleSafeFs)) { throw 'the report cannot be written safely as administrator here; run -RunReport without elevation' }
         $made = New-FettleProtectedDir $Ctx $out 'The report folder' ''
@@ -6283,7 +6388,7 @@ function Save-FettleJournal($Ctx, [switch]$Force) {
                 } finally { $k.Close() }
                 if (-not $Ctx.Cache.ContainsKey('RunsPruned')) {
                     $Ctx.Cache.RunsPruned = $true
-                    $names = @($runs.GetSubKeyNames() | Sort-Object)
+                    $names = @($runs.GetSubKeyNames() | Sort-Object -Property @{ Expression = { Get-FettleStampKey $_ } })
                     for ($i = 0; $i -lt ($names.Count - $script:FettleRunsKeep); $i++) {
                         if ($names[$i] -ne $name) { try { $runs.DeleteSubKeyTree($names[$i], $false) } catch { } }
                     }
@@ -6305,7 +6410,7 @@ function Save-FettleJournal($Ctx, [switch]$Force) {
 function Get-FettleLeafName([string]$Path) {
     if (-not $Path) { return $null }
     $t = $Path.TrimEnd('\')
-    return $t.Substring($t.LastIndexOf('\') + 1)
+    return $t.Substring($t.LastIndexOf([char]'\') + 1)
 }
 
 # Protect-FettleRegKey: Locks a key so only SYSTEM and Administrators can change it, with rules its subkeys inherit.
@@ -6475,7 +6580,7 @@ function Test-FettleRegExportHeaders([string]$Text, [string]$Key) {
         # be the key or below it, and the rest is then judged with the character replaced.
         $c = [regex]::Match($name, '[\x01-\x1F]')
         if ($c.Success) {
-            $cutAt = $name.LastIndexOf('\', $c.Index)
+            $cutAt = $name.LastIndexOf([char]'\', $c.Index)
             $above = if ($cutAt -gt 0) { ConvertTo-FettleRegPath $name.Substring(0, $cutAt) } else { $null }
             if (-not $above -or -not (Test-FettleUnder $above $want)) { return 'outside-key' }
             $name = [regex]::Replace($name, '[\x01-\x1F]', '_')
@@ -6491,7 +6596,7 @@ function Test-FettleRegExportHeaders([string]$Text, [string]$Key) {
 # Pure: a relative path inside a backup folder, with no drive, no leading separator and no empty, . or ..
 # segment. Mirrors rel_path_ok() in the Python reference.
 function Test-FettleRelPath($Rel) {
-    if (-not ($Rel -is [string]) -or -not $Rel -or $Rel[0] -eq [char]92 -or $Rel[0] -eq [char]47 -or $Rel.IndexOf(':') -ge 0) { return $false }
+    if (-not ($Rel -is [string]) -or -not $Rel -or $Rel[0] -eq [char]92 -or $Rel[0] -eq [char]47 -or $Rel.IndexOf([char]':') -ge 0) { return $false }
     foreach ($seg in $Rel.Replace('/', '\').Split('\')) { if ($seg -eq '' -or $seg -eq '.' -or $seg -eq '..') { return $false } }
     return $true
 }
@@ -6538,7 +6643,7 @@ function Test-FettleJournalEntry($Entry, [string]$WinDir, [bool]$RequireHash = $
             # A Default user value must lie under the mount point Fettle loads it at, never in another loaded hive.
             if ($isDefault -and -not $sub.StartsWith('FettleDefaultUser\', [StringComparison]::OrdinalIgnoreCase)) { return 'bad-sub' }
             $full = ConvertTo-FettleRegPath ($(if ($isDefault) { 'HKU' } else { $hive }) + '\' + $sub)
-            if (-not $full -or $full.IndexOf('\') -lt 0) { return 'bad-sub' }
+            if (-not $full -or $full.IndexOf([char]'\') -lt 0) { return 'bad-sub' }
             if (-not ($name -is [string]) -or -not $name) { return 'bad-name' }
             $sys = $false
             foreach ($z in $script:FettleRegDenyRoots) { if (Test-FettleUnder $full $z) { $sys = $true } }
@@ -6559,7 +6664,7 @@ function Test-FettleJournalEntry($Entry, [string]$WinDir, [bool]$RequireHash = $
         'task' {
             $p = $Entry.path; $n = $Entry.name
             if (-not ($p -is [string]) -or -not $p.StartsWith('\', [StringComparison]::Ordinal) -or -not $p.EndsWith('\', [StringComparison]::Ordinal) -or $p -match '(^|\\)\.\.?(\\|$)') { return 'bad-path' }
-            if (-not ($n -is [string]) -or -not $n -or $n.IndexOf('\') -ge 0) { return 'bad-name' }
+            if (-not ($n -is [string]) -or -not $n -or $n.IndexOf([char]'\') -ge 0) { return 'bad-name' }
             return $null
         }
         'move' {
@@ -6707,7 +6812,7 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
         $appFiles = Get-FettleAppFileAllowList $Ctx (Import-FettleCatalog -Json $script:FettleCatalogJson).Items
     }
     $ok = 0; $fail = 0
-    $mountedDefault = $false
+    $mountedDefault = $false; $updateServices = @()
     try {
         # Newest first, so a value changed twice in one run ends at the state it had before the run.
         for ($i = $entries.Count - 1; $i -ge 0; $i--) {
@@ -6755,14 +6860,22 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
                     'service' { Set-FettleServiceStart $Ctx $e.name ([int]$e.start) ([int]$e.delayed) }
                     'task' { Set-FettleTaskEnabled $e.path $e.name $true }
                     'move' {
-                        if ([IO.Directory]::Exists($e.from)) { throw "$($e.from) exists again; restore it manually from $($e.to)" }
-                        [IO.Directory]::Move($e.to, $e.from)
+                        if (-not [IO.Directory]::Exists($e.to)) { throw "$($e.to) is gone" }
+                        # Windows makes these folders again as soon as its services run, and keeps them open: until 1.13.2
+                        # that made every undo of this fail. The new one is renamed, as the reset did with the old one.
+                        if (-not $updateServices) { $updateServices = @(Stop-FettleUpdateServices) }
+                        $aside = $null
+                        if ([IO.Directory]::Exists($e.from)) { $aside = '{0}.fettle-{1}' -f $e.from, (Get-FettleStamp); [IO.Directory]::Move($e.from, $aside) }
+                        try { [IO.Directory]::Move($e.to, $e.from) }
+                        catch { if ($aside) { [IO.Directory]::Move($aside, $e.from) }; throw }
+                        if ($aside) { Write-FettleLog $Ctx "the folder Windows made in its place is now $aside; it can be deleted" }
                     }
                     'copyback' {
                         $orig = ConvertTo-FettleNormPath ([string]$e.original)
                         $bk = Resolve-FettleRunFile ([string]$e.backup) $folder
                         if (-not $bk) { throw 'its backup is not inside this run folder' }
-                        if ([IO.Directory]::Exists($orig)) { throw "$orig exists; merge manually from $bk" }
+                        # An empty one, as Windows makes it again, is no reason to stop.
+                        if ([IO.Directory]::Exists($orig) -and @([IO.Directory]::GetFiles($orig, '*', 'AllDirectories')).Count) { throw "$orig exists; merge manually from $bk" }
                         if ($null -eq $e.files) { throw "its backup has no file list (made by Fettle 1.3 or earlier); copy $bk back to $orig by hand" }
                         # Written file by file from checked bytes, never copied as a tree: the Group Policy
                         # folder holds scripts that run as SYSTEM.
@@ -6821,6 +6934,7 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
             }
         }
     } finally {
+        foreach ($s in $updateServices) { Start-Service -Name $s -ErrorAction SilentlyContinue }
         if ($mountedDefault) {
             # Release registry handles still open on the Default user hive, or reg.exe cannot unload it.
             [GC]::Collect(); [GC]::WaitForPendingFinalizers()
@@ -6976,7 +7090,7 @@ function Edit-FettleIniText([string]$Text, $Edits, $RefuseKeys) {
     $drop = New-Object bool[] $n
     foreach ($e in @($Edits)) {
         $want = [string]$e.section
-        $isPrefix = $want.EndsWith('*')
+        $isPrefix = $want.EndsWith('*', [StringComparison]::Ordinal)
         $base = if ($isPrefix) { $want.Substring(0, $want.Length - 1) } else { $want }
         $hits = @(for ($k = 0; $k -lt $sections.Count; $k++) {
             $nm = $sections[$k]
@@ -7481,7 +7595,7 @@ function Invoke-FettleAppHiveEdit([string]$File, $A, [bool]$Write) {
     try {
         $keyPath = [string]$A.key
         if ([string]$A.mode -eq 'delete') {
-            $cut = $keyPath.LastIndexOf('\')
+            $cut = $keyPath.LastIndexOf([char]'\')
             $parentPath = if ($cut -ge 0) { $keyPath.Substring(0, $cut) } else { '' }
             $leafKey = $keyPath.Substring($cut + 1)
             $parent = if ($parentPath) { $root.OpenSubKey($parentPath, $Write) } else { $root }
@@ -7558,7 +7672,10 @@ function Invoke-FettleAppHive($Ctx, $Item, $A, [string]$Path, [bool]$Analyze, $S
         $bk = New-FettleAppFileBackup $Ctx $f $data[$f]
         $Ctx.Journal.Add([pscustomobject]@{ type = 'appfile'; item = [string]$Item.id; original = $f; backup = $bk.Path; sha256 = $bk.Sha })
     }
-    $done = Invoke-FettleAppHiveEdit $Path $A $true
+    # Windows opens the hive by its name. Elevated, its folder is held open meanwhile, so that no program of the user's can
+    # put a link in the way after the checks above (1.13.2).
+    $hold = Lock-FettleOwnFolder $Path
+    try { $done = Invoke-FettleAppHiveEdit $Path $A $true } finally { if ($hold) { $hold.Dispose() } }
     if ($done.Rc -eq 32 -or $done.Rc -eq 33) { $Stats.Locked++; Add-FettleMessage $Stats "in use: $leaf (close the app and run the item again)"; return }
     if ($done.Rc -ne 0) { $Stats.Errors++; Add-FettleMessage $Stats ('{0}: {1} (Win32 error {2})' -f $leaf, (Get-FettleWin32Text $done.Rc), $done.Rc); return }
     $Stats.Changed += $done.Count
@@ -7632,6 +7749,7 @@ function Set-FettleItemStatus($Ctx, $Item, [string]$Text, [string]$State) {
 #            "skip:<reason>"; failed on any other exception, whose message becomes the reason; or cancelled.
 function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
     $stats = New-FettleStats
+    $stats.Owner = [string]$Item.id
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $status = 'done'; $reason = $null
     $restart = [System.Collections.Generic.List[string]]::new()
@@ -7700,7 +7818,8 @@ function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
         changed = $stats.Changed; unchanged = $stats.Unchanged; locked = $stats.Locked; denied = $stats.Denied
         reparse = $stats.Reparse; refused = $stats.Refused; skipped = $stats.Skipped; errors = $stats.Errors
         seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1); messages = $stats.Messages.ToArray(); fix = $null
-        lockedBy = $stats.LockedBy.ToArray(); closed = $stats.Closed.ToArray(); queued = $stats.Queued; countedIn = $null
+        lockedBy = $stats.LockedBy.ToArray(); closed = $stats.Closed.ToArray(); queued = $stats.Queued
+        inTotal = $stats.Bytes; shared = @(foreach ($k in $stats.Shared.Keys) { [pscustomobject]@{ id = [string]$k; bytes = [int64]$stats.Shared[$k] } })
     }
     $res.fix = Get-FettleResultFix $res
     return $res
@@ -7710,7 +7829,7 @@ function Invoke-FettleItem($Ctx, $Item, [bool]$Analyze) {
 function New-FettleSkippedResult($Item, [string]$Status, [string]$Reason) {
     $r = [pscustomobject]@{ id = $Item.id; name = $Item.name; category = $Item.category; risk = $Item.risk; status = $Status; reason = $Reason
         files = 0; bytes = 0; dirs = 0; regKeys = 0; regValues = 0; changed = 0; unchanged = 0; locked = 0; denied = 0; reparse = 0; refused = 0; skipped = 0; errors = 0; seconds = 0; messages = @(); fix = $null
-        lockedBy = @(); closed = @(); queued = 0; countedIn = $null }
+        lockedBy = @(); closed = @(); queued = 0; inTotal = [int64]0; shared = @() }
     $r.fix = Get-FettleResultFix $r
     return $r
 }
@@ -7739,7 +7858,7 @@ function Format-FettleResultLine($R) {
     if ($R.queued) { $parts.Add(('{0} to delete at restart' -f $R.queued)) }
     if ($R.denied) { $parts.Add(('{0} denied' -f $R.denied)) }
     if ($R.refused) { $parts.Add(('{0} refused by guardrails' -f $R.refused)) }
-    if ($R.reason) { $parts.Add($R.reason) }
+    if ($R.reason) { $parts.Add($R.reason) } elseif ($R.errors) { $parts.Add((Format-FettleCount $R.errors 'error' 'errors')) }
     if ($parts.Count -eq 0) { $parts.Add('nothing to do') }
     return ($parts -join '; ')
 }
@@ -7770,6 +7889,8 @@ function Invoke-FettleRun {
     $lap = [Diagnostics.Stopwatch]::StartNew()
     Initialize-FettleRunDir $Ctx $mode
     $Ctx.Cancel = $false
+    $Ctx.Counted = $null
+    if ($Analyze) { $Ctx.Counted = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase) }
     # Programs closed for files in use in a run that stopped early are reopened now; then the counts start again.
     $null = Complete-FettleLockSessions $Ctx
     $Ctx.LockReopened.Clear(); $Ctx.LockByHand.Clear(); $Ctx.RestartQueued = 0
@@ -7855,7 +7976,16 @@ function Invoke-FettleRun {
             foreach ($it in $cleanmgrItems) {
                 $res = Invoke-FettleItem $Ctx $it $Analyze   # runs any non-cleanmgr actions of the item
                 if ($batch.Error) { $res.status = $(if ($batch.PSObject.Properties['Cancelled'] -and $batch.Cancelled) { 'cancelled' } else { 'failed' }); $res.reason = $batch.Error }
-                else { $res.reason = $batch.Note }
+                else {
+                    $res.reason = $batch.Note
+                    # An item none of whose handlers could be used did nothing, whatever the others did (1.13.2).
+                    $mine = @($it.actions | Where-Object { $_.type -eq 'cleanmgr' } | ForEach-Object { [string]$_.handler })
+                    $bad = @($mine | Where-Object { $batch.PSObject.Properties['Unusable'] -and $batch.Unusable.ContainsKey($_) })
+                    if ($bad.Count) {
+                        $res.status = $(if ($bad.Count -lt $mine.Count) { 'partial' } else { 'failed' })
+                        $res.reason = 'Disk Cleanup cannot use {0}: {1}' -f ($bad -join ', '), $batch.Unusable[$bad[0]]
+                    }
+                }
                 $res.fix = Get-FettleResultFix $res
                 $results.Add($res)
                 if (-not $Analyze) { Save-FettleJournal $Ctx }
@@ -7905,8 +8035,8 @@ function Invoke-FettleRun {
         if (-not $ranIds.Contains([string]$it.id)) { $results.Add((New-FettleSkippedResult $it 'cancelled' 'cancelled before it ran')) }
     }
 
-    if ($Analyze) { Set-FettleCountedIn $results }
-    $sumBytes = [int64]0; foreach ($r in $results) { if (-not $r.countedIn) { $sumBytes += [int64]$r.bytes } }
+    if ($Analyze) { Set-FettleInTotal $results; $Ctx.Counted = $null }
+    $sumBytes = [int64]0; foreach ($r in $results) { $sumBytes += Get-FettleInTotal $r }
     $catSpace = @(Get-FettleCategorySpace $results)
     $counts = @{}; foreach ($r in $results) { $counts[$r.status] = 1 + [int]$counts[$r.status] }
     $report = [pscustomobject]@{
@@ -7958,6 +8088,7 @@ function Invoke-FettleCleanmgrBatch($Ctx, [string[]]$Handlers, [bool]$Analyze) {
     if ($Analyze) { return [pscustomobject]@{ Note = "Disk Cleanup decides sizes at run time ($($Handlers.Count) handler(s))"; Error = $null } }
     $base = Get-FettleRegBase 'HKLM'
     $set = New-Object System.Collections.Generic.List[string]
+    $not = @{}   # handlers that could not be used, and why
     try {
         $root = $base.OpenSubKey($vc, $true)
         if (-not $root) { return [pscustomobject]@{ Note = $null; Error = 'VolumeCaches key missing' } }
@@ -7966,19 +8097,19 @@ function Invoke-FettleCleanmgrBatch($Ctx, [string[]]$Handlers, [bool]$Analyze) {
             foreach ($h in $root.GetSubKeyNames()) { $k = $null; try { $k = $root.OpenSubKey($h, $true); if ($k) { $k.DeleteValue($flag, $false) } } catch { } finally { if ($k) { $k.Close() } } }
             foreach ($h in ($Handlers | Sort-Object -Unique)) {
                 $k = $null
-                try { $k = $root.OpenSubKey($h, $true) } catch { Write-FettleLog $Ctx "Disk Cleanup handler $h cannot be used: $($_.Exception.GetBaseException().Message)" 'WARN'; continue }
+                try { $k = $root.OpenSubKey($h, $true) } catch { $not[$h] = $_.Exception.GetBaseException().Message; Write-FettleLog $Ctx "Disk Cleanup handler $h cannot be used: $($not[$h])" 'WARN'; continue }
                 if ($k) { try { $k.SetValue($flag, 2, [Microsoft.Win32.RegistryValueKind]::DWord); $set.Add($h) } finally { $k.Close() } }
-                else { Write-FettleLog $Ctx "Disk Cleanup handler not present: $h" 'WARN' }
+                else { $not[$h] = 'this Windows does not have it'; Write-FettleLog $Ctx "Disk Cleanup handler not present: $h" 'WARN' }
             }
         } finally { $root.Close() }
-        if ($set.Count -eq 0) { return [pscustomobject]@{ Note = 'no handlers present'; Error = $null } }
+        if ($set.Count -eq 0) { return [pscustomobject]@{ Note = 'no handlers present'; Error = $null; Unusable = $not } }
         $drive = New-Object IO.DriveInfo($Ctx.SystemDrive)
         $free0 = $drive.AvailableFreeSpace
         $r = Invoke-FettleProcess -Ctx $Ctx -FilePath (Resolve-FettleSystemTool 'cleanmgr.exe') -Arguments '/sagerun:7171' -TimeoutMin 180
         $drive = New-Object IO.DriveInfo($Ctx.SystemDrive)
         $freed = $drive.AvailableFreeSpace - $free0
         $err = if ($r.TimedOut) { 'Disk Cleanup timed out' } elseif ($r.Cancelled) { 'stopped by Cancel' } else { $null }
-        return [pscustomobject]@{ Note = ("Disk Cleanup ran {0} handler(s); free space on {1} changed by {2}" -f $set.Count, $Ctx.SystemDrive, (Format-FettleBytes ([Math]::Max([int64]0, [int64]$freed)))); Error = $err; Cancelled = [bool]$r.Cancelled }
+        return [pscustomobject]@{ Note = ("Disk Cleanup ran {0} handler(s); free space on {1} changed by {2}" -f $set.Count, $Ctx.SystemDrive, (Format-FettleBytes ([Math]::Max([int64]0, [int64]$freed)))); Error = $err; Cancelled = [bool]$r.Cancelled; Unusable = $not }
     } finally {
         try {
             $root = $base.OpenSubKey($vc, $true)
@@ -8101,7 +8232,7 @@ function Get-FettleIssueTable {
             foreach ($c in @($m.codes)) {
                 if (-not $c) { continue }
                 $spec = [string]$c; $tool = $null
-                $at = $spec.LastIndexOf(':')
+                $at = $spec.LastIndexOf([char]':')
                 if ($at -gt 0) { $tool = $spec.Substring(0, $at); $spec = $spec.Substring($at + 1) }
                 $v = ConvertTo-FettleCode $spec
                 if ($null -ne $v) { $codes.Add([pscustomobject]@{ Value = [int64]$v; Tool = $tool }) }
@@ -8157,6 +8288,7 @@ function Get-FettleFixHint {
 # The known issue behind an item result, as { id, title, fix }, for failed, partial and skipped items.
 # The text searched is the reason and every message; the locked, denied and refused counters count too,
 # except for a skipped item, which never ran.
+$script:FettleHintCache = @{}
 function Get-FettleResultFix($R) {
     if (-not $R -or @('failed', 'partial', 'skipped') -notcontains [string]$R.status) { return $null }
     $parts = New-Object System.Collections.Generic.List[string]
@@ -8164,7 +8296,16 @@ function Get-FettleResultFix($R) {
     foreach ($m in @($R.messages)) { if ($m) { $parts.Add([string]$m) } }
     $counters = $null
     if ([string]$R.status -ne 'skipped') { $counters = @{ locked = [int64]$R.locked; denied = [int64]$R.denied; refused = [int64]$R.refused } }
-    $iss = Get-FettleFixHint -Text ($parts -join ' | ') -Counters $counters
+    $text = $parts -join ' | '
+    if ($null -ne $counters) { $iss = Get-FettleFixHint -Text $text -Counters $counters }
+    else {
+        # Hundreds of items are skipped for the same few reasons.
+        if (-not $script:FettleHintCache.ContainsKey($text)) {
+            if ($script:FettleHintCache.Count -ge 500) { $script:FettleHintCache.Clear() }
+            $script:FettleHintCache[$text] = Get-FettleFixHint -Text $text
+        }
+        $iss = $script:FettleHintCache[$text]
+    }
     if (-not $iss) { return $null }
     return [pscustomobject]@{ id = $iss.id; title = $iss.title; fix = $iss.fix }
 }
@@ -8727,6 +8868,14 @@ function Get-FettleRedactionFacts($Ctx) {
 $script:FettleBugRunFiles = @('fettle.log', 'report.json', 'journal.json')
 $script:FettleBugLeftOut = @('registry', 'evtx', 'hosts.backup', 'gpo', 'shortcuts')
 
+# Get-FettleStampKey: The name of a run folder or log, for sorting by its date. Until 1.13.0 the names followed the PC's
+#   calendar: 2569 in Thailand, which would stay newer than everything written since.
+function Get-FettleStampKey([string]$Name) {
+    $m = [regex]::Match($Name, '\d{4}(?=\d{4}-\d{6})')
+    if (-not $m.Success -or [int]$m.Value -lt 2400) { return $Name }
+    return $Name.Substring(0, $m.Index) + ([int]$m.Value - 543) + $Name.Substring($m.Index + 4)
+}
+
 # Find-FettleRunFolder: The run folders under a log root, newest first.
 #   What:    Names such as 20261123-101500-run (or -analyze or -restore, with an optional -N suffix) that hold a
 #            fettle.log or a report.json. $Skip leaves out the newest N. The -measure folders of the window's Measure
@@ -8735,7 +8884,7 @@ function Find-FettleRunFolder([string]$LogRoot, [int]$Skip = 0) {
     if (-not $LogRoot -or -not [IO.Directory]::Exists($LogRoot)) { return @() }
     $dirs = @([IO.Directory]::GetDirectories($LogRoot) | Where-Object { [IO.Path]::GetFileName($_) -match '^\d{8}-\d{6}-(run|analyze|restore)(-\d+)?$' } |
         Where-Object { [IO.File]::Exists((Join-Path $_ 'fettle.log')) -or [IO.File]::Exists((Join-Path $_ 'report.json')) } |
-        Sort-Object -Property @{ Expression = { [IO.Path]::GetFileName($_) }; Descending = $true })
+        Sort-Object -Property @{ Expression = { Get-FettleStampKey ([IO.Path]::GetFileName($_)) }; Descending = $true })
     return @($dirs | Select-Object -Skip $Skip)
 }
 
@@ -8743,7 +8892,7 @@ function Find-FettleRunFolder([string]$LogRoot, [int]$Skip = 0) {
 #   time), or $null.
 function Get-FettleNewestFile([string]$Folder, [string]$Pattern) {
     if (-not $Folder -or -not [IO.Directory]::Exists($Folder)) { return $null }
-    $f = @([IO.Directory]::GetFiles($Folder, $Pattern) | Sort-Object -Property @{ Expression = { [IO.Path]::GetFileName($_) }; Descending = $true } | Select-Object -First 1)
+    $f = @([IO.Directory]::GetFiles($Folder, $Pattern) | Sort-Object -Property @{ Expression = { Get-FettleStampKey ([IO.Path]::GetFileName($_)) }; Descending = $true } | Select-Object -First 1)
     if ($f.Count) { return $f[0] }
     return $null
 }
@@ -9060,7 +9209,7 @@ function New-FettleBugReport {
         $run.OtherRuns = @(Find-FettleRunFolder $LogRoot | Where-Object { $_ -ne $runDir } | Select-Object -First 5 | ForEach-Object { [IO.Path]::GetFileName($_) })
         foreach ($name in $script:FettleBugRunFiles) {
             $src = Join-Path $runDir $name
-            $isJson = $name.EndsWith('.json')
+            $isJson = $name.EndsWith('.json', [StringComparison]::Ordinal)
             $max = if ($isJson) { 16MB } else { 4MB }
             $res = Write-FettleRedactedFile -Source $src -Dest (Join-Path $folder $name) -Rules $rules -Json $isJson -MaxBytes $max
             if ($res -eq 'ok') { $files.Add([pscustomobject]@{ Name = $name; About = $(if ($name -eq 'fettle.log') { 'the run log, redacted' } elseif ($name -eq 'report.json') { 'every item result, redacted' } else { 'the undo journal, redacted' }) }) }
@@ -9272,6 +9421,18 @@ function Clear-FettleDnsCache($Ctx) {
 
 #region Windows Update and logs ----------------------------------------------------------------------
 
+# Stop-FettleUpdateServices: Stops the services that hold Windows Update's folders open, for the reset and its undo.
+#   Out:     the names to start again, in order: Cryptographic Services always, BITS, Windows Update and what depended on
+#            them when they were running.
+function Stop-FettleUpdateServices {
+    $svcs = @('bits', 'wuauserv', 'cryptsvc')
+    $wasRunning = @($svcs | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
+    # Stopping a service with -Force also stops the ones that depend on it (AppIDSvc on cryptsvc): those start again too.
+    $depsRunning = @(Get-Service -Name $svcs -ErrorAction SilentlyContinue | ForEach-Object { $_.DependentServices } | Where-Object { $_.Status -eq 'Running' -and $svcs -notcontains $_.Name } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    foreach ($s in $svcs) { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
+    return @(@('cryptsvc') + @(@('bits', 'wuauserv') | Where-Object { $wasRunning -contains $_ }) + $depsRunning)
+}
+
 # Microsoft's documented manual reset (windows-update-resources): stop BITS, wuauserv and CryptSvc,
 # delete qmgr*.dat, rename SoftwareDistribution\DataStore, \Download and catroot2, restart.
 # Folders are renamed with a run-specific suffix and journaled, so -Restore can put them back.
@@ -9279,11 +9440,7 @@ function Invoke-FettleHandler_WindowsUpdateReset { param($Ctx, $Item, $HArgs, [b
     $w = $Ctx.WinDir
     $renames = @("$w\SoftwareDistribution\DataStore", "$w\SoftwareDistribution\Download", "$w\System32\catroot2") | Where-Object { [IO.Directory]::Exists($_) }
     if ($Analyze) { foreach ($r in $renames) { $Stats.Changed++; Add-FettleMessage $Stats "would rename $r" }; return }
-    $svcs = @('bits', 'wuauserv', 'cryptsvc')
-    $wasRunning = @($svcs | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
-    # Stopping a service with -Force also stops the ones that depend on it (AppIDSvc on cryptsvc): those start again too.
-    $depsRunning = @(Get-Service -Name $svcs -ErrorAction SilentlyContinue | ForEach-Object { $_.DependentServices } | Where-Object { $_.Status -eq 'Running' -and $svcs -notcontains $_.Name } | ForEach-Object { $_.Name } | Sort-Object -Unique)
-    foreach ($s in $svcs) { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
+    $again = Stop-FettleUpdateServices
     try {
         $qa = New-FettleFilesAction -Path '%PROGRAMDATA%\Microsoft\Network\Downloader' -Patterns @('qmgr*.dat')
         Invoke-FettleFiles $Ctx $Item $qa $false $Stats
@@ -9294,11 +9451,7 @@ function Invoke-FettleHandler_WindowsUpdateReset { param($Ctx, $Item, $HArgs, [b
             $Stats.Changed++
             Add-FettleMessage $Stats "renamed $src"
         }
-    } finally {
-        # Cryptographic Services is always started again; BITS and Windows Update only when they were running before.
-        foreach ($s in @('cryptsvc', 'bits', 'wuauserv')) { if ($wasRunning -contains $s -or $s -eq 'cryptsvc') { Start-Service -Name $s -ErrorAction SilentlyContinue } }
-        foreach ($s in $depsRunning) { Start-Service -Name $s -ErrorAction SilentlyContinue }
-    }
+    } finally { foreach ($s in $again) { Start-Service -Name $s -ErrorAction SilentlyContinue } }
 }
 
 # Invoke-FettleHandler_EventLogs: Clears event logs with wevtutil cl, archiving each one first when -EventLogArchive
@@ -9353,14 +9506,14 @@ function Invoke-FettleHandler_EventLogs { param($Ctx, $Item, $HArgs, [bool]$Anal
 function Invoke-FettleHandler_Clipboard { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
     if ($Analyze) { $Stats.Changed++; return }
     try { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear(); $Stats.Changed++ }
-    catch { Add-FettleMessage $Stats "clipboard: $($_.Exception.Message)" }
+    catch { $Stats.Errors++; Add-FettleMessage $Stats "clipboard: $($_.Exception.Message)" }
     # Clipboard history (Win+V) arrived in Windows 10 1809; older builds have nothing to clear.
     if ([int]$Ctx.Build -lt 17763) { return }
     try {
         $null = [Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType = WindowsRuntime]
         if ([Windows.ApplicationModel.DataTransfer.Clipboard]::ClearHistory()) { $Stats.Changed++ }
         else { Add-FettleMessage $Stats 'clipboard history was not cleared (history off, or blocked by policy)' }
-    } catch { Add-FettleMessage $Stats "clipboard history: $($_.Exception.Message)" }
+    } catch { $Stats.Errors++; Add-FettleMessage $Stats "clipboard history: $($_.Exception.Message)" }
 }
 
 $script:FettleCredSource = @'
@@ -9515,8 +9668,9 @@ function Invoke-FettleHandler_Chromium { param($Ctx, $Item, $HArgs, [bool]$Analy
     if ($HArgs.singleProfile) {
         # Opera: the folder itself held the one profile; newer versions keep profiles in Default and "Profile N" below it,
         # and the caches of either under %LOCALAPPDATA%.
-        $roam = [Environment]::GetFolderPath('ApplicationData')
-        if ($roam -and $userData.StartsWith($roam + '\', [StringComparison]::OrdinalIgnoreCase)) { $roots += [Environment]::GetFolderPath('LocalApplicationData') + $userData.Substring($roam.Length) }
+        $map = Get-FettleTokenMap $Ctx $prof
+        $roam = [string]$map['APPDATA']
+        if ($roam -and $userData.StartsWith($roam + '\', [StringComparison]::OrdinalIgnoreCase)) { $roots += [string]$map['LOCALAPPDATA'] + $userData.Substring($roam.Length) }
         $roots = @($roots | Where-Object { [IO.Directory]::Exists($_) })
         foreach ($r in $roots) {
             $profiles.Add($r)
@@ -9544,16 +9698,19 @@ function Invoke-FettleHandler_Chromium { param($Ctx, $Item, $HArgs, [bool]$Analy
 #   What:    From profiles.ini (Path and IsRelative in each section), or every folder under Profiles when there is no
 #            profiles.ini. Out: @{ Roaming; Local } for each profile whose roaming folder exists; Local is $null for a
 #            profile kept outside the Firefox folder.
-function Get-FettleFirefoxProfiles {
-    $roam = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Mozilla\Firefox'
-    $local = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Mozilla\Firefox'
+function Get-FettleFirefoxProfiles($Ctx) {
+    # The folders every other item uses for this account, which an elevated run has looked at (Select-FettleUserFolder).
+    $me = Get-FettleCurrentProfile $Ctx
+    $map = Get-FettleTokenMap $Ctx $me
+    $roam = Join-Path $map['APPDATA'] 'Mozilla\Firefox'
+    $local = Join-Path $map['LOCALAPPDATA'] 'Mozilla\Firefox'
     $ini = Join-Path $roam 'profiles.ini'
     $out = [System.Collections.Generic.List[object]]::new()
     if ([IO.File]::Exists($ini)) {
         $path = $null; $rel = $true
         foreach ($line in @([IO.File]::ReadAllLines($ini)) + @('[end]')) {
             $t = $line.Trim()
-            if ($t.StartsWith('[')) {
+            if ($t.StartsWith('[', [StringComparison]::Ordinal)) {
                 if ($path) {
                     $winPath = $path.Replace('/', '\')
                     if ($rel) { $out.Add([pscustomobject]@{ Roaming = (Join-Path $roam $winPath); Local = (Join-Path $local $winPath) }) }
@@ -9570,14 +9727,18 @@ function Get-FettleFirefoxProfiles {
             $out.Add([pscustomobject]@{ Roaming = $d; Local = (Join-Path "$local\Profiles" ([IO.Path]::GetFileName($d))) })
         }
     }
-    return @($out | Where-Object { [IO.Directory]::Exists($_.Roaming) })
+    # profiles.ini can name any folder, and any program of the user's can write it: elevated, only one that is the user's.
+    return @($out | Where-Object {
+            $dir = ConvertTo-FettleNormPath $_.Roaming
+            $dir -and [IO.Directory]::Exists($dir) -and (-not $Ctx.IsAdmin -or (Select-FettleUserFolder $Ctx $dir '' $me.Path 'A Firefox profile') -eq $dir)
+        })
 }
 
 # Invoke-FettleHandler_Firefox: Deletes one part of every Firefox profile: cache (in the local profile folder),
 #   cookies, site data, sessions, form history or saved passwords (logins.json and its backup; key4.db stays).
 #   What:    All deletes go through Invoke-FettleFiles. An unknown part throws.
 function Invoke-FettleHandler_Firefox { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
-    foreach ($p in @(Get-FettleFirefoxProfiles)) {
+    foreach ($p in @(Get-FettleFirefoxProfiles $Ctx)) {
         switch ([string]$HArgs.part) {
             'cache' {
                 if ($p.Local) { foreach ($d in @('cache2', 'startupCache', 'thumbnails', 'jumpListCache', 'OfflineCache')) { Invoke-FettleFiles $Ctx $Item (New-FettleFilesAction -Path "$($p.Local)\$d" -Recurse $true -RemoveDirs $true) $Analyze $Stats } }
@@ -9674,7 +9835,9 @@ function Invoke-FettleHandler_OneDriveUninstall { param($Ctx, $Item, $HArgs, [bo
 function Invoke-FettleHandler_ReregisterApps { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
     if ([int]$Ctx.Build -lt 10240) { throw 'skip:the documented re-register procedure is for Windows 10 and later' }
     if (-not $Ctx.AppxAvailable) { throw 'the Appx module does not load in this PowerShell host' }
-    $pkgs = @(Get-AppxPackage -ErrorAction Stop | Where-Object { -not $_.IsFramework -and $_.InstallLocation -and [string]$_.SignatureKind -ne 'Developer' })
+    # Not elevated, the list Fettle has is this account's too.
+    $all = if ($Analyze -and -not $Ctx.IsAdmin -and $Ctx.Cache.Appx) { $Ctx.Cache.Appx } else { Get-AppxPackage -ErrorAction Stop }
+    $pkgs = @($all | Where-Object { -not $_.IsFramework -and $_.InstallLocation -and [string]$_.SignatureKind -ne 'Developer' })
     foreach ($p in $pkgs) {
         if ($Ctx.Cancel) { $Stats.Cut = $true; return }
         Invoke-FettlePump $Ctx -Force
@@ -9778,7 +9941,7 @@ function Invoke-FettleHandler_BrokenShortcuts { param($Ctx, $Item, $HArgs, [bool
                 $target = $null
                 try { $target = [string]$shell.CreateShortcut($lnk).TargetPath } catch { continue }
                 $missing = Get-FettleMissingShortcutTarget $target $fixed $Ctx.WinDir $Ctx.ProgramFiles $Ctx.ProgramFilesX86
-                if (-not $missing -and ([string]$target).IndexOf('?') -lt 0) { continue }
+                if (-not $missing -and ([string]$target).IndexOf([char]'?') -lt 0) { continue }
                 # WScript.Shell spells the target in the ANSI code page, so a name with other letters comes back changed (often
                 # with question marks) and seems missing. The shell's own property has the real name; without it the shortcut is left alone.
                 $real = ''
@@ -9820,7 +9983,7 @@ function Invoke-FettleHandler_BrokenShortcuts { param($Ctx, $Item, $HArgs, [bool
 function Invoke-FettleHandler_HostsReset { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
     $hosts = Join-Path $Ctx.WinDir 'System32\drivers\etc\hosts'
     $current = if ([IO.File]::Exists($hosts)) { [IO.File]::ReadAllText($hosts) } else { '' }
-    $active = @($current -split "`r?`n" | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') })
+    $active = @($current -split "`r?`n" | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#', [StringComparison]::Ordinal) })
     if ($active.Count -eq 0) { $Stats.Unchanged++; return }
     if ($Analyze) { $Stats.Changed++; Add-FettleMessage $Stats "$($active.Count) active line(s) would be removed"; return }
     $bk = Join-Path $Ctx.RunDir 'hosts.backup'
@@ -9984,7 +10147,8 @@ function Invoke-FettleHandler_ShadowCopies { param($Ctx, $Item, $HArgs, [bool]$A
 # responding and Cancel works.
 function Invoke-FettleHandler_DiskScan { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
     # The online scan (chkdsk /scan, Repair-Volume -Scan) and the Storage module arrived with Windows 8.
-    if (-not (Get-Command -Name 'Repair-Volume' -ErrorAction SilentlyContinue)) { throw 'skip:the online disk scan (Repair-Volume -Scan) needs Windows 8 or later' }
+    # Looking for the command loads its module, which a dry run has no use for.
+    if ([int]$Ctx.Build -lt 9200 -or (-not $Analyze -and -not (Get-Command -Name 'Repair-Volume' -ErrorAction SilentlyContinue))) { throw 'skip:the online disk scan (Repair-Volume -Scan) needs Windows 8 or later' }
     foreach ($d in (Get-FettleFixedNtfsDrives)) {
         if ($Ctx.Cancel) { $Stats.Cut = $true; return }
         $letter = $d.Name.Substring(0, 1).ToUpperInvariant()
@@ -10059,7 +10223,7 @@ function Invoke-FettleHandler_BitLockerWipeFreeSpace { param($Ctx, $Item, $HArgs
     # manage-bde -wipefreespace came with used-space-only encryption in Windows 8.
     if ([int]$Ctx.Build -lt 9200) { throw 'skip:manage-bde -w needs Windows 8 or later' }
     $vols = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop |
-        Where-Object { $_.ProtectionStatus -eq 1 -and $_.DriveLetter })
+        Where-Object { $_.ProtectionStatus -eq 1 -and $_.DriveLetter -and [int]$_.VolumeType -ne 2 })   # 2: removable, such as a USB stick
     $mbde = Resolve-FettleSystemTool 'manage-bde.exe'
     foreach ($v in $vols) {
         if ($Ctx.Cancel) { $Stats.Cut = $true; return }
@@ -10256,7 +10420,7 @@ function Get-FettleWinapp2DataReach($Actions) {
     foreach ($a in @($Actions)) {
         $tf = ConvertTo-FettleTokenForm ([string]$a.path)
         $wi = $tf.IndexOfAny($wild)
-        $plain = if ($wi -lt 0) { $tf } elseif ($tf.LastIndexOf('\', $wi) -gt 0) { $tf.Substring(0, $tf.LastIndexOf('\', $wi)) } else { '' }
+        $plain = if ($wi -lt 0) { $tf } elseif ($tf.LastIndexOf([char]'\', $wi) -gt 0) { $tf.Substring(0, $tf.LastIndexOf([char]'\', $wi)) } else { '' }
         if ($plain -and -not $dr.Related.IsMatch($plain)) { continue }
         $r = $tf.Split('\')
         foreach ($d in $dr.Rules) {
@@ -10344,14 +10508,14 @@ function Read-FettleWinapp2([string]$Path) {
     $cur = $null
     foreach ($raw in [IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8)) {
         $line = $raw.Trim()
-        if ($line -eq '' -or $line.StartsWith(';')) { continue }
-        if ($line.StartsWith('[') -and $line.EndsWith(']')) {
+        if ($line -eq '' -or $line.StartsWith(';', [StringComparison]::Ordinal)) { continue }
+        if ($line.StartsWith('[', [StringComparison]::Ordinal) -and $line.EndsWith(']', [StringComparison]::Ordinal)) {
             $cur = [pscustomobject]@{ Name = $line.Substring(1, $line.Length - 2); Keys = ([System.Collections.Generic.List[object]]::new()) }
             $entries.Add($cur)
             continue
         }
         if ($null -eq $cur) { continue }
-        $eq = $line.IndexOf('=')
+        $eq = $line.IndexOf([char]'=')
         if ($eq -lt 1) { continue }
         $cur.Keys.Add([pscustomobject]@{ K = $line.Substring(0, $eq).Trim(); V = $line.Substring($eq + 1).Trim() })
     }
@@ -10447,7 +10611,7 @@ function ConvertTo-FettleWinapp2Item($Entry, [int]$Order, $UsedIds) {
             })
         }
         elseif ($k -match '^RegKey\d+$') {
-            $bar = $v.IndexOf('|')
+            $bar = $v.IndexOf([char]'|')
             $kp = if ($bar -ge 0) { $v.Substring(0, $bar) } else { $v }
             $val = if ($bar -ge 0) { $v.Substring($bar + 1) } else { $null }
             $rp = ConvertTo-FettleRegPath $kp
@@ -11871,7 +12035,7 @@ function Update-FettleSelCount {
     $g.Ui.TxtSelCount.Text = ('{0} selected' -f $g.Sel.Count)
     $t = $g.Ui.TxtSpace
     if ($t -and $g.Catalog) {
-        $f = Format-FettleSpaceSummary (Get-FettleSpaceSummary $g.Catalog.Items $g.Sel $g.Sizes)
+        $f = Format-FettleSpaceSummary (Get-FettleSpaceSummary $g.Catalog.Items $g.Sel $g.Sizes $g.Shared)
         $t.Text = $f[0]
         $t.ToolTip = $(if ($f[1]) { $f[1] } else { $null })
     }
@@ -11883,7 +12047,7 @@ function Update-FettleSelCount {
 #   Out:     [pscustomobject] @{ Bytes; Measured, the selected items with a size; Unmeasured, the selected items Fettle
 #            can measure that are not measured yet; Unsized, the selected items that free space Fettle cannot measure
 #            beforehand (Test-FettleSizable) }.
-function Get-FettleSpaceSummary($Items, $Sel, $Sizes) {
+function Get-FettleSpaceSummary($Items, $Sel, $Sizes, [hashtable]$Shared = $null) {
     $s = [pscustomobject]@{ Bytes = [int64]0; Measured = 0; Unmeasured = 0; Unsized = 0 }
     if (-not $Sel -or $Sel.Count -eq 0) { return $s }
     $mine = @{}
@@ -11894,7 +12058,7 @@ function Get-FettleSpaceSummary($Items, $Sel, $Sizes) {
         elseif (Test-FettleSizable $it) { $s.Unmeasured++ }
         elseif ($it.perf -eq 'space') { $s.Unsized++ }
     }
-    $s.Bytes = Get-FettleSizeSum $mine
+    $s.Bytes = Get-FettleSizeSum $mine $Shared
     return $s
 }
 
@@ -11923,7 +12087,7 @@ function Set-FettleSizeText($Tb) {
     if ($sizes -and $sizes.Count) { foreach ($id in @($Tb.Tag)) { if ($sizes.ContainsKey($id)) { $mine[[string]$id] = $sizes[$id] } } }
     $n = $mine.Count
     if ($n) {
-        $sum = Get-FettleSizeSum $mine
+        $sum = Get-FettleSizeSum $mine $script:FettleGui.Shared
         $Tb.Text = Format-FettleBytes $sum
         $Tb.ToolTip = ('{0} to free, measured on {1} of the {2} item(s) here that apply to this PC' -f (Format-FettleBytes $sum), $n, @($Tb.Tag).Count)
     } else { $Tb.Text = ''; $Tb.ToolTip = $null }
@@ -11956,6 +12120,10 @@ function Save-FettleGuiSizes($Report, $Items, [bool]$Analyze) {
     $g = $script:FettleGui
     $byId = @{}
     foreach ($it in $Items) { $byId[[string]$it.id] = $it }
+    if ($Analyze) {
+        $map = Get-FettleSharedMap $Report.items
+        foreach ($r in @($Report.items)) { if ($map[[string]$r.id]) { $g.Shared[[string]$r.id] = $map[[string]$r.id] } else { [void]$g.Shared.Remove([string]$r.id) } }
+    }
     foreach ($r in @($Report.items)) {
         $id = [string]$r.id
         $ok = @('done', 'partial') -contains [string]$r.status
@@ -12598,7 +12766,7 @@ function Get-FettleItemLocations($Ctx, $It, [int]$Max = 12) {
                 try { $ud = @(Expand-FettlePath $Ctx ([string]$a.args.userData) $me $false)[0] } catch { }
                 if ($ud -and [IO.Directory]::Exists($ud)) { Add-FettleLocation $list $seen (ConvertTo-FettleNormPath $ud) 'folder' }
             } elseif ($hn -eq 'Firefox') {
-                foreach ($fp in @(Get-FettleFirefoxProfiles)) {
+                foreach ($fp in @(Get-FettleFirefoxProfiles $Ctx)) {
                     foreach ($d in @($fp.Roaming, $fp.Local)) { if ($d -and [IO.Directory]::Exists($d)) { Add-FettleLocation $list $seen (ConvertTo-FettleNormPath $d) 'folder' } }
                 }
             } elseif ($hn -eq 'RecycleBin' -and [string]$a.args.scope -ne 'all') {
@@ -12614,7 +12782,7 @@ function Get-FettleItemLocations($Ctx, $It, [int]$Max = 12) {
 #   one, as ConvertTo-FettleArg does for spaces.
 function ConvertTo-FettleExplorerArg([string]$Path) {
     $a = ConvertTo-FettleArg $Path
-    if ($a.IndexOf(',') -ge 0 -and -not $a.StartsWith('"')) { $a = '"' + $a + '"' }
+    if ($a.IndexOf([char]',') -ge 0 -and -not $a.StartsWith('"', [StringComparison]::Ordinal)) { $a = '"' + $a + '"' }
     return $a
 }
 
@@ -12696,7 +12864,7 @@ function Get-FettleReportRows($Items, $Sel, $Sizes, [bool]$IsAdmin) {
 
 # Format-FettleReportSummary: The lines at the top of a report: how many items, how many apply and are selected, and
 #   the space, measured and not (1.11.0). With $Selection (the selection report) it does not say how many are selected.
-function Format-FettleReportSummary($Rows, [bool]$Selection) {
+function Format-FettleReportSummary($Rows, [bool]$Selection, [hashtable]$Shared = $null) {
     $rows = @($Rows)
     $n = $rows.Count
     # One pass over the rows: with the community rules shown there are thousands.
@@ -12717,7 +12885,7 @@ function Format-FettleReportSummary($Rows, [bool]$Selection) {
     $selText = if ($Selection) { '' } elseif ($chosen.Count -eq 0) { '; none selected' } elseif ($chosen.Count -eq $n) { $(if ($n -eq 1) { '; selected' } else { '; all selected' }) } else { '; {0} selected' -f $chosen.Count }
     if ($n) { $lines.Add(('{0}, {1}{2}.' -f (Format-FettleCount $n 'item' 'items'), $applyText, $selText)) } else { $lines.Add('No items.') }
     $parts = [System.Collections.Generic.List[string]]::new()
-    if ($measured.Count) { $parts.Add(('{0} to free, measured on {1}' -f (Format-FettleBytes (Get-FettleSizeSum $sizes)), (Format-FettleCount $measured.Count 'item' 'items'))) }
+    if ($measured.Count) { $parts.Add(('{0} to free, measured on {1}' -f (Format-FettleBytes (Get-FettleSizeSum $sizes $Shared)), (Format-FettleCount $measured.Count 'item' 'items'))) }
     if ($notYet) { $parts.Add(('{0} not measured yet' -f $notYet)) }
     if ($adminOnly) { $parts.Add(('{0} measured only when Fettle runs as administrator' -f $adminOnly)) }
     if ($byRun) { $parts.Add(('{0} free space Fettle counts only when they run' -f $byRun)) }
@@ -12725,7 +12893,7 @@ function Format-FettleReportSummary($Rows, [bool]$Selection) {
     $selMeasured = @($chosen | Where-Object { $_.Rank -eq 0 })
     if ($chosen.Count -and $selMeasured.Count -and $chosen.Count -ne $rows.Count) {
         $mine = @{}; foreach ($r in $selMeasured) { $mine[$r.Id] = [int64]$r.Bytes }
-        $lines.Add(('The selected ones: {0}{1} to free.' -f $(if ($selMeasured.Count -lt @($chosen | Where-Object { $_.Rank -le 2 }).Count) { 'at least ' } else { '' }), (Format-FettleBytes (Get-FettleSizeSum $mine))))
+        $lines.Add(('The selected ones: {0}{1} to free.' -f $(if ($selMeasured.Count -lt @($chosen | Where-Object { $_.Rank -le 2 }).Count) { 'at least ' } else { '' }), (Format-FettleBytes (Get-FettleSizeSum $mine $Shared))))
     }
     return $lines.ToArray()
 }
@@ -12817,7 +12985,7 @@ function Show-FettleReport($Report) {
     $g.Panel = 'report'; $g.Report = $Report
     $items = if ($Report.Kind -eq 'selection') { @(foreach ($x in $g.Catalog.Items) { if ($g.Sel.Contains([string]$x.id)) { $x } }) } else { @($Report.Items) }
     $rows = @(Get-FettleReportRows $items $g.Sel $g.Sizes ([bool]$g.Ctx.IsAdmin))
-    $summary = @(Format-FettleReportSummary $rows ($Report.Kind -eq 'selection'))
+    $summary = @(Format-FettleReportSummary $rows ($Report.Kind -eq 'selection') $g.Shared)
     $g.ReportData = [pscustomobject]@{ Title = [string]$Report.Title; Summary = $summary; Rows = $rows; Run = $false }
     $p = $g.Ui.Details
     if ($Report.Kind -eq 'selection' -and $rows.Count -eq 0) {
@@ -13210,6 +13378,8 @@ function Add-FettleGuiWinapp2([string]$Path) {
         $g.Ui.Progress.Value = 100
         Invoke-FettlePump $g.Ctx -Force
         Update-FettleDetection $g.Ctx $added
+        # Rules the check had not reached would all show as being for apps on this PC.
+        if ($g.Ctx.Cancel) { Remove-FettleGuiWinapp2; return 'the check was cancelled' }
         $g.Winapp2 = [pscustomobject]@{ Path = $Path; Entries = $res.Entries; Added = $res.Added }
         return ''
     } catch {
@@ -13265,7 +13435,7 @@ function Set-FettleGuiWinapp2([bool]$Want, [bool]$Reload) {
             if ($err) { return ('Could not download winapp2.ini: {0}' -f $err) }
         }
         $err = Add-FettleGuiWinapp2 $path
-        if ($err) { return ('Could not read winapp2.ini: {0}' -f $err) }
+        if ($err) { Update-FettleTree; Update-FettleHeaderText; return ('Community rules are not shown: {0}.' -f $err.TrimEnd('.')) }
         Update-FettleTree; Update-FettleHeaderText
         return (Format-FettleWinapp2Shown)
     } finally { Set-FettleBusy $false }
@@ -13356,7 +13526,7 @@ function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$T
         $shownSet = [System.Collections.Generic.HashSet[string]]::new([string[]]@($g.ShownIds), [StringComparer]::OrdinalIgnoreCase)
         $unseen = 0; foreach ($it in $items) { if (-not $shownSet.Contains([string]$it.id)) { $unseen++ } }
         if ($unseen) { $lines.Add("$unseen of them are selected but not in the list now, because of the filter or Max risk. Selection report shows them all.") }
-        $space = Get-FettleSpaceSummary $items $g.Sel $g.Sizes
+        $space = Get-FettleSpaceSummary $items $g.Sel $g.Sizes $g.Shared
         if ($space.Bytes -gt 0) { $lines.Add((Format-FettleSpaceSummary $space)[0] + ', as last measured.') }
         $loses = @($irrev | Where-Object { Test-FettleFlag $_ 'dataloss' })
         $irrev = @($irrev | Where-Object { -not (Test-FettleFlag $_ 'dataloss') })
@@ -13385,6 +13555,7 @@ function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$T
     if ($Measure) { $g.ProgressPrefix = 'Measuring space: ' }
     try {
         $g.Ui.TxtStatus.Text = 'Checking what is installed...'
+        if ($g.Ctx.Cache.ListsEdited) { Clear-FettleInstalledLists $g.Ctx }
         $slow = @($items | Where-Object { @($_.detect | Where-Object { $_ -and $_.type -eq 'capability' }).Count -gt 0 -or @($_.actions | Where-Object { $_.type -eq 'capability' }).Count -gt 0 }).Count -gt 0
         Update-FettleDetection $g.Ctx $items -IncludeSlow:$slow
         # Invoke-FettleRun starts with a fresh Cancel, so one pressed during the check is honoured here.
@@ -13399,7 +13570,9 @@ function Invoke-FettleGuiRun([bool]$Analyze, [object[]]$Only = $null, [string]$T
         $g.Ui.TxtStatus.Text = ("{0} finished: {1} item(s), {2} {3}.{4} Report: {5}" -f $(if ($Title) { $Title } elseif ($Analyze) { 'Analyze' } else { 'Run' }), @($report.items).Count, (Format-FettleBytes $report.bytes), $(if ($Analyze) { 'to free' } else { 'freed' }),
             $(if ($fixable) { " $fixable item(s) have a known fix: select one to read it." } else { '' }), $g.Ctx.RunDir)
         # After a real run the panel says what it did (1.13.0): the sizes the other reports show are gone by then.
-        if ($Analyze) { Update-FettlePanel } else { Show-FettleRunReport }
+        # One that shows the run before this one goes on to this one.
+        $onRun = ($g.Panel -eq 'report' -and $g.Report -and $g.Report.Kind -eq 'run')
+        if ($Measure -or ($Analyze -and -not $onRun)) { Update-FettlePanel } else { Show-FettleRunReport }
         $after = New-Object System.Collections.Generic.List[string]
         $reopen = @(@($report.reopenYourself) | Where-Object { $_ })
         if ($reopen.Count) { $after.Add("Fettle closed these programs to delete files they had open. Open them again if you need them:`n" + (($reopen | ForEach-Object { '- ' + $_ }) -join "`n")) }
@@ -13444,7 +13617,7 @@ function Update-FettlePanel {
 function Remove-FettleOldMeasureRuns($Ctx, [int]$Keep = 5) {
     if ($Ctx.IsAdmin) { return }
     try {
-        $dirs = @([IO.Directory]::GetDirectories($Ctx.LogRoot, '*-measure*') | Where-Object { [IO.Path]::GetFileName($_) -match '^\d{8}-\d{6}-measure(?:-\d+)?$' } | Sort-Object -Descending)
+        $dirs = @([IO.Directory]::GetDirectories($Ctx.LogRoot, '*-measure*') | Where-Object { [IO.Path]::GetFileName($_) -match '^\d{8}-\d{6}-measure(?:-\d+)?$' } | Sort-Object -Property @{ Expression = { Get-FettleStampKey ([IO.Path]::GetFileName($_)) }; Descending = $true })
         foreach ($d in @($dirs | Select-Object -Skip $Keep)) {
             if ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) { continue }
             $other = @([IO.Directory]::GetFileSystemEntries($d) | Where-Object { @('fettle.log', 'report.json') -notcontains [IO.Path]::GetFileName($_) -or [IO.Directory]::Exists($_) })
@@ -13494,7 +13667,8 @@ function Invoke-FettleGuiRestore {
         $r = Restore-FettleJournal $g.Ctx $dlg.FileName
         # What the rows and the panel say about the last run may no longer be so.
         $g.LastStatus.Clear(); $g.LastReport = $null
-        Update-FettleTree; Update-FettlePanel
+        Update-FettleTree
+        if ($g.Panel -eq 'report' -and $g.Report -and $g.Report.Kind -eq 'run') { Show-FettleSelectionReport } else { Update-FettlePanel }
         $g.Ui.TxtStatus.Text = "Undo finished: $($r.Restored) restored, $($r.Failed) failed."
     } catch { [void](Show-FettleMessage $_.Exception.Message 'OK' 'Error') }
     finally { Set-FettleBusy $false }
@@ -13550,7 +13724,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
         ItemChecks = @{}; ItemStatus = @{}; GroupChecks = ([System.Collections.Generic.List[object]]::new()); Syncing = $false
         ShownIds = [string[]]@(); LastStatus = @{}; Building = $false; Winapp2 = $null; FilterTimer = $null; Enabled = $null
-        Sizes = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
+        Sizes = @{}; Shared = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
         LockApproved = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
         # 1.11.0: item rows' sizes; what the right panel shows ('item' or 'report') and the report's data; whether to
         # measure when the window opens; the status line's prefix during a measure; a close asked for while busy.
@@ -13663,6 +13837,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         Set-FettleBusy $true
         try {
             $g.Ui.TxtStatus.Text = 'Re-checking this PC...'
+            Clear-FettleInstalledLists $g.Ctx
             Update-FettleDetection $g.Ctx $g.Catalog.Items
             $drop = @($g.Catalog.Items | Where-Object { $g.Sel.Contains($_.id) -and -not (Test-FettleRelevant $_) } | ForEach-Object { $_.id })
             foreach ($id in $drop) { [void]$g.Sel.Remove($id) }
@@ -13730,7 +13905,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
             if ($w2Path -and -not [IO.File]::Exists($w2Path)) { $w2Note = ' winapp2.ini is no longer in Fettle''s folder; Settings can download it again.' }
             elseif ($w2Path) {
                 $err = Add-FettleGuiWinapp2 $w2Path
-                $w2Note = if ($err) { " Could not read winapp2.ini: $err" } else { ' ' + (Format-FettleWinapp2Shown) }
+                $w2Note = if ($err) { " Community rules are not shown: $($err.TrimEnd('.'))." } else { ' ' + (Format-FettleWinapp2Shown) }
                 Update-FettleHeaderText
             }
             # -Preset, -Include, -Category, -Exclude and -MaxRisk choose what is ticked at first, as they do for a run.
@@ -13750,6 +13925,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
             Update-FettleTree
             Update-FettleSettingsTip
             $g.Ui.TxtStatus.Text = ("Ready. {0} on build {1} ({2}). {3}" -f $g.Ctx.ProductName, $g.Ctx.BuildText, $g.Ctx.EditionID, $picked) + $w2Note
+            if ($g.Ctx.Cancel) { $g.Ui.TxtStatus.Text = "The check of this PC was cancelled, so the list can hold items that do not apply. Re-check this PC checks again." + $w2Note }
             # The right panel starts with the selection's report (1.11.0).
             Show-FettleSelectionReport
             $ready = $true
@@ -14076,13 +14252,27 @@ function Invoke-FettleSelfTest {
         $made = $null
         try { $made = [Globalization.CultureInfo]::new($cn) } catch { $made = $null }
         if (-not $made) { continue }
-        $stamp = ''; $clock = ''; $hit = $false
+        $stamp = ''; $clock = ''; $hit = $false; $kept = @()
         try {
             [Threading.Thread]::CurrentThread.CurrentCulture = $made
             $stamp = Get-FettleStamp; $clock = Get-FettleStamp 'yyyy-MM-dd HH:mm:ss'; $hit = (New-FettleWildcard '*.INI').IsMatch('desktop.ini')
+            # The registry rules hold however a name is written (1.13.2: under Turkish they did not).
+            $kept = @((Test-FettleEnvValueAllowed 'HKCU\ENVIRONMENT' 'PATH'), (-not (Test-FettleRegValueDenied 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows' 'APPINIT_DLLS' 'String' 'x')),
+                (-not (Test-FettleRegValueDenied 'HKLM\SOFTWARE\Policies\Microsoft\Windows Defender' 'DISABLEANTISPYWARE' 'DWord' 1)), (-not (Test-FettleAppxProtected ([pscustomobject]@{ ProtectedAppx = @('Microsoft.WindowsStore') }) 'MICROSOFT.WINDOWSSTORE')))
         } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $wasCulture }
-        Assert-That ($stamp -match '^20\d{6}-\d{6}\z' -and $clock -match '^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\z' -and $hit) "dates and names under ${cn}: $stamp, $clock, $hit"
+        Assert-That ($stamp -match '^20\d{6}-\d{6}\z' -and $clock -match '^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\z' -and $hit -and $kept -notcontains $true) "dates, names and registry rules under ${cn}: $stamp, $clock, $hit, $($kept -join ' ')"
     }
+    # Run folders named under another calendar are not newer than today's (1.13.2).
+    $keys = @(@('25691201-100000-run', '20261223-100000-analyze', 'selftest-25680101-000000.log', '20260101-000000-run') | Sort-Object -Property @{ Expression = { Get-FettleStampKey $_ }; Descending = $true })
+    Assert-That (($keys -join ' ') -ceq 'selftest-25680101-000000.log 20261223-100000-analyze 25691201-100000-run 20260101-000000-run' -and (Get-FettleStampKey 'crash-25691201-100000.log') -ceq 'crash-20261201-100000.log') "old names sort by their real date ($($keys -join ' '))"
+    # A value that is stricter already is left alone.
+    $sv = [pscustomobject]@{ value = 1; stricter = @(0) }
+    Assert-That ((Test-FettleRegValueStricter $sv ([pscustomobject]@{ Existed = $true; Kind = 'DWord'; Value = 0 })) -and -not (Test-FettleRegValueStricter $sv ([pscustomobject]@{ Existed = $true; Kind = 'DWord'; Value = 3 })) -and
+        -not (Test-FettleRegValueStricter $sv ([pscustomobject]@{ Existed = $false; Kind = $null; Value = $null })) -and -not (Test-FettleRegValueStricter ([pscustomobject]@{ value = 1 }) ([pscustomobject]@{ Existed = $true; Kind = 'DWord'; Value = 0 }))) 'telemetry that is off stays off'
+    # The packages apps built with the Windows App SDK share are no apps to remove; these names are from a real PC.
+    $paCtx = [pscustomobject]@{ ProtectedAppx = @((Import-FettleCatalog -Json $script:FettleCatalogJson).ProtectedAppx) }
+    foreach ($n in @('Microsoft.WinAppRuntime.DDLM.8000.994.2142.0-x6', 'MicrosoftCorporationII.WinAppRuntime.Main.1.8', 'MicrosoftCorporationII.WinAppRuntime.Singleton', 'Microsoft.WindowsAppRuntime.1.8')) { Assert-That (Test-FettleAppxProtected $paCtx $n) "the shared runtime $n is not offered for removal" }
+    Assert-That (-not (Test-FettleAppxProtected $paCtx 'Microsoft.WindowsAlarms')) 'an ordinary app is not protected'
     $osb = @(foreach ($x in @('6', '6.1', ' 10.0.22000 ', '10.x', '')) { [string](ConvertTo-FettleOsBound $x) })
     Assert-That (($osb -join '|') -ceq '6.0|6.1|10.0.22000||') "DetectOS bounds ($($osb -join '|'))"
     Assert-That ((Format-FettleShortPath 'Q:\Users\Some One\AppData\Local\Fettle') -ceq 'Q:\Users\<USER>\AppData\Local\Fettle' -and (Format-FettleShortPath 'Q:\Users\Public\x') -ceq 'Q:\Users\Public\x' -and
@@ -14607,34 +14797,34 @@ function Invoke-FettleSelfTest {
         Assert-That ($rrGone -match 'did not finish') "a run folder without report.json says why ($rrGone)"
     } finally { Remove-TempDir $rrRoot }
 
-    # 1.13.1: files that two items count are in a sum once. Found on a PC whose dry run said 26 GB for 15.
-    $twWas = $script:FettleTempApart
-    try {
-        $script:FettleTempApart = $false
-        $twAll = @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]12GB; 'sys.temp.user' = [int64]1GB; 'sys.temp.allusers' = [int64]1GB; 'x.y' = [int64]2GB }
-        Assert-That ((Get-FettleSizeSum $twAll) -eq 15GB -and (Get-FettleSizeSum @{}) -eq 0) "a sum takes the Recycle Bin and the temp folder once ($(Format-FettleBytes (Get-FettleSizeSum $twAll)))"
-        Assert-That ((Get-FettleSizeSum @{ 'sys.recyclebin.user' = [int64]11GB; 'x.y' = [int64]2GB }) -eq 13GB) 'an item whose larger sibling is not in the sum counts in full'
-        Assert-That ((Get-FettleSizeSum @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]1GB }) -eq 12GB) 'a part larger than the whole holds something else, so both count'
-        $script:FettleTempApart = $true
-        Assert-That ((Get-FettleSizeSum $twAll) -eq 16GB) 'a %TEMP% outside the profile counts beside the temp folders of all users'
-        $script:FettleTempApart = $false
-        $twMk = { param($id, $cat, $bytes, $st) [pscustomobject]@{ id = $id; name = "Name of $id"; category = $cat; risk = 'low'; status = $st; reason = $null; files = 1; bytes = [int64]$bytes; dirs = 0; regKeys = 0; regValues = 0; changed = 0; unchanged = 0; locked = 0; denied = 0
-                reparse = 0; refused = 0; skipped = 0; errors = 0; seconds = 0.1; messages = @(); fix = $null; lockedBy = @(); closed = @(); queued = 0; countedIn = $null } }
-        $twRes = @((& $twMk 'sys.recyclebin.user' 'S' 11GB 'done'), (& $twMk 'sys.recyclebin.all' 'S' 12GB 'done'), (& $twMk 'x.y' 'T' 2GB 'done'), (& $twMk 'sys.temp.user' 'S' 0 'done'))
-        Set-FettleCountedIn $twRes
-        $twCat = @(Get-FettleCategorySpace $twRes)
-        Assert-That ($twRes[0].countedIn -eq 'sys.recyclebin.all' -and -not $twRes[1].countedIn -and -not $twRes[3].countedIn -and $twCat[0].bytes -eq 12GB -and $twCat[0].items -eq 3 -and $twCat[1].bytes -eq 2GB) 'a dry run marks what another item counts too, and its categories take it once'
-        $twRep = [pscustomobject]@{ mode = 'analyze'; version = '0'; started = '2026-12-23T10:00:00Z'; finished = '2026-12-23T10:00:01Z'; user = 'u'; admin = $true; os = [pscustomobject]@{ product = 'W'; build = 1; ubr = 1 }; items = $twRes; categories = $twCat; cancelled = $false; restartQueued = 0 }
-        $twRows = @(Get-FettleRunRows $twRep)
-        $twSum = (Format-FettleRunSummary $twRep $twRows) -join ' '
-        $twRow = @($twRows | Where-Object { $_.Id -eq 'sys.recyclebin.user' })[0]
-        Assert-That ($twSum.Contains((Format-FettleBytes 14GB)) -and $twRow.Bytes -eq 11GB -and $twRow.Detail -like "*also in 'Name of sys.recyclebin.all', so the total takes it once") "its report gives the item's own size, says where else it is counted, and adds it up once ($twSum)"
-        $twItems = @(foreach ($r in $twRes) { [pscustomobject]@{ id = $r.id; name = $r.name; category = 'S'; group = 'G'; risk = 'low'; admin = $false; applicable = $true; detected = 'present'; perf = 'space'; actions = @([pscustomobject]@{ type = 'files' }) } })
-        $twSizes = @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]12GB; 'x.y' = [int64]2GB; 'sys.temp.user' = [int64]0 }
-        $twSel = [System.Collections.Generic.HashSet[string]]::new([string[]]@('sys.recyclebin.user', 'sys.recyclebin.all', 'x.y'), [StringComparer]::OrdinalIgnoreCase)
-        $twPanel = @(Format-FettleReportSummary @(Get-FettleReportRows $twItems $twSel $twSizes $true) $false) -join ' '
-        Assert-That ((Get-FettleSpaceSummary $twItems $twSel $twSizes).Bytes -eq 14GB -and ([regex]::Matches($twPanel, [regex]::Escape((Format-FettleBytes 14GB)))).Count -eq 2) "the window's selection and its reports add up the same way ($twPanel)"
-    } finally { $script:FettleTempApart = $twWas }
+    # Files that two items count are in a sum once (1.13.1, 1.13.2). Found on a PC whose dry run said 26 GB for 15.
+    $twAll = @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]12GB; 'a.b' = [int64]3GB; 'x.y' = [int64]2GB }
+    $twShared = @{ 'x.y' = @{ 'a.b' = [int64]1GB; 'gone' = [int64]1GB } }
+    Assert-That ((Get-FettleSizeSum $twAll $twShared) -eq 16GB -and (Get-FettleSizeSum @{}) -eq 0) "a sum takes the Recycle Bin and shared files once ($(Format-FettleBytes (Get-FettleSizeSum $twAll $twShared)))"
+    Assert-That ((Get-FettleSizeSum @{ 'sys.recyclebin.user' = [int64]11GB; 'x.y' = [int64]2GB } $twShared) -eq 13GB) 'an item counts in full when the one it shares files with is not in the sum'
+    Assert-That ((Get-FettleSizeSum @{ 'sys.recyclebin.user' = [int64]11GB; 'sys.recyclebin.all' = [int64]1GB }) -eq 12GB) 'a part larger than the whole holds something else, so both count'
+    $twMk = { param($id, $cat, $bytes, $shared) [pscustomobject]@{ id = $id; name = "Name of $id"; category = $cat; risk = 'low'; status = 'done'; reason = $null; files = 1; bytes = [int64]$bytes; dirs = 0; regKeys = 0; regValues = 0; changed = 0; unchanged = 0; locked = 0; denied = 0
+            reparse = 0; refused = 0; skipped = 0; errors = 0; seconds = 0.1; messages = @(); fix = $null; lockedBy = @(); closed = @(); queued = 0; inTotal = [int64]$bytes; shared = @($shared | Where-Object { $_ }) } }
+    $twRes = @((& $twMk 'sys.recyclebin.user' 'S' 11GB), (& $twMk 'sys.recyclebin.all' 'S' 12GB), (& $twMk 'a.b' 'T' 3GB), (& $twMk 'x.y' 'T' 2GB ([pscustomobject]@{ id = 'a.b'; bytes = [int64]1GB })))
+    Set-FettleInTotal $twRes
+    $twCat = @(Get-FettleCategorySpace $twRes)
+    Assert-That ((@($twRes | ForEach-Object { [int64]$_.inTotal / 1GB }) -join ',') -eq '0,12,3,1' -and $twCat[0].bytes -eq 12GB -and $twCat[1].bytes -eq 4GB) 'a dry run works out what each item adds to the totals, and its categories add that up'
+    $twRep = [pscustomobject]@{ mode = 'analyze'; version = '0'; started = '2026-12-23T10:00:00Z'; finished = '2026-12-23T10:00:01Z'; user = 'u'; admin = $true; os = [pscustomobject]@{ product = 'W'; build = 1; ubr = 1 }; items = $twRes; categories = $twCat; cancelled = $false; restartQueued = 0 }
+    # As it comes back from report.json too, in both PowerShells.
+    foreach ($twR in @($twRep, (ConvertFrom-Json (ConvertTo-Json $twRep -Depth 8)))) {
+        $twRows = @(Get-FettleRunRows $twR); $twSum = (Format-FettleRunSummary $twR $twRows) -join ' '; $twBy = @{}; foreach ($r in $twRows) { $twBy[$r.Id] = $r }
+        Assert-That ($twSum.Contains((Format-FettleBytes 16GB)) -and $twBy['sys.recyclebin.user'].Bytes -eq 11GB -and $twBy['sys.recyclebin.user'].Detail -like "*; also in 'Name of sys.recyclebin.all', so the total takes it once" -and
+            $twBy['x.y'].Detail -like "*; $(Format-FettleBytes 1GB) of it also in 'Name of a.b', so the total takes it once" -and $twBy['a.b'].Detail -notlike '*also in*') "its report gives each item's own size, says where else it is counted, and adds it up once ($twSum)"
+    }
+    # Why an item finished partly is in its row, on the page and in the file.
+    $wyRes = & $twMk 'w.y' 'T' 0; $wyRes.status = 'partial'; $wyRes.files = 0; $wyRes.errors = 1; $wyRes.messages = @('App X: uninstaller timed out', 'b', 'c', 'd', 'e', 'f', 'g', 'h')
+    $wyRow = @(Get-FettleRunRows ([pscustomobject]@{ items = @($wyRes) }))[0]
+    Assert-That ($wyRow.Detail -ceq '1 error: App X: uninstaller timed out | b | c | d | e | f | 2 more in report.json') "a partial item says why ($($wyRow.Detail))"
+    Assert-That ((Get-FettleInTotal ([pscustomobject]@{ bytes = 5 })) -eq 5) 'a report from an older version adds up what it says it freed'
+    $twItems = @(foreach ($r in $twRes) { [pscustomobject]@{ id = $r.id; name = $r.name; category = 'S'; group = 'G'; risk = 'low'; admin = $false; applicable = $true; detected = 'present'; perf = 'space'; actions = @([pscustomobject]@{ type = 'files' }) } })
+    $twSel = [System.Collections.Generic.HashSet[string]]::new([string[]]@('sys.recyclebin.all', 'a.b', 'x.y'), [StringComparer]::OrdinalIgnoreCase)
+    $twPanel = @(Format-FettleReportSummary @(Get-FettleReportRows $twItems $twSel $twAll $true) $false (Get-FettleSharedMap $twRes)) -join ' '
+    Assert-That ((Get-FettleSpaceSummary $twItems $twSel $twAll (Get-FettleSharedMap $twRes)).Bytes -eq 16GB -and ([regex]::Matches($twPanel, [regex]::Escape((Format-FettleBytes 16GB)))).Count -eq 2) "the window's selection and its reports add up the same way ($twPanel)"
 
     # What Windows does not let this account read is named, the first three.
     $st = New-FettleStats
@@ -14709,6 +14899,13 @@ function Invoke-FettleSelfTest {
             Invoke-FettleFilesInRoot $ctx "$scratch\age" (New-FettleFilesAction -Path "$scratch\age" -Patterns @('*') -Recurse $true -Age 24) $false $s2 'catalog' @()
             Assert-That ([IO.File]::Exists("$scratch\age\unpacked.tmp") -and -not [IO.File]::Exists("$scratch\age\old.tmp") -and $s2.Files -eq 1) "a file made in the last day is kept whatever date it carries ($($s2.Files))"
 
+            # 1.13.2: a dry run counts a file once for an item however many of its rules match it, and remembers it for the next.
+            foreach ($n in @('1.tmp', '2.tmp', '3.log')) { New-TestFile "$scratch\twice\$n" }
+            $twCtx = $ctx.PSObject.Copy(); $twCtx.Counted = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $twA = New-FettleStats; $twA.Owner = 'a'; $twB = New-FettleStats; $twB.Owner = 'b'
+            foreach ($w in @(@($twA, @('*.tmp')), @($twA, @('1.*')), @($twB, @('*')), @($twB, @('*.tmp')))) { Invoke-FettleFilesInRoot $twCtx "$scratch\twice" (New-FettleFilesAction -Path "$scratch\twice" -Patterns $w[1] -Recurse $true) $true $w[0] 'catalog' @() }
+            Assert-That ($twA.Files -eq 2 -and $twA.Shared.Count -eq 0 -and $twB.Files -eq 3 -and $twB.Shared['a'] -eq $twA.Bytes -and $twA.Bytes -gt 0) "a dry run knows which files another item counted ($($twA.Files), $($twB.Files), $($twB.Shared['a']) of $($twB.Bytes) bytes)"
+
             # A folder whose name ends in a space or dots: Windows drops them, so listing it would list its parent for ever.
             $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
             New-TestFile "$scratch\odd\plain.tmp"
@@ -14726,7 +14923,7 @@ function Invoke-FettleSelfTest {
             $me2 = $ctx.UserProfile
             $sel = { param($p) Select-FettleUserFolder $ctx $p 'Q:\standard' $me2 '%TEMP%' }
             Assert-That ((& $sel "$me2\Work") -eq "$me2\Work" -and (& $sel "$($ctx.WinDir)\Temp") -eq "$($ctx.WinDir)\Temp" -and (& $sel "$($ctx.ProgramFiles)\Common Files") -eq 'Q:\standard' -and
-                (& $sel "$($ctx.WinDir)\System32") -eq 'Q:\standard' -and (& $sel 'Q:\not-there') -eq 'Q:\standard') 'a TEMP folder outside the profile must be one ordinary accounts can clean'
+                (& $sel "$($ctx.WinDir)\System32") -eq 'Q:\standard' -and (& $sel 'Q:\not-there') -eq 'Q:\standard' -and (& $sel "$($ctx.UsersRoot)\Public") -eq 'Q:\standard' -and (& $sel "$($ctx.UsersRoot)\Somebody else\AppData") -eq 'Q:\standard') 'a TEMP folder outside the profile must be one ordinary accounts can clean'
 
             # winapp2 rules may never touch user-data roots, even with a specific pattern (analyze only).
             # The profile root always exists; Desktop may be redirected to OneDrive.
@@ -15010,6 +15207,12 @@ function Invoke-FettleSelfTest {
             $k = $hk.OpenSubKey("$regRoot\Parent")
             Assert-That ($res.Failed -eq 0 -and $null -ne $k -and @($k.GetSubKeyNames()).Count -eq 2) 'undo re-imports the deleted subkeys'
             if ($k) { $k.Close() }
+
+            # A program is uninstalled when its entry is gone, not when its uninstaller ends (1.13.2).
+            $hk.CreateSubKey("$regRoot\Un\App").SetValue('DisplayName', 'App')
+            $unE = [pscustomobject]@{ Hive = 'HKCU'; Root = "$regRoot\Un"; Key = 'App' }; $unCtx = [pscustomobject]@{ Cancel = $false; Pump = $null }
+            $un1 = Wait-FettleUninstalled $unCtx $unE 1; $hk.DeleteSubKeyTree("$regRoot\Un\App"); $un2 = Wait-FettleUninstalled $unCtx $unE 1
+            Assert-That (-not $un1 -and $un2) "an uninstalled program is one whose entry is gone ($un1, $un2)"
 
             # 1.13.0: undo of values that are easy to lose on the way through JSON: a list with no lines or one, and a value
             # of a type .NET has no name for, which goes into an export of its key.
@@ -15364,7 +15567,7 @@ function Invoke-FettleSelfTest {
                         Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ItemSize = @{}; LastStatus = @{}; ShownIds = [string[]]@()
                         Ui = @{ TxtSelCount = (New-Object Windows.Controls.TextBlock); TxtSpace = (New-Object Windows.Controls.TextBlock) }
                         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
-                        GroupChecks = ([System.Collections.Generic.List[object]]::new()); Sizes = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
+                        GroupChecks = ([System.Collections.Generic.List[object]]::new()); Sizes = @{}; Shared = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
                         Catalog = [pscustomobject]@{ Items = $zItems }
                     }
                     $zSize = (New-FettleGroupHeader 'Z  (3)' ([string[]]@('selftest.za', 'selftest.zb', 'selftest.zc')) $true).Children[2]
@@ -15836,7 +16039,7 @@ $script:FettleCatalogJson = @'
   {"id":"network","name":"Network repair","description":"DNS, ARP and NetBIOS caches plus Winsock and TCP/IP resets (reboot needed).","ids":["net.dns","net.arp","net.netbios","net.winsock","net.tcpip"]},
   {"id":"repair","name":"System repair","description":"DISM RestoreHealth, SFC, icon and font cache rebuilds, Store cache reset.","ids":["rep.dism","rep.sfc","rep.iconcache","rep.fontcache","rep.store"]}
  ],
- "protectedAppx": ["Microsoft.AAD.BrokerPlugin","Microsoft.AV1VideoExtension","Microsoft.AccountsControl","Microsoft.BioEnrollment","Microsoft.CredDialogHost","Microsoft.DesktopAppInstaller","Microsoft.ECApp","Microsoft.HEIFImageExtension","Microsoft.HEVCVideoExtension","Microsoft.LockApp","Microsoft.MPEG2VideoExtension","Microsoft.MicrosoftEdge","Microsoft.MicrosoftEdge.Stable","Microsoft.MicrosoftEdgeDevToolsClient","Microsoft.NET.Native*","Microsoft.RawImageExtension","Microsoft.SecHealthUI","Microsoft.Services.Store.Engagement","Microsoft.StorePurchaseApp","Microsoft.UI.Xaml*","Microsoft.VCLibs*","Microsoft.VP9VideoExtensions","Microsoft.WebMediaExtensions","Microsoft.WebpImageExtension","Microsoft.WidgetsPlatformRuntime*Dependency*","Microsoft.Win32WebViewHost","Microsoft.Windows.Apprep.ChxApp","Microsoft.Windows.AssignedAccessLockApp","Microsoft.Windows.CapturePicker","Microsoft.Windows.CloudExperienceHost","Microsoft.Windows.ContentDeliveryManager","Microsoft.Windows.NarratorQuickStart","Microsoft.Windows.OOBENetworkCaptivePortal","Microsoft.Windows.OOBENetworkConnectionFlow","Microsoft.Windows.ParentalControls","Microsoft.Windows.PeopleExperienceHost","Microsoft.Windows.PinningConfirmationDialog","Microsoft.Windows.Search","Microsoft.Windows.SecureAssessmentBrowser","Microsoft.Windows.ShellExperienceHost","Microsoft.Windows.StartMenuExperienceHost","Microsoft.Windows.XGpuEjectDialog","Microsoft.WindowsAppRuntime*","Microsoft.WindowsAppRuntime.CBS*","Microsoft.WindowsStore","Microsoft.WindowsTerminal.Preview*","Microsoft.Winget.Platform.Source","Microsoft.Winget.Source","Microsoft.XboxGameCallableUI","MicrosoftWindows.Client.CBS","MicrosoftWindows.Client.Core","MicrosoftWindows.Client.WebExperience*Dependency*","MicrosoftWindows.LKG*","MicrosoftWindows.UndockedDevKit","NcsiUwpApp","WinStore","windows.immersivecontrolpanel"],
+ "protectedAppx": ["Microsoft.AAD.BrokerPlugin","Microsoft.AV1VideoExtension","Microsoft.AccountsControl","Microsoft.BioEnrollment","Microsoft.CredDialogHost","Microsoft.DesktopAppInstaller","Microsoft.ECApp","Microsoft.HEIFImageExtension","Microsoft.HEVCVideoExtension","Microsoft.LockApp","Microsoft.MPEG2VideoExtension","Microsoft.MicrosoftEdge","Microsoft.MicrosoftEdge.Stable","Microsoft.MicrosoftEdgeDevToolsClient","Microsoft.NET.Native*","Microsoft.RawImageExtension","Microsoft.SecHealthUI","Microsoft.Services.Store.Engagement","Microsoft.StorePurchaseApp","Microsoft.UI.Xaml*","Microsoft.VCLibs*","Microsoft.VP9VideoExtensions","Microsoft.WebMediaExtensions","Microsoft.WebpImageExtension","Microsoft.WidgetsPlatformRuntime*Dependency*","Microsoft.Win32WebViewHost","Microsoft.Windows.Apprep.ChxApp","Microsoft.Windows.AssignedAccessLockApp","Microsoft.Windows.CapturePicker","Microsoft.Windows.CloudExperienceHost","Microsoft.Windows.ContentDeliveryManager","Microsoft.Windows.NarratorQuickStart","Microsoft.Windows.OOBENetworkCaptivePortal","Microsoft.Windows.OOBENetworkConnectionFlow","Microsoft.Windows.ParentalControls","Microsoft.Windows.PeopleExperienceHost","Microsoft.Windows.PinningConfirmationDialog","Microsoft.Windows.Search","Microsoft.Windows.SecureAssessmentBrowser","Microsoft.Windows.ShellExperienceHost","Microsoft.Windows.StartMenuExperienceHost","Microsoft.Windows.XGpuEjectDialog","Microsoft.WindowsAppRuntime*","Microsoft.WinAppRuntime*","MicrosoftCorporationII.WinAppRuntime*","Microsoft.WindowsAppRuntime.CBS*","Microsoft.WindowsStore","Microsoft.WindowsTerminal.Preview*","Microsoft.Winget.Platform.Source","Microsoft.Winget.Source","Microsoft.XboxGameCallableUI","MicrosoftWindows.Client.CBS","MicrosoftWindows.Client.Core","MicrosoftWindows.Client.WebExperience*Dependency*","MicrosoftWindows.LKG*","MicrosoftWindows.UndockedDevKit","NcsiUwpApp","WinStore","windows.immersivecontrolpanel"],
  "items": [
   {"id":"sys.temp.user","category":"System cleanup","group":"Temporary files","name":"Current user temp folder (%TEMP%)","description":"Files and empty folders in your temp folder older than the age threshold. %TEMP%\\Low is kept, as BleachBit does, because low-integrity processes expect it.","kind":"clean","risk":"safe","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"files","path":"%TEMP%","patterns":["*"],"recurse":true,"removeDirs":true,"removeSelf":false,"age":"option","keep":["Low"],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://learn.microsoft.com/en-us/troubleshoot/windows-server/shell-experience/temp-folder-with-logon-session-id-deleted"],"evidence":"verified","notes":"Windows itself already deletes temp content through the SilentCleanup task; this just does it on demand."},
   {"id":"sys.temp.allusers","category":"System cleanup","group":"Temporary files","name":"Temp folders of all user profiles","description":"Same as above for every local, domain and Entra ID profile on the machine. Skips files newer than the age threshold so other signed-in users are not disrupted.","kind":"clean","risk":"low","default":false,"admin":true,"perf":"space","flags":["all-users"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"files","path":"%LOCALAPPDATA%\\Temp","patterns":["*"],"recurse":true,"removeDirs":true,"removeSelf":false,"age":"option","keep":["Low"],"exclude":[],"allUsers":true,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://learn.microsoft.com/en-us/troubleshoot/windows-server/shell-experience/temp-folder-with-logon-session-id-deleted"],"evidence":"verified","notes":null},
@@ -15955,7 +16158,7 @@ $script:FettleCatalogJson = @'
   {"id":"net.wininet","category":"Network","group":"Proxy","name":"Reset your proxy settings (WinINet)","description":"Turns ProxyEnable off and removes ProxyServer, ProxyOverride and AutoConfigURL for the current user. Policy-managed proxies come back at the next refresh.","kind":"reset","risk":"moderate","default":false,"admin":false,"perf":"none","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings","name":"ProxyEnable","kind":"DWord","value":0,"defaultUser":false},{"type":"regkey","path":"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings","mode":"values","names":["ProxyServer","ProxyOverride","AutoConfigURL"]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh"],"evidence":"inference","notes":null},
   {"id":"net.hosts","category":"Network","group":"Name resolution","name":"Reset hosts file to default","description":"Backs up the current hosts file, then writes a comments-only file. Functionally identical to the Windows default, where every sample entry is commented out.","kind":"reset","risk":"moderate","default":false,"admin":true,"perf":"none","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"handler","name":"HostsReset","args":{}}],"sources":["https://support.microsoft.com/en-us/help/972034"],"evidence":"verified","notes":null},
   {"id":"net.firewall","category":"Network","group":"Stack resets","name":"Reset Windows Firewall to defaults","description":"netsh advfirewall reset. Removes every custom rule on the machine. Group Policy or Intune rules come back at the next refresh.","kind":"reset","risk":"high","default":false,"admin":true,"perf":"none","flags":["security-control"],"attack":["T1562.004"],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"netsh.exe","args":"advfirewall reset","timeoutMin":5,"okCodes":[0]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh","https://attack.mitre.org/techniques/T1562/004/"],"evidence":"verified","notes":null},
-  {"id":"net.wlan","category":"Network","group":"Profiles","name":"Delete saved Wi-Fi profiles","description":"netsh wlan delete profile name=* i=*. Every saved network and its key is removed.","kind":"privacy","risk":"high","default":false,"admin":true,"perf":"none","flags":["dataloss","network-drop"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMDATA%\\Microsoft\\Wlansvc\\Profiles\\Interfaces\\*"}],"actions":[{"type":"command","file":"netsh.exe","args":"wlan delete profile name=* i=*","timeoutMin":2,"okCodes":[0,1]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh"],"evidence":"verified","notes":null},
+  {"id":"net.wlan","category":"Network","group":"Profiles","name":"Delete saved Wi-Fi profiles","description":"netsh wlan delete profile name=* i=*. Every saved network and its key is removed.","kind":"privacy","risk":"high","default":false,"admin":true,"perf":"none","flags":["dataloss","network-drop"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMDATA%\\Microsoft\\Wlansvc\\Profiles\\Interfaces\\*"}],"actions":[{"type":"command","file":"netsh.exe","args":"wlan delete profile name=* i=*","timeoutMin":2,"okCodes":[0]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh"],"evidence":"verified","notes":null},
   {"id":"net.reset","category":"Network","group":"Stack resets","name":"Full network reset (netcfg -d)","description":"What Settings > Network reset runs: removes and reinstalls every network adapter. VPN adapters and Hyper-V virtual switches are removed. Reboot required.","kind":"reset","risk":"high","default":false,"admin":true,"perf":"may-improve","flags":["reboot","network-drop","dataloss"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"netcfg.exe","args":"-d","timeoutMin":10,"okCodes":[0]}],"sources":["https://support.microsoft.com/en-gb/windows/use-network-reset-c9131aa0-7463-427b-a13e-4a61c50708ef"],"evidence":"community","notes":"Microsoft documents what Network reset does; that netcfg -d is the command behind it is community knowledge, not a Microsoft statement."},
   {"id":"rep.iconcache","category":"Repair & reset","group":"Shell caches","name":"Rebuild icon cache","description":"IconCache.db and iconcache_*.db with Explorer stopped. Fixes blank or wrong icons.","kind":"repair","risk":"safe","default":false,"admin":false,"perf":"slower-short","flags":["explorer"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"files","path":"%LOCALAPPDATA%","patterns":["IconCache.db"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":true,"allowSystemPath":false},{"type":"files","path":"%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer","patterns":["iconcache_*.db"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/application-shortcuts-show-blank-icons"],"evidence":"inference","notes":null},
   {"id":"rep.fontcache","category":"Repair & reset","group":"Shell caches","name":"Rebuild font cache","description":"Stops the Windows Font Cache services, deletes their cache files and FNTCACHE.DAT, then restarts them.","kind":"repair","risk":"low","default":false,"admin":true,"perf":"slower-short","flags":["reboot"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":["FontCache","FontCache3.0.0.0"],"detect":null,"actions":[{"type":"files","path":"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Local\\FontCache","patterns":["*.dat"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false},{"type":"files","path":"%WINDIR%\\ServiceProfiles\\LocalService\\AppData\\Local","patterns":["FontCache3.0.0.0.dat"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":true,"allowSystemPath":false},{"type":"files","path":"%WINDIR%\\System32","patterns":["FNTCACHE.DAT"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":true,"allowSystemPath":true}],"sources":["https://learn.microsoft.com/en-us/windows-server/security/windows-services/security-guidelines-for-disabling-system-services-in-windows-server#windows-font-cache-service","https://support.microsoft.com/en-us/servicing/os/windows-server/2014/08/ms14-045-description-of-the-security-update-for-kernel-mode-drivers-august-12-2014"],"evidence":"inference","notes":null},
@@ -15967,7 +16170,7 @@ $script:FettleCatalogJson = @'
   {"id":"rep.localgpo","category":"Repair & reset","group":"System settings","name":"Reset Local Group Policy","description":"Moves the GroupPolicy and GroupPolicyUsers folders out of System32 into the run folder, then runs gpupdate /force. Domain and Intune policies are not affected and re-apply.","kind":"reset","risk":"high","default":false,"admin":true,"perf":"none","flags":["reboot","policy"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%WINDIR%\\System32\\GroupPolicy\\Machine\\Registry.pol"},{"type":"path","path":"%WINDIR%\\System32\\GroupPolicy\\User\\Registry.pol"},{"type":"path","path":"%WINDIR%\\System32\\GroupPolicyUsers\\*"}],"actions":[{"type":"handler","name":"LocalGpoReset","args":{}}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpupdate","https://support.microsoft.com/kb/313222"],"evidence":"community","notes":"Microsoft does not support secedit /configure with defltbase.inf on Vista and later (KB 313222), so security policy is deliberately not reset. Registry.pol values already written to the registry can persist until overwritten."},
   {"id":"rep.wmi","category":"Repair & reset","group":"System settings","name":"Verify WMI repository, salvage only if inconsistent","description":"winmgmt /verifyrepository and, only if it reports inconsistent, /salvagerepository. /resetrepository is not offered.","kind":"repair","risk":"high","default":false,"admin":true,"perf":"may-improve","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"handler","name":"WmiSalvage","args":{}}],"sources":["https://techcommunity.microsoft.com/blog/askperf/wmi-repository-corruption-or-not/375484"],"evidence":"verified","notes":null},
   {"id":"rep.dism","category":"Repair & reset","group":"System files","name":"Repair the Windows image (DISM RestoreHealth)","description":"DISM /Online /Cleanup-Image /RestoreHealth. Uses Windows Update as the repair source.","kind":"repair","risk":"low","default":false,"admin":true,"perf":"may-improve","flags":["slow"],"attack":[],"os":{"min":9200,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"dism.exe","args":"/Online /Cleanup-Image /RestoreHealth","timeoutMin":180,"okCodes":[0]}],"sources":["https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/repair-a-windows-image"],"evidence":"verified","notes":null},
-  {"id":"rep.sfc","category":"Repair & reset","group":"System files","name":"System File Checker (sfc /scannow)","description":"Verifies and repairs protected system files. Runs after RestoreHealth when both are selected.","kind":"repair","risk":"low","default":false,"admin":true,"perf":"may-improve","flags":["slow"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"sfc.exe","args":"/scannow","timeoutMin":120,"okCodes":[0,1]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc"],"evidence":"verified","notes":"sfc writes its result to CBS.log; the exit code alone does not say whether repairs were made."},
+  {"id":"rep.sfc","category":"Repair & reset","group":"System files","name":"System File Checker (sfc /scannow)","description":"Verifies and repairs protected system files. Runs after RestoreHealth when both are selected.","kind":"repair","risk":"low","default":false,"admin":true,"perf":"may-improve","flags":["slow"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"sfc.exe","args":"/scannow","timeoutMin":120,"okCodes":[0]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc"],"evidence":"verified","notes":"sfc writes its result to CBS.log. An exit code other than 0 counts as failed; the last lines of its output, in the result, say what it found."},
   {"id":"rep.perfcounters","category":"Repair & reset","group":"System settings","name":"Rebuild performance counters","description":"lodctr /R. Rebuilds performance counter settings from the system backup store.","kind":"repair","risk":"low","default":false,"admin":true,"perf":"none","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"command","file":"lodctr.exe","args":"/R","timeoutMin":10,"okCodes":[0]}],"sources":["https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/lodctr"],"evidence":"verified","notes":null},
   {"id":"rep.spooler","category":"Repair & reset","group":"System settings","name":"Clear stuck print jobs","description":"Stops the spooler, deletes spool\\PRINTERS\\*, starts it again. Pending jobs are lost.","kind":"repair","risk":"low","default":false,"admin":true,"perf":"none","flags":["dataloss"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":["Spooler"],"detect":null,"actions":[{"type":"files","path":"%WINDIR%\\System32\\spool\\PRINTERS","patterns":["*"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":true}],"sources":["https://support.microsoft.com/en-us/windows/hardware/printer/fix-print-job-stuck-in-queue-errors-in-windows"],"evidence":"inference","notes":null},
   {"id":"sto.cleanmgr.windowsold","category":"Storage & optimization","group":"Disk Cleanup (Microsoft handlers)","name":"Previous Installations","description":"Windows.old from the last feature update or reinstall. You can no longer roll back to the previous version. Runs through Disk Cleanup.","kind":"clean","risk":"high","default":false,"admin":true,"perf":"space","flags":["irreversible"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"regkey","path":"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches\\Previous Installations"}],"actions":[{"type":"cleanmgr","handler":"Previous Installations"}],"sources":["https://learn.microsoft.com/windows-server/administration/windows-commands/cleanmgr","https://learn.microsoft.com/en-us/troubleshoot/windows-server/backup-and-storage/automating-disk-cleanup-tool"],"evidence":"verified","notes":null},
@@ -15990,12 +16193,12 @@ $script:FettleCatalogJson = @'
   {"id":"sto.optimize","category":"Storage & optimization","group":"Drives","name":"Optimize drives (TRIM or defrag per media type)","description":"defrag <volume> /O on every fixed volume: retrim for SSDs, defragmentation for HDDs, as Windows decides.","kind":"optimize","risk":"safe","default":false,"admin":true,"perf":"may-improve","flags":["slow"],"attack":[],"os":{"min":9200,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"handler","name":"OptimizeDrives","args":{}}],"sources":["https://learn.microsoft.com/windows-server/administration/windows-commands/defrag","https://learn.microsoft.com/powershell/module/storage/optimize-volume"],"evidence":"verified","notes":null},
   {"id":"sto.storagesense.policy","category":"Storage & optimization","group":"Storage Sense","name":"Turn on Storage Sense by policy","description":"Turns on Storage Sense and its temporary file cleanup for the whole PC, so Windows frees space by itself when it runs low. While the policy is set, users cannot turn Storage Sense off in Settings. With Microsoft's defaults, Recycle Bin items older than 30 days go, and Downloads and cloud files are left alone.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"space","flags":["policy"],"attack":[],"os":{"min":18362,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\StorageSense","name":"AllowStorageSenseGlobal","kind":"DWord","value":1},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\StorageSense","name":"AllowStorageSenseTemporaryFilesCleanup","kind":"DWord","value":1}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-storage","https://support.microsoft.com/en-us/help/4002019"],"evidence":"verified","notes":"Microsoft's performance tips name low disk space as a cause of a slow PC."},
   {"id":"wipe.freespace","category":"Wipe","group":"Free space","name":"Wipe free space (cipher /w)","description":"cipher /w on each fixed NTFS volume: three passes (0x00, 0xFF, random) over deallocated space. On SSDs, wear leveling and TRIM mean this neither guarantees sanitization nor helps performance.","kind":"wipe","risk":"high","default":false,"admin":true,"perf":"none","flags":["slow","forensic"],"attack":["T1485"],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"handler","name":"WipeFreeSpace","args":{}}],"sources":["https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/use-cipher-to-overwrite-deleted-data"],"evidence":"verified","notes":null},
-  {"id":"wipe.bitlocker","category":"Wipe","group":"Free space","name":"Wipe free space on BitLocker volumes (manage-bde -w)","description":"manage-bde -w on each fixed BitLocker volume. Meant for used-space-only encryption, where free space can still hold old plaintext; on fully encrypted volumes it only costs time.","kind":"wipe","risk":"high","default":false,"admin":true,"perf":"none","flags":["slow","forensic"],"attack":["T1485"],"os":{"min":9200,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"bitlocker"}],"actions":[{"type":"handler","name":"BitLockerWipeFreeSpace","args":{}}],"sources":["https://learn.microsoft.com/windows-server/administration/windows-commands/manage-bde-wipefreespace"],"evidence":"verified","notes":null},
+  {"id":"wipe.bitlocker","category":"Wipe","group":"Free space","name":"Wipe free space on BitLocker volumes (manage-bde -w)","description":"manage-bde -w on each fixed BitLocker volume, not on USB sticks and other removable ones. Meant for used-space-only encryption, where free space can still hold old plaintext; on fully encrypted volumes it only costs time.","kind":"wipe","risk":"high","default":false,"admin":true,"perf":"none","flags":["slow","forensic"],"attack":["T1485"],"os":{"min":9200,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"bitlocker"}],"actions":[{"type":"handler","name":"BitLockerWipeFreeSpace","args":{}}],"sources":["https://learn.microsoft.com/windows-server/administration/windows-commands/manage-bde-wipefreespace"],"evidence":"verified","notes":null},
   {"id":"bloat.ms.bingnews","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"News","description":"Removes the Microsoft.BingNews package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.BingNews"}],"actions":[{"type":"appx","name":"Microsoft.BingNews"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.bingweather","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Weather","description":"Removes the Microsoft.BingWeather package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.BingWeather"}],"actions":[{"type":"appx","name":"Microsoft.BingWeather"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.bingsearch","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Bing Search app","description":"Removes the Microsoft.BingSearch package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.BingSearch"}],"actions":[{"type":"appx","name":"Microsoft.BingSearch"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.getstarted","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Tips","description":"Removes the Microsoft.Getstarted package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.Getstarted"}],"actions":[{"type":"appx","name":"Microsoft.Getstarted"}],"sources":["https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features","https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"verified","notes":"Deprecated by Microsoft in November 2023."},
-  {"id":"bloat.ms.microsoftofficehub","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Microsoft 365 (Office hub)","description":"Removes the Microsoft.MicrosoftOfficeHub package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.MicrosoftOfficeHub"}],"actions":[{"type":"appx","name":"Microsoft.MicrosoftOfficeHub"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":"Launcher app; does not remove Office itself."},
+  {"id":"bloat.ms.microsoftofficehub","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Microsoft 365 Copilot (Office hub before)","description":"Removes the Microsoft.MicrosoftOfficeHub package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.MicrosoftOfficeHub"}],"actions":[{"type":"appx","name":"Microsoft.MicrosoftOfficeHub"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":"Launcher app; does not remove Office itself."},
   {"id":"bloat.ms.microsoftsolitairecollection","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Solitaire Collection","description":"Removes the Microsoft.MicrosoftSolitaireCollection package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.MicrosoftSolitaireCollection"}],"actions":[{"type":"appx","name":"Microsoft.MicrosoftSolitaireCollection"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.windowsfeedbackhub","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Feedback Hub","description":"Removes the Microsoft.WindowsFeedbackHub package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.WindowsFeedbackHub"}],"actions":[{"type":"appx","name":"Microsoft.WindowsFeedbackHub"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.zunevideo","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Movies & TV","description":"Removes the Microsoft.ZuneVideo package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.ZuneVideo"}],"actions":[{"type":"appx","name":"Microsoft.ZuneVideo"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
@@ -16010,7 +16213,7 @@ $script:FettleCatalogJson = @'
   {"id":"bloat.ms.m365companions","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Microsoft 365 companions","description":"Removes the Microsoft.M365Companions package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.M365Companions"}],"actions":[{"type":"appx","name":"Microsoft.M365Companions"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.pcmanager","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"PC Manager","description":"Removes the Microsoft.PCManager package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.PCManager"}],"actions":[{"type":"appx","name":"Microsoft.PCManager"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":"Usually installed on purpose, so left unchecked."},
   {"id":"bloat.ms.microsoftpcmanager","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"PC Manager (alt. ID)","description":"Removes the Microsoft.MicrosoftPCManager package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.MicrosoftPCManager"}],"actions":[{"type":"appx","name":"Microsoft.MicrosoftPCManager"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
-  {"id":"bloat.ms.surfacehub","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Surface Hub app","description":"Removes the Microsoft.SurfaceHub package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.SurfaceHub"}],"actions":[{"type":"appx","name":"Microsoft.SurfaceHub"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
+  {"id":"bloat.ms.surfacehub","category":"Debloat: Microsoft apps","group":"Consumer & promotional","name":"Surface app","description":"Removes the Microsoft.SurfaceHub package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.SurfaceHub"}],"actions":[{"type":"appx","name":"Microsoft.SurfaceHub"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":"The app for Surface devices (firmware, battery and accessory settings), although its package is named after the Surface Hub. Keep it on a Surface PC."},
   {"id":"bloat.ms.windowscommunicationsapps","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Mail and Calendar","description":"Removes the microsoft.windowscommunicationsapps package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":["dataloss"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"microsoft.windowscommunicationsapps"}],"actions":[{"type":"appx","name":"microsoft.windowscommunicationsapps"}],"sources":["https://support.microsoft.com/office/dba65c49-648d-4d76-9f88-b7bc22a2cc3d","https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"verified","notes":"Support ended December 31, 2024. With IMAP or POP accounts, mail, calendar and contacts may exist only on this PC: export them first."},
   {"id":"bloat.ms.people","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"People","description":"Removes the Microsoft.People package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.People"}],"actions":[{"type":"appx","name":"Microsoft.People"}],"sources":["https://support.microsoft.com/office/dba65c49-648d-4d76-9f88-b7bc22a2cc3d","https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"verified","notes":"Support ended December 31, 2024, with Mail and Calendar."},
   {"id":"bloat.ms.skypeapp","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Skype","description":"Removes the Microsoft.SkypeApp package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.SkypeApp"}],"actions":[{"type":"appx","name":"Microsoft.SkypeApp"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
@@ -16026,7 +16229,7 @@ $script:FettleCatalogJson = @'
   {"id":"bloat.ms.messaging","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Messaging","description":"Removes the Microsoft.Messaging package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.Messaging"}],"actions":[{"type":"appx","name":"Microsoft.Messaging"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.oneconnect","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Mobile Plans","description":"Removes the Microsoft.OneConnect package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.OneConnect"}],"actions":[{"type":"appx","name":"Microsoft.OneConnect"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.wallet","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Wallet","description":"Removes the Microsoft.Wallet package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.Wallet"}],"actions":[{"type":"appx","name":"Microsoft.Wallet"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
-  {"id":"bloat.ms.windows.devhome","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Dev Home","description":"Removes the Microsoft.Windows.DevHome package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.Windows.DevHome"}],"actions":[{"type":"appx","name":"Microsoft.Windows.DevHome"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
+  {"id":"bloat.ms.windows.devhome","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Windows Advanced Settings (Dev Home before)","description":"Removes the Microsoft.Windows.DevHome package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.Windows.DevHome"}],"actions":[{"type":"appx","name":"Microsoft.Windows.DevHome"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage","https://learn.microsoft.com/en-us/windows/advanced-settings/"],"evidence":"community","notes":"Dev Home was retired in 2025, and the Store now delivers Windows Advanced Settings under the same package name. It provides parts of Settings > System > Advanced, such as version control details in File Explorer, so Fettle no longer selects it by itself."},
   {"id":"bloat.ms.mcii.windowssubsystemforandroid","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"Windows Subsystem for Android","description":"Removes the MicrosoftCorporationII.WindowsSubsystemForAndroid package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":["irreversible","dataloss"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"MicrosoftCorporationII.WindowsSubsystemForAndroid"}],"actions":[{"type":"appx","name":"MicrosoftCorporationII.WindowsSubsystemForAndroid"}],"sources":["https://learn.microsoft.com/en-us/windows/android/wsa/","https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"verified","notes":"Not available in the Microsoft Store since March 5, 2025. No longer offered in the Microsoft Store, so it cannot be reinstalled after removal. Removing it deletes installed Android apps and their data."},
   {"id":"bloat.ms.bingfinance","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"MSN Money","description":"Removes the Microsoft.BingFinance package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.BingFinance"}],"actions":[{"type":"appx","name":"Microsoft.BingFinance"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
   {"id":"bloat.ms.bingsports","category":"Debloat: Microsoft apps","group":"Retired or deprecated","name":"MSN Sports","description":"Removes the Microsoft.BingSports package. Scope (current user, all users, also deprovision for new users) comes from the run options.","kind":"remove","risk":"low","default":true,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.BingSports"}],"actions":[{"type":"appx","name":"Microsoft.BingSports"}],"sources":["https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage","https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage"],"evidence":"community","notes":null},
@@ -16130,7 +16333,7 @@ $script:FettleCatalogJson = @'
   {"id":"bloat.oem.ad2f1837.hpconnectedmusic","category":"Debloat: Third-party & OEM","group":"OEM apps: HP","name":"HP Connected Music","description":"HP preinstalled Store app AD2F1837.HPConnectedMusic. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"AD2F1837.HPConnectedMusic"}],"actions":[{"type":"appx","name":"AD2F1837.HPConnectedMusic"}],"sources":[],"evidence":"community","notes":null},
   {"id":"bloat.oem.ad2f1837.hpconnectedphotopoweredbysnapfish","category":"Debloat: Third-party & OEM","group":"OEM apps: HP","name":"HP Connected Photo","description":"HP preinstalled Store app AD2F1837.HPConnectedPhotopoweredbySnapfish. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"AD2F1837.HPConnectedPhotopoweredbySnapfish"}],"actions":[{"type":"appx","name":"AD2F1837.HPConnectedPhotopoweredbySnapfish"}],"sources":[],"evidence":"community","notes":null},
   {"id":"bloat.oem.ad2f1837.hpfileviewer","category":"Debloat: Third-party & OEM","group":"OEM apps: HP","name":"HP File Viewer","description":"HP preinstalled Store app AD2F1837.HPFileViewer. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"AD2F1837.HPFileViewer"}],"actions":[{"type":"appx","name":"AD2F1837.HPFileViewer"}],"sources":[],"evidence":"community","notes":null},
-  {"id":"bloat.oem.ad2f1837.hpprintercontrol","category":"Debloat: Third-party & OEM","group":"OEM apps: HP","name":"HP Printer Control","description":"HP preinstalled Store app AD2F1837.HPPrinterControl. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"AD2F1837.HPPrinterControl"}],"actions":[{"type":"appx","name":"AD2F1837.HPPrinterControl"}],"sources":[],"evidence":"community","notes":null},
+  {"id":"bloat.oem.ad2f1837.hpprintercontrol","category":"Debloat: Third-party & OEM","group":"OEM apps: HP","name":"HP Smart (package HPPrinterControl)","description":"HP preinstalled Store app AD2F1837.HPPrinterControl. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"AD2F1837.HPPrinterControl"}],"actions":[{"type":"appx","name":"AD2F1837.HPPrinterControl"}],"sources":[],"evidence":"community","notes":null},
   {"id":"bloat.oem.e046963f.lenovocompanion","category":"Debloat: Third-party & OEM","group":"OEM apps: Lenovo","name":"Lenovo Vantage","description":"Lenovo preinstalled Store app E046963F.LenovoCompanion. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"E046963F.LenovoCompanion"}],"actions":[{"type":"appx","name":"E046963F.LenovoCompanion"}],"sources":["https://support.lenovo.com/us/en/solutions/ht505081"],"evidence":"community","notes":null},
   {"id":"bloat.oem.lenovocompanylimited.lenovovantageservice","category":"Debloat: Third-party & OEM","group":"OEM apps: Lenovo","name":"Lenovo Vantage Service","description":"Lenovo preinstalled Store app LenovoCompanyLimited.LenovoVantageService. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"LenovoCompanyLimited.LenovoVantageService"}],"actions":[{"type":"appx","name":"LenovoCompanyLimited.LenovoVantageService"}],"sources":["https://download.lenovo.com/pccbbs/thinkvantage_en/lenovo_commercial_vantage.pdf"],"evidence":"community","notes":null},
   {"id":"bloat.oem.e0469640.smartappearance","category":"Debloat: Third-party & OEM","group":"OEM apps: Lenovo","name":"Lenovo Smart Appearance","description":"Lenovo preinstalled Store app E0469640.SmartAppearance. Some OEM utilities control fan curves, battery charge limits or hotkeys; check before removing.","kind":"remove","risk":"moderate","default":false,"admin":false,"perf":"space","flags":[],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"E0469640.SmartAppearance"}],"actions":[{"type":"appx","name":"E0469640.SmartAppearance"}],"sources":["https://download.lenovo.com/pccbbs/pubs/yoga7_14_16/html/html_en/explore_viewing_experience.html"],"evidence":"community","notes":null},
@@ -16209,8 +16412,8 @@ $script:FettleCatalogJson = @'
   {"id":"ads.adid","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Turn off advertising ID","description":"AdvertisingInfo Enabled = 0 for the current user and new users.","kind":"configure","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo","name":"Enabled","kind":"DWord","value":0,"defaultUser":true}],"sources":["https://support.microsoft.com/en-us/windows/privacy/general-privacy-settings-in-windows","https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services#181-general"],"evidence":"community","notes":null},
   {"id":"ads.tailored","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Turn off tailored experiences","description":"TailoredExperiencesWithDiagnosticDataEnabled = 0.","kind":"configure","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy","name":"TailoredExperiencesWithDiagnosticDataEnabled","kind":"DWord","value":0,"defaultUser":true}],"sources":["https://support.microsoft.com/en-us/windows/privacy/diagnostics-feedback-and-privacy-in-windows","https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services#1816-feedback--diagnostics"],"evidence":"community","notes":null},
   {"id":"ads.activityfeed","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Stop publishing activity history (policy)","description":"System policy PublishUserActivities = 0 and UploadUserActivities = 0.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System","name":"PublishUserActivities","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System","name":"UploadUserActivities","kind":"DWord","value":0,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy#publishuseractivities","https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services#1822-activity-history"],"evidence":"community","notes":null},
-  {"id":"ads.feedback","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Never ask for feedback","description":"Siuf\\Rules NumberOfSIUFInPeriod = 0.","kind":"configure","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKCU\\Software\\Microsoft\\Siuf\\Rules","name":"NumberOfSIUFInPeriod","kind":"DWord","value":0,"defaultUser":true}],"sources":["https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services#1816-feedback--diagnostics","https://support.microsoft.com/en-us/windows/privacy/diagnostics-feedback-and-privacy-in-windows"],"evidence":"community","notes":null},
-  {"id":"ads.telemetry.required","category":"Debloat: Ads, AI & telemetry","group":"Telemetry","name":"Set diagnostic data to Required (policy)","description":"AllowTelemetry = 1. Windows 11 maps this to \"Send required diagnostic data\". The off setting (0) is only supported on Enterprise, Education and Server, so Fettle does not offer it elsewhere.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection","name":"AllowTelemetry","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/windows/privacy/changes-to-windows-diagnostic-data-collection"],"evidence":"verified","notes":null},
+  {"id":"ads.feedback","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Never ask for feedback","description":"Siuf\\Rules NumberOfSIUFInPeriod = 0 and PeriodInNanoSeconds = 0, the two values Microsoft documents for Never.","kind":"configure","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKCU\\Software\\Microsoft\\Siuf\\Rules","name":"NumberOfSIUFInPeriod","kind":"DWord","value":0,"defaultUser":true},{"type":"regvalue","path":"HKCU\\Software\\Microsoft\\Siuf\\Rules","name":"PeriodInNanoSeconds","kind":"DWord","value":0,"defaultUser":true}],"sources":["https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services#1816-feedback--diagnostics","https://support.microsoft.com/en-us/windows/privacy/diagnostics-feedback-and-privacy-in-windows"],"evidence":"community","notes":null},
+  {"id":"ads.telemetry.required","category":"Debloat: Ads, AI & telemetry","group":"Telemetry","name":"Set diagnostic data to Required (policy)","description":"AllowTelemetry = 1. Windows 11 maps this to \"Send required diagnostic data\". The off setting (0) is only supported on Enterprise, Education and Server, so Fettle does not offer it elsewhere. A PC where it is off already is left as it is.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection","name":"AllowTelemetry","kind":"DWord","value":1,"defaultUser":false,"stricter":[0]}],"sources":["https://learn.microsoft.com/windows/privacy/changes-to-windows-diagnostic-data-collection"],"evidence":"verified","notes":null},
   {"id":"ads.diagtrack","category":"Debloat: Ads, AI & telemetry","group":"Telemetry","name":"Disable Connected User Experiences and Telemetry service","description":"Stops DiagTrack and sets it to Disabled. Microsoft's VDI optimization tool disables it. Features that rely on diagnostic data (Windows Update for Business reports, some Intune and Autopatch reporting) stop receiving it.","kind":"configure","risk":"moderate","default":false,"admin":true,"perf":"reduces-background","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"service","name":"DiagTrack"}],"actions":[{"type":"service","name":"DiagTrack","startup":"Disabled","stop":true}],"sources":["https://support.microsoft.com/help/3068708"],"evidence":"community","notes":"Windows 7 SP1 and 8.1 got the same service, there called the Diagnostics Tracking Service, with update KB3068708."},
   {"id":"ads.ceiptasks","category":"Debloat: Ads, AI & telemetry","group":"Telemetry","name":"Disable CEIP and compatibility telemetry tasks","description":"Microsoft Compatibility Appraiser, Consolidator, UsbCeip, Autochk Proxy (uploads autochk SQM data) and the Disk Diagnostic data collector, where present. All are listed, with those descriptions, in Microsoft's VDI optimization tool.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"reduces-background","flags":[],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"task","path":"\\Microsoft\\Windows\\Application Experience\\","name":"Microsoft Compatibility Appraiser","action":"disable"},{"type":"task","path":"\\Microsoft\\Windows\\Application Experience\\","name":"Microsoft Compatibility Appraiser Exp","action":"disable"},{"type":"task","path":"\\Microsoft\\Windows\\Customer Experience Improvement Program\\","name":"Consolidator","action":"disable"},{"type":"task","path":"\\Microsoft\\Windows\\Customer Experience Improvement Program\\","name":"UsbCeip","action":"disable"},{"type":"task","path":"\\Microsoft\\Windows\\Autochk\\","name":"Proxy","action":"disable"},{"type":"task","path":"\\Microsoft\\Windows\\DiskDiagnostic\\","name":"Microsoft-Windows-DiskDiagnosticDataCollector","action":"disable"}],"sources":["https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remote-desktop-services-vdi-optimize-configuration#scheduled-tasks","https://learn.microsoft.com/en-us/troubleshoot/windows-client/setup-upgrade-and-drivers/use-windows-setup-compatibility-scan-logs-to-identify-blocking-issues","https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds_vdi-recommendations-1909#scheduled-tasks"],"evidence":"community","notes":null},
   {"id":"exp.rdpcache","category":"Privacy: Explorer & shell","group":"Session data","name":"Remote Desktop bitmap cache","description":"Cached screen tiles from RDP sessions (*.bmc, *.bin). They can be reassembled into images of remote screens, which is why examiners collect them.","kind":"privacy","risk":"low","default":false,"admin":false,"perf":"space","flags":["privacy","forensic"],"attack":["T1070.007","T1070.004"],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"files","path":"%LOCALAPPDATA%\\Microsoft\\Terminal Server Client\\Cache","patterns":["*.bmc","*.bin"],"recurse":false,"removeDirs":false,"removeSelf":false,"age":null,"keep":[],"exclude":[],"allUsers":false,"allowProtectedRoot":false,"allowSystemPath":false}],"sources":["https://attack.mitre.org/techniques/T1070/007/"],"evidence":"community","notes":"The cache only exists when \"Persistent bitmap caching\" is on in the Remote Desktop client (the default). mstsc /public disables it per session."},
@@ -16263,10 +16466,10 @@ $script:FettleCatalogJson = @'
   {"id":"ads.paintai","category":"Debloat: Ads, AI & telemetry","group":"AI & widgets","name":"Turn off Paint AI features (policy)","description":"DisableCocreator, DisableGenerativeFill and DisableImageCreator = 1.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":22621,"max":null},"editions":["Professional","Enterprise","Education","IoTEnterprise"],"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.Paint"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint","name":"DisableCocreator","kind":"DWord","value":1,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint","name":"DisableGenerativeFill","kind":"DWord","value":1,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint","name":"DisableImageCreator","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai"],"evidence":"verified","notes":null},
   {"id":"ads.notepadai","category":"Debloat: Ads, AI & telemetry","group":"AI & widgets","name":"Turn off Notepad AI features (policy)","description":"The DisableAIFeaturesInNotepad policy (machine-wide; Windows 11 22H2 and Notepad 11.2503.16.0 or later), written as DisableAIFeatures = 1.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":22621,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"appx","name":"Microsoft.WindowsNotepad"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\WindowsNotepad","name":"DisableAIFeatures","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/manage-notepad"],"evidence":"inference","notes":"Microsoft names the policy but not its registry value; the value name comes from the Notepad ADMX as used by Win11Debloat."},
   {"id":"ads.settingsagent","category":"Debloat: Ads, AI & telemetry","group":"AI & widgets","name":"Turn off the Settings agent (policy)","description":"DisableSettingsAgent = 1: no agentic search in Settings. Enterprise, Education and IoT Enterprise only.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":26100,"max":null},"editions":["Enterprise","Education","IoTEnterprise"],"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI","name":"DisableSettingsAgent","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai"],"evidence":"verified","notes":"The feature ships only on Copilot+ PCs. Windows has no documented way for a script to tell a Copilot+ PC apart, so Fettle shows this item on every matching edition and build; elsewhere the policy is harmless and does nothing."},
-  {"id":"ads.edge.ai","category":"Debloat: Ads, AI & telemetry","group":"Microsoft Edge","name":"Turn off Copilot and AI features in Edge (policy)","description":"Sidebar, Copilot page context, the Microsoft 365 Copilot chat icon, AI history search, inline compose, Copilot on the new tab page, and the on-device AI model (GenAILocalFoundationalModelSettings = 1).","kind":"configure","risk":"low","default":false,"admin":true,"perf":"reduces-background","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe"},{"type":"path","path":"%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"HubsSidebarEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"CopilotPageContext","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"EdgeEntraCopilotPageContext","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"Microsoft365CopilotChatIconEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"EdgeHistoryAISearchEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ComposeInlineEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"NewTabPageBingChatEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"GenAILocalFoundationalModelSettings","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies"],"evidence":"verified","notes":"Any Edge policy makes Edge report that it is managed by your organization (edge://management) and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Edge\" to keep it. CopilotCDPPageContext, which some debloaters set, is obsolete and is not written."},
-  {"id":"ads.edge.ads","category":"Debloat: Ads, AI & telemetry","group":"Microsoft Edge","name":"Turn off Edge ads, shopping and recommendations (policy)","description":"New tab page news and sponsored tiles, the shopping assistant, recommendations and feedback prompts, Rewards, spotlight experiences, the Acrobat subscription button, tab services, web-service error pages, and the first-run experience.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe"},{"type":"path","path":"%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"NewTabPageContentEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"NewTabPageHideDefaultTopSites","kind":"DWord","value":1,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"EdgeShoppingAssistantEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ShowRecommendationsEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"UserFeedbackAllowed","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ShowMicrosoftRewards","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"SpotlightExperiencesAndRecommendationsEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ShowAcrobatSubscriptionButton","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"TabServicesEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"AlternateErrorPagesEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"HideFirstRunExperience","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies"],"evidence":"verified","notes":"Any Edge policy makes Edge report that it is managed by your organization (edge://management) and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Edge\" to keep it. WalletDonationEnabled is deprecated and is not written."},
+  {"id":"ads.edge.ai","category":"Debloat: Ads, AI & telemetry","group":"Microsoft Edge","name":"Turn off Copilot and AI features in Edge (policy)","description":"Sidebar, Copilot page context, the Microsoft 365 Copilot chat icon, AI history search, inline compose, Copilot on the new tab page, and the on-device AI model (GenAILocalFoundationalModelSettings = 1). In an Edge profile signed in with a personal Microsoft account, Edge applies only the last of these and ignores the rest.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"reduces-background","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe"},{"type":"path","path":"%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"HubsSidebarEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"CopilotPageContext","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"EdgeEntraCopilotPageContext","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"Microsoft365CopilotChatIconEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"EdgeHistoryAISearchEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ComposeInlineEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"NewTabPageBingChatEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"GenAILocalFoundationalModelSettings","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies"],"evidence":"verified","notes":"Any Edge policy makes Edge report that it is managed by your organization (edge://management) and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Edge\" to keep it. CopilotCDPPageContext, which some debloaters set, is obsolete and is not written."},
+  {"id":"ads.edge.ads","category":"Debloat: Ads, AI & telemetry","group":"Microsoft Edge","name":"Turn off Edge ads, shopping and recommendations (policy)","description":"New tab page news and sponsored tiles, the shopping assistant, recommendations and feedback prompts, Rewards, spotlight experiences, the Acrobat subscription button, tab services, web-service error pages, and the first-run experience. In an Edge profile signed in with a personal Microsoft account, Edge applies only those on feedback, spotlight experiences and the first-run experience and ignores the rest.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe"},{"type":"path","path":"%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"NewTabPageContentEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"NewTabPageHideDefaultTopSites","kind":"DWord","value":1,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"EdgeShoppingAssistantEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ShowRecommendationsEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"UserFeedbackAllowed","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ShowMicrosoftRewards","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"SpotlightExperiencesAndRecommendationsEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"ShowAcrobatSubscriptionButton","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"TabServicesEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"AlternateErrorPagesEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"HideFirstRunExperience","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies"],"evidence":"verified","notes":"Any Edge policy makes Edge report that it is managed by your organization (edge://management) and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Edge\" to keep it. WalletDonationEnabled is deprecated and is not written."},
   {"id":"ads.edge.background","category":"Debloat: Ads, AI & telemetry","group":"Microsoft Edge","name":"Stop Edge running in the background (policy)","description":"StartupBoostEnabled = 0 and BackgroundModeEnabled = 0. Edge no longer preloads at sign-in or keeps running after its last window closes; it starts a little slower.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"reduces-background","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe"},{"type":"path","path":"%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"StartupBoostEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"BackgroundModeEnabled","kind":"DWord","value":0,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies"],"evidence":"verified","notes":"Any Edge policy makes Edge report that it is managed by your organization (edge://management) and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Edge\" to keep it."},
-  {"id":"ads.edge.telemetry","category":"Debloat: Ads, AI & telemetry","group":"Microsoft Edge","name":"Limit Edge diagnostic and personalization data (policy)","description":"PersonalizationReportingEnabled = 0 and DiagnosticData = 1 (required data only). Microsoft also allows 0 (off, which it labels not recommended); Fettle matches the Windows diagnostic level instead.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe"},{"type":"path","path":"%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"PersonalizationReportingEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"DiagnosticData","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies","https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/diagnosticdata"],"evidence":"verified","notes":"Any Edge policy makes Edge report that it is managed by your organization (edge://management) and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Edge\" to keep it."},
+  {"id":"ads.edge.telemetry","category":"Debloat: Ads, AI & telemetry","group":"Microsoft Edge","name":"Limit Edge diagnostic and personalization data (policy)","description":"PersonalizationReportingEnabled = 0 and DiagnosticData = 1 (required data only). Microsoft also allows 0 (off, which it labels not recommended); Fettle matches the Windows diagnostic level instead, and leaves 0 as it is.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES(X86)%\\Microsoft\\Edge\\Application\\msedge.exe"},{"type":"path","path":"%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"PersonalizationReportingEnabled","kind":"DWord","value":0,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge","name":"DiagnosticData","kind":"DWord","value":1,"defaultUser":false,"stricter":[0]}],"sources":["https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies","https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/diagnosticdata"],"evidence":"verified","notes":"Any Edge policy makes Edge report that it is managed by your organization (edge://management) and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Edge\" to keep it."},
   {"id":"ads.chrome.ai","category":"Debloat: Ads, AI & telemetry","group":"Google Chrome","name":"Remove Chrome's on-device AI model and stop re-downloads (policy)","description":"GenAILocalFoundationalModelSettings = 1 (Chrome 124 and later): the model \"will not be downloaded, and the existing model (if already downloaded) will be deleted\". This is the reliable way to reclaim the several gigabytes the model can use; deleting its folder only triggers a fresh download.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"space","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%LOCALAPPDATA%\\Google\\Chrome\\User Data"}],"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Google\\Chrome","name":"GenAILocalFoundationalModelSettings","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://chromeenterprise.google/policies/#GenAILocalFoundationalModelSettings","https://support.google.com/chrome/answer/16961953?hl=en"],"evidence":"verified","notes":"Chrome shows that it is managed by your organization once any policy is set, and turns off its automatic Secure DNS (DNS-over-HTTPS); add \"Keep Secure DNS on in Chrome\" to keep it."},
   {"id":"ads.oemautoapps","category":"Debloat: Ads, AI & telemetry","group":"Suggestions & sponsored apps","name":"Stop downloading device manufacturer apps and metadata (policy)","description":"Enables \"Prevent device metadata retrieval from the Internet\" (PreventDeviceMetadataFromNetwork = 1), so connecting hardware no longer pulls manufacturer apps and metadata from Windows Update.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"reduces-background","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata","name":"PreventDeviceMetadataFromNetwork","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"],"evidence":"verified","notes":null},
   {"id":"ads.deliveryopt","category":"Debloat: Ads, AI & telemetry","group":"Telemetry","name":"Stop sharing updates with other PCs (Delivery Optimization)","description":"Download Mode policy = 0 (HTTP only): updates still download, but nothing is uploaded to or fetched from peers. The Windows default is 1 (LAN peers). Bypass (100) is deprecated on Windows 11 and is never used.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"reduces-background","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization","name":"DODownloadMode","kind":"DWord","value":0,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference","https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"],"evidence":"verified","notes":null},
@@ -16282,7 +16485,7 @@ $script:FettleCatalogJson = @'
   {"id":"ads.cloudclipboard","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Stop syncing the clipboard across devices (policy)","description":"AllowCrossDeviceClipboard = 0: clipboard history stays on this PC instead of syncing through your Microsoft account. Pro, Enterprise and Education; Windows 10 1809 and later.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":17763,"max":null},"editions":["Professional","Enterprise","Education","IoTEnterprise"],"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System","name":"AllowCrossDeviceClipboard","kind":"DWord","value":0,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy"],"evidence":"verified","notes":null},
   {"id":"ads.settingsync","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Stop syncing Windows settings to your Microsoft account (policy)","description":"SettingSync DisableSettingSync = 2 and DisableSettingSyncUserOverride = 1: settings are not synced and users cannot turn sync back on, as Microsoft's connection guide describes.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy"],"attack":[],"os":{"min":10240,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\SettingSync","name":"DisableSettingSync","kind":"DWord","value":2,"defaultUser":false},{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\SettingSync","name":"DisableSettingSyncUserOverride","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"],"evidence":"verified","notes":null},
   {"id":"ads.backgroundapps","category":"Debloat: Ads, AI & telemetry","group":"Privacy","name":"Stop Store apps running in the background (policy)","description":"AppPrivacy LetAppsRunInBackground = 2 (force deny). Microsoft warns that some apps, including Cortana and Search, might not function as expected. Windows 10 1703 and later.","kind":"configure","risk":"moderate","default":false,"admin":true,"perf":"reduces-background","flags":["policy"],"attack":[],"os":{"min":15063,"max":null},"editions":null,"closeApps":[],"services":[],"detect":null,"actions":[{"type":"regvalue","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy","name":"LetAppsRunInBackground","kind":"DWord","value":2,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"],"evidence":"verified","notes":null},
-  {"id":"ads.office.diagdata","category":"Debloat: Ads, AI & telemetry","group":"Microsoft 365 Apps","name":"Send only required diagnostic data from Office (policy)","description":"sendtelemetry = 1 (Required) for the current user: Office sends only the minimum data Microsoft says it needs to keep Office secure and up to date. Microsoft 365 Apps version 1904 or later. Microsoft also allows 3 (Neither); Fettle matches the required level it uses for Windows and Edge.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy","per-user"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"regkey","path":"HKLM\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration"}],"actions":[{"type":"regvalue","path":"HKCU\\Software\\Policies\\Microsoft\\office\\common\\clienttelemetry","name":"sendtelemetry","kind":"DWord","value":1,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/microsoft-365-apps/privacy/manage-privacy-controls"],"evidence":"verified","notes":"Shown when Click-to-Run Office (Microsoft 365 Apps) is installed."},
+  {"id":"ads.office.diagdata","category":"Debloat: Ads, AI & telemetry","group":"Microsoft 365 Apps","name":"Send only required diagnostic data from Office (policy)","description":"sendtelemetry = 1 (Required) for the current user: Office sends only the minimum data Microsoft says it needs to keep Office secure and up to date. Microsoft 365 Apps version 1904 or later. Microsoft also allows 3 (Neither); Fettle matches the required level it uses for Windows and Edge, and leaves 3 as it is.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy","per-user"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"regkey","path":"HKLM\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration"}],"actions":[{"type":"regvalue","path":"HKCU\\Software\\Policies\\Microsoft\\office\\common\\clienttelemetry","name":"sendtelemetry","kind":"DWord","value":1,"defaultUser":false,"stricter":[3]}],"sources":["https://learn.microsoft.com/en-us/microsoft-365-apps/privacy/manage-privacy-controls"],"evidence":"verified","notes":"Shown when Click-to-Run Office (Microsoft 365 Apps) is installed."},
   {"id":"ads.office.connected","category":"Debloat: Ads, AI & telemetry","group":"Microsoft 365 Apps","name":"Turn off optional connected experiences in Office (policy)","description":"controllerconnectedservicesenabled = 2 for the current user: Office stops offering the cloud features Microsoft classes as optional connected experiences. Required services keep working. Microsoft 365 Apps version 1904 or later.","kind":"configure","risk":"low","default":false,"admin":true,"perf":"none","flags":["policy","per-user"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"regkey","path":"HKLM\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration"}],"actions":[{"type":"regvalue","path":"HKCU\\Software\\Policies\\Microsoft\\office\\16.0\\common\\privacy","name":"controllerconnectedservicesenabled","kind":"DWord","value":2,"defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/microsoft-365-apps/privacy/manage-privacy-controls"],"evidence":"verified","notes":"Shown when Click-to-Run Office (Microsoft 365 Apps) is installed."},
   {"id":"ads.pwshtelemetry","category":"Debloat: Ads, AI & telemetry","group":"Developer tools","name":"Opt out of PowerShell 7 telemetry","description":"Sets the user environment variable POWERSHELL_TELEMETRY_OPTOUT = 1. PowerShell reads it only when it starts, so it applies to PowerShell sessions started after you sign out and back in.","kind":"configure","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user","signout"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES%\\PowerShell\\7\\pwsh.exe"},{"type":"path","path":"%PROGRAMFILES%\\PowerShell\\7-preview\\pwsh.exe"},{"type":"path","path":"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\pwsh.exe"}],"actions":[{"type":"regvalue","path":"HKCU\\Environment","name":"POWERSHELL_TELEMETRY_OPTOUT","kind":"String","value":"1","defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_telemetry"],"evidence":"verified","notes":"PowerShell 7.6.2 and later also honor the Windows optional diagnostic data setting."},
   {"id":"ads.dotnettelemetry","category":"Debloat: Ads, AI & telemetry","group":"Developer tools","name":"Opt out of .NET SDK telemetry","description":"Sets the user environment variable DOTNET_CLI_TELEMETRY_OPTOUT = 1, so the dotnet command line stops sending usage data. Applies to commands started after you sign out and back in.","kind":"configure","risk":"low","default":false,"admin":false,"perf":"none","flags":["per-user","signout"],"attack":[],"os":{"min":7601,"max":null},"editions":null,"closeApps":[],"services":[],"detect":[{"type":"path","path":"%PROGRAMFILES%\\dotnet\\sdk"}],"actions":[{"type":"regvalue","path":"HKCU\\Environment","name":"DOTNET_CLI_TELEMETRY_OPTOUT","kind":"String","value":"1","defaultUser":false}],"sources":["https://learn.microsoft.com/en-us/dotnet/core/tools/telemetry"],"evidence":"verified","notes":"Shown only when a .NET SDK is installed; the runtime alone sends no CLI telemetry."},
@@ -16935,7 +17138,8 @@ $script:FettleTestCorpusJson = @'
   {"id":"scriptblock-text","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging","name":"EnableScriptBlockLogging","kind":"String","value":"1","expect":"powershell-logging"},
   {"id":"scriptblock-kind-number","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging","name":"EnableScriptBlockLogging","kind":"4","value":"00","expect":"powershell-logging"},
   {"id":"asr-double-zero","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules","name":"{56a863a9-875e-4185-98a7-b882c64b5ce5}","kind":"String","value":"00","expect":"asr-off"},
-  {"id":"asr-audit","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules","name":"{56a863a9-875e-4185-98a7-b882c64b5ce5}","kind":"String","value":"2","expect":null}
+  {"id":"asr-audit","path":"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules","name":"{56a863a9-875e-4185-98a7-b882c64b5ce5}","kind":"String","value":"2","expect":null},
+  {"id":"enterprise-root","path":"HKLM\\SOFTWARE\\Microsoft\\EnterpriseCertificates\\Root\\Certificates\\AB","name":"Blob","kind":"Binary","value":"AA==","expect":"certificates"}
  ],
  "runFileCases": [
   {"id":"inside","recorded":"C:\\runs\\20261123-101500-run\\registry\\0001-ab.reg","folder":"C:\\runs\\20261123-101500-run","expect":"C:\\runs\\20261123-101500-run\\registry\\0001-ab.reg"},
@@ -17029,7 +17233,9 @@ $script:FettleTestCorpusJson = @'
   {"id":"report-without-new-fields","result":{"locked":1},"expect":"1 in use"},
   {"id":"registry","result":{"regKeys":2,"regValues":3,"changed":1},"expect":"2 keys/3 values; 1 changed"},
   {"id":"empty-holder-names-dropped","result":{"locked":1,"lockedBy":["","A (PID 1)"]},"expect":"1 in use by A (PID 1)"},
-  {"id":"holders-without-locked","result":{"lockedBy":["A (PID 1)"]},"expect":"nothing to do"}
+  {"id":"holders-without-locked","result":{"lockedBy":["A (PID 1)"]},"expect":"nothing to do"},
+  {"id":"error-only","result":{"errors":1},"expect":"1 error"},
+  {"id":"errors-with-reason","result":{"errors":2,"reason":"it stopped"},"expect":"it stopped"}
  ],
  "cliListCases": [
   {"id":"ids-array","values":["sys.temp.user","browser.*.cache"],"category":false,"expect":["sys.temp.user","browser.*.cache"]},
@@ -17330,7 +17536,7 @@ if ($SelfTest) {
     try { Invoke-FettleSelfTest | Out-Null }
     catch {
         $script:Fail++
-        $stopped = 'Self-test stopped early: {0}' -f $_.Exception.Message
+        $stopped = 'Self-test stopped early at line {0}: {1}' -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message
         $script:SelfTestLines.Add($stopped)
         $script:SelfTestLines.Add([string]$_.ScriptStackTrace)
         Write-Host $stopped -ForegroundColor Red
@@ -17414,7 +17620,15 @@ if ($Restore) {
 }
 
 # The window and -List check every feature item, so ask Windows for the features now and collect the answer later.
-if (-not ($Analyze -or $Run -or $ExportCatalog)) { Start-FettleFeatureQuery $ctx }
+# So does a run or dry run that selects one (1.13.2).
+$wantFeatures = -not ($Analyze -or $Run -or $ExportCatalog)
+if ($Analyze -or $Run) {
+    try {
+        $picks = Resolve-FettleSelection -Catalog $catalog -Preset $Preset -Category $Category -Include $Include -Exclude $Exclude -MaxRisk $MaxRisk
+        $wantFeatures = @($catalog.Items | Where-Object { $picks.Contains($_.id) -and @($_.actions | Where-Object { $_.type -eq 'feature' }).Count }).Count -gt 0
+    } catch { $wantFeatures = $false }
+}
+if ($wantFeatures) { Start-FettleFeatureQuery $ctx }
 
 # --- Dynamic items -----------------------------------------------------------------------------------
 foreach ($c in @('Startup apps')) { if (-not $catalog.Categories.Contains($c)) { $catalog.Categories.Add($c) } }

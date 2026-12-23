@@ -1780,6 +1780,8 @@ STATIC_MUTANTS = [
     # P5 (1.12.0): the two typed catches of 1.11.0 are back.
     ('two typed catches on one try', lambda t: _sub_once(t, 'catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $true }',
                                                          'catch [IO.FileNotFoundException] { return $true }\r\n    catch [IO.DirectoryNotFoundException] { return $true }'), 'P5:'),
+    # P6 (1.13.2): a search that follows the PC's culture.
+    ('a text search that follows the culture', lambda t: _sub_once(t, "$end = $l.IndexOf([char]'\"', 1)", "$end = $l.IndexOf('\"', 1)"), 'P6:'),
     # P2 (1.5.3): -Analyze starts no program; the 1.5.2 order of the WMI repository handler is back.
     ('WMI verify run before the analyze check', lambda t: _move_line(t, "    if ($Analyze) { Add-FettleMessage $Stats 'would run winmgmt",
                                                                     "    $text = ($v.StdOut + ' ' + $v.StdErr).Trim()\r\n"),
@@ -1879,9 +1881,9 @@ PS_LINT_MUTANTS = [
      '$script:FettleNeverClose must list explorer.exe'),
     ('never-close entry in mixed case', lambda t: _sub_once(t, "'windowsterminal.exe', 'wudfhost.exe')", "'WindowsTerminal.exe', 'wudfhost.exe')"),
      '$script:FettleNeverClose must be lower case'),
-    ('an overlap missing from the size list', lambda t: _sub_once(t, "'sys.temp.user|sys.temp.allusers', ", ''),
+    ('an overlap missing from the size list', lambda t: _sub_once(t, "@('sys.recyclebin.user|sys.recyclebin.all')", '@()'),
      '$script:FettleSizePartOf must list'),
-    ('a size overlap that is none', lambda t: _sub_once(t, "'exp.quickaccess|exp.jumplists')", "'exp.quickaccess|exp.jumplists', 'sys.wer|sys.temp.user')"),
+    ('a size overlap that is none', lambda t: _sub_once(t, "@('sys.recyclebin.user|sys.recyclebin.all')", "@('sys.recyclebin.user|sys.recyclebin.all', 'sys.temp.user|sys.temp.allusers')"),
      '$script:FettleSizePartOf must list'),
 ]
 

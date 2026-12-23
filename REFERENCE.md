@@ -1386,7 +1386,7 @@ The owner ran the self-test, a dry run of every item and `-BugReport` of 1.13.0 
 | Dry run of every item | 471 items in 17.6 s: 213 done, 258 skipped, none failed, none refused | 477 items in 13.7 s: 120 done, 2 partial, 355 skipped (161 for want of elevation), none failed, none refused |
 | Redaction | no account or computer name, SID, profile path or address left in the report | the same |
 
-**Counted twice.** The Windows 10 dry run gave 26.14 GB to free. `sys.recyclebin.all` holds what `sys.recyclebin.user` empties, 10.32 GB there, `sys.temp.allusers` what `sys.temp.user` cleans, and `exp.jumplists` the one file of `exp.quickaccess`. A real run was never wrong, because the second item finds the files gone; the sums of a dry run, of Measure space, of the sections and of the selection were. `$script:FettleSizePartOf` lists the three pairs, and `Get-FettleSizeSum` takes the part out of a sum that has the whole. The whole must be at least as large, and a `%TEMP%` that was moved out of the profile counts on its own. In `report.json` such an item has `countedIn`, the id of the other. The lint works out from the catalog which items reach the same files and compares that with the list. The same report now gives 14.72 GB. Community rules from `winapp2.ini` that clean what an item of the catalog cleans are still counted beside it.
+**Counted twice.** The Windows 10 dry run gave 26.14 GB to free. `sys.recyclebin.all` holds what `sys.recyclebin.user` empties, 10.32 GB there, `sys.temp.allusers` what `sys.temp.user` cleans, and `exp.jumplists` the one file of `exp.quickaccess`. A real run was never wrong, because the second item finds the files gone; the sums of a dry run, of Measure space, of the sections and of the selection were. `$script:FettleSizePartOf` lists the three pairs, and `Get-FettleSizeSum` takes the part out of a sum that has the whole. The whole must be at least as large, and a `%TEMP%` that was moved out of the profile counts on its own. In `report.json` such an item has `countedIn`, the id of the other. The lint works out from the catalog which items reach the same files and compares that with the list. The same report now gives 14.72 GB. Community rules from `winapp2.ini` that clean what an item of the catalog cleans were still counted beside it until 1.13.2.
 
 **Denied.** Both partial items on Windows 11 said "14 denied" and nothing else. `Add-FettleDenied` names the first three places.
 
@@ -1395,6 +1395,49 @@ The owner ran the self-test, a dry run of every item and `-BugReport` of 1.13.0 
 Not tested on these PCs yet: a real run, the window, and Windows 11 as administrator.
 
 **Results.** `lint_catalog.py`: 0 errors, 821/821 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 275/275. `-SelfTest`: 1689 passed on Windows Server 2022 and 2025 in both PowerShells, and 1186 on Linux. `e2e.ps1`: 80/80 on each.
+
+### 9.24 Fettle 1.13.2: a second pass, with every feature run for real
+
+The owner asked for another full pass once 1.13.1 was out: speed, security, anything forgotten, every feature and the reports. Two reviewers who had not seen the code read it, one the changes since 1.12.0, one the handlers, actions and a sample of the catalog against Microsoft's pages. Beside that, a map of every switch, button, action and handler against the tests showed that 12 switches, some 30 controls and 17 of the 24 handlers had only had dry runs. Four new parts of `dev/e2e.ps1` run them.
+
+**What the new tests found.**
+
+| Where | Before | Now |
+| --- | --- | --- |
+| Undo of `wu.reset` | Windows makes `catroot2` and the folders in `SoftwareDistribution` again as soon as its services run, so the undo always stopped at "exists again" | It stops the services, sets the new folders aside (`.fettle-<date>-<time>`), puts the old ones back and starts the services |
+| Totals | Files that a community rule and an item both clean were counted twice; so were files that two lines of one rule match, in the size of the rule itself | A dry run remembers which item counted each file last (`$Ctx.Counted`, about 3 microseconds a file). `report.json` has `inTotal` and `shared` per item in place of 1.13.1's `countedIn` |
+| Text searches | Under Thai settings PowerShell 7 ignores punctuation in `IndexOf('\\')`, so rules on registry keys did not find their key. Found by the test for Turkish | 39 searches name a character or an ordinal comparison; static rule P6 refuses new ones |
+
+**What the reviewers found**, each checked in the code or on the page it cites before it was changed.
+
+| Where | Before | Now |
+| --- | --- | --- |
+| Windows App SDK | `Microsoft.WinAppRuntime.DDLM.*`, `MicrosoftCorporationII.WinAppRuntime.Main.*` and `.Singleton` were listed as other installed apps, moderate risk; the owner's Windows 11 dry run has all four. Unpackaged apps need them [VERIFIED: https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/deployment-architecture] | Protected, like `Microsoft.WindowsAppRuntime*` |
+| Dev Home | The Store's title for `Microsoft.Windows.DevHome` is "Windows Advanced Settings", product 9N8MHTPHNGVV; the Debloat preset selected it | Renamed, with a note, and not selected by itself |
+| Edge | Since version 116 Edge does not apply certain policies to a profile signed in with a Microsoft account [VERIFIED: https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies]; each policy's page says which: 7 of the 8 in `ads.edge.ai` and 8 of the 11 in `ads.edge.ads` | Both descriptions say so |
+| Diagnostic data | `AllowTelemetry` and Edge's `DiagnosticData` 0, and Office's `sendtelemetry` 3, are stricter than what the items set, and were raised | An action can list `stricter` values, which count as already set |
+| Uninstallers | Exit code 0 counted as uninstalled. Many start a copy of themselves and end at once | The program's entry must be gone within 30 seconds; else the item is partial and says so |
+| Exit codes | 1 was accepted from `netsh wlan delete profile` and `sfc` | Only 0 |
+| Clipboard | A failure was only a message | An error |
+| Disk Cleanup | A handler whose key cannot be written to was passed over, and its item said done | That item fails, with the reason |
+| Reports | The reason for a partial result was in `report.json` only | In the details of the page, the file, the panel and `-RunReport` |
+| Lists of apps | Since 1.13.0 a removal edits the list Fettle keeps; Re-check used that list too | Re-check, and the next run after a removal, ask Windows |
+| Cancel | Community rules the check had not reached showed as for apps on this PC | They are not shown, and the status says why |
+| Old names | Run folders named 2569... until 1.12.0 sorted as newer than all since | Sorted by their real date |
+| Turkish | `-like` follows the PC's culture: `DISABLEANTISPYWARE` passed the rule for `DisableAntiSpyware` | `Test-FettleLike` |
+| Certificates | `HKLM\SOFTWARE\Microsoft\EnterpriseCertificates` had no rule | It has |
+| Profiles | Elevated, a `%TEMP%` or a `Path=` in Firefox's `profiles.ini` could lead into another account's profile, where that account may delete, so it passed as the user's | Another profile is never the user's |
+| Smaller ones | Provisioned packages were missing from a dry run's count; the BitLocker wipe took USB sticks; "Never ask for feedback" wrote one of its two values; the Surface app was called Surface Hub; a second `-RunReport` on an old run could fail without elevation | Fixed |
+
+**An app's settings hive.** Windows opens it by name. Elevated, its folder is now held open from the last check to the end of the edit, so it cannot be replaced by a link. What is left is the file itself, which the user can only replace with something the user may write.
+
+**Speed.** Folders a wildcard leads to are asked whether they hold anything before anything else is set up: 600 folders with 2 files took 1.2 to 1.8 seconds and now about 0.1, which is most of "Store app temporary data". The known fixes are looked up once per reason, not per item: 345 to 20 ms for the 355 skipped items of a real report. A run or dry run that selects an optional feature asks Windows for the list at the start, as the window does.
+
+**Corrected.** 9.22 said a link in place of `settings.json` is removed; elevated, Fettle stops and does not save, and only without elevation is it replaced. 9.23's 14.72 GB is what the same dry run gives when it is run again; a report made before keeps its own total.
+
+Not tested: Windows 11 as administrator; OneDrive, Wi-Fi and vendor apps; the wipes, DISM, SFC and component cleanup; `net.reset`, Winsock and TCP/IP, which would cut off the test machine.
+
+**Results.** `lint_catalog.py`: 0 errors, 824/824 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 276/276. `-SelfTest`: 1703 passed on Windows Server 2022 and 2025 in both PowerShells, and 1198 on Linux. `e2e.ps1`: 160/160 on each: 20 modes, 39 run and undo, 6 every low-risk item, 25 switches and rules, 29 resets and repairs, 8 removals, 15 window, 18 its controls.
 
 ## 10. Relevance: what Fettle shows on a given PC
 
@@ -1962,7 +2005,7 @@ Read the folder before you share it.
 | Consumer & promotional | Weather | `bloat.ms.bingweather` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Bing Search app | `bloat.ms.bingsearch` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | Tips | `bloat.ms.getstarted` | 10 and later | low | yes |  | frees space | verified |
-| Consumer & promotional | Microsoft 365 (Office hub) | `bloat.ms.microsoftofficehub` | 10 and later | low | yes |  | frees space | community |
+| Consumer & promotional | Microsoft 365 Copilot (Office hub before) | `bloat.ms.microsoftofficehub` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Solitaire Collection | `bloat.ms.microsoftsolitairecollection` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Feedback Hub | `bloat.ms.windowsfeedbackhub` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Movies & TV | `bloat.ms.zunevideo` | 10 and later | low | yes |  | frees space | community |
@@ -1977,7 +2020,7 @@ Read the folder before you share it.
 | Consumer & promotional | Microsoft 365 companions | `bloat.ms.m365companions` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | PC Manager | `bloat.ms.pcmanager` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | PC Manager (alt. ID) | `bloat.ms.microsoftpcmanager` | 10 and later | low |  |  | frees space | community |
-| Consumer & promotional | Surface Hub app | `bloat.ms.surfacehub` | 10 and later | low |  |  | frees space | community |
+| Consumer & promotional | Surface app | `bloat.ms.surfacehub` | 10 and later | low |  |  | frees space | community |
 | Retired or deprecated | Mail and Calendar (dataloss) | `bloat.ms.windowscommunicationsapps` | 10 and later | moderate |  |  | frees space | verified |
 | Retired or deprecated | People | `bloat.ms.people` | 10 and later | low |  |  | frees space | verified |
 | Retired or deprecated | Skype | `bloat.ms.skypeapp` | 10 and later | low | yes |  | frees space | community |
@@ -1993,7 +2036,7 @@ Read the folder before you share it.
 | Retired or deprecated | Messaging | `bloat.ms.messaging` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | Mobile Plans | `bloat.ms.oneconnect` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | Wallet | `bloat.ms.wallet` | 10 and later | low | yes |  | frees space | community |
-| Retired or deprecated | Dev Home | `bloat.ms.windows.devhome` | 10 and later | low | yes |  | frees space | community |
+| Retired or deprecated | Windows Advanced Settings (Dev Home before) | `bloat.ms.windows.devhome` | 10 and later | low |  |  | frees space | community |
 | Retired or deprecated | Windows Subsystem for Android (irreversible, dataloss) | `bloat.ms.mcii.windowssubsystemforandroid` | 10 and later | moderate |  |  | frees space | verified |
 | Retired or deprecated | MSN Money | `bloat.ms.bingfinance` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | MSN Sports | `bloat.ms.bingsports` | 10 and later | low | yes |  | frees space | community |
@@ -2102,7 +2145,7 @@ Read the folder before you share it.
 | OEM apps: HP | HP Connected Music | `bloat.oem.ad2f1837.hpconnectedmusic` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: HP | HP Connected Photo | `bloat.oem.ad2f1837.hpconnectedphotopoweredbysnapfish` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: HP | HP File Viewer | `bloat.oem.ad2f1837.hpfileviewer` | 10 and later | moderate |  |  | frees space | community |
-| OEM apps: HP | HP Printer Control | `bloat.oem.ad2f1837.hpprintercontrol` | 10 and later | moderate |  |  | frees space | community |
+| OEM apps: HP | HP Smart (package HPPrinterControl) | `bloat.oem.ad2f1837.hpprintercontrol` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: Lenovo | Lenovo Vantage | `bloat.oem.e046963f.lenovocompanion` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: Lenovo | Lenovo Vantage Service | `bloat.oem.lenovocompanylimited.lenovovantageservice` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: Lenovo | Lenovo Smart Appearance | `bloat.oem.e0469640.smartappearance` | 10 and later | moderate |  |  | frees space | community |

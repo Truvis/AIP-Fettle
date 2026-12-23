@@ -43,7 +43,11 @@ jobs:
           - { name: every mode, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part modes -Disposable' }
           - { name: run and undo, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part run -Disposable' }
           - { name: every low-risk item, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part broad -Disposable' }
+          - { name: switches and rules, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part options -Disposable' }
+          - { name: resets and repairs, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part system -Disposable' }
+          - { name: removals, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part removals -Disposable' }
           - { name: the window, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part window -Disposable' }
+          - { name: the window's controls, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part controls -Disposable' }
     name: ${{ matrix.test.name }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -55,10 +59,10 @@ jobs:
         shell: cmd
         run: ${{ matrix.test.run }}
       - name: keep the screenshots and the report page
-        if: always() && matrix.test.name == 'the window'
+        if: always() && startsWith(matrix.test.name, 'the window')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: window-${{ matrix.os }}
+          name: ${{ matrix.test.name == 'the window' && 'window' || 'controls' }}-${{ matrix.os }}
           path: |
             C:\fettle-e2e\*.png
             C:\fettle-e2e\*.html
