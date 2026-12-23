@@ -6149,8 +6149,12 @@ function Get-FettleRunRows($Report) {
         $twice = [int64]0; foreach ($s in $also) { $twice += [int64]$s.bytes }
         # Why an item failed or finished partly stands in its messages (1.13.2).
         $why = ''
-        if (@('failed', 'partial') -contains $status) { $why = (@(@($r.messages) | Where-Object { $_ -and [string]$_ -ne [string]$r.reason }) | Select-Object -First 3) -join ' | ' }
-        if ($why.Length -gt 600) { $why = $why.Substring(0, 600) + '...' }
+        if (@('failed', 'partial') -contains $status) {
+            $said = @(@($r.messages) | Where-Object { $_ -and [string]$_ -ne [string]$r.reason })
+            $why = @($said | Select-Object -First 6) -join ' | '
+            if ($why.Length -gt 1000) { $why = $why.Substring(0, 1000) + '...' }
+            if ($said.Count -gt 6) { $why += ' | {0} more in report.json' -f ($said.Count - 6) }
+        }
         $rows.Add([pscustomobject]@{
                 Id = [string]$r.id; Name = [string]$r.name; Category = [string]$r.category; Risk = [string]$r.risk; Status = $status
                 Bytes = [int64]$r.bytes; Space = $(if ([int64]$r.bytes) { Format-FettleBytes $r.bytes } else { '' })
@@ -14813,9 +14817,9 @@ function Invoke-FettleSelfTest {
             $twBy['x.y'].Detail -like "*; $(Format-FettleBytes 1GB) of it also in 'Name of a.b', so the total takes it once" -and $twBy['a.b'].Detail -notlike '*also in*') "its report gives each item's own size, says where else it is counted, and adds it up once ($twSum)"
     }
     # Why an item finished partly is in its row, on the page and in the file.
-    $wyRes = & $twMk 'w.y' 'T' 0; $wyRes.status = 'partial'; $wyRes.files = 0; $wyRes.errors = 1; $wyRes.messages = @('App X: uninstaller timed out', 'b', 'c', 'd')
+    $wyRes = & $twMk 'w.y' 'T' 0; $wyRes.status = 'partial'; $wyRes.files = 0; $wyRes.errors = 1; $wyRes.messages = @('App X: uninstaller timed out', 'b', 'c', 'd', 'e', 'f', 'g', 'h')
     $wyRow = @(Get-FettleRunRows ([pscustomobject]@{ items = @($wyRes) }))[0]
-    Assert-That ($wyRow.Detail -ceq '1 error: App X: uninstaller timed out | b | c') "a partial item says why ($($wyRow.Detail))"
+    Assert-That ($wyRow.Detail -ceq '1 error: App X: uninstaller timed out | b | c | d | e | f | 2 more in report.json') "a partial item says why ($($wyRow.Detail))"
     Assert-That ((Get-FettleInTotal ([pscustomobject]@{ bytes = 5 })) -eq 5) 'a report from an older version adds up what it says it freed'
     $twItems = @(foreach ($r in $twRes) { [pscustomobject]@{ id = $r.id; name = $r.name; category = 'S'; group = 'G'; risk = 'low'; admin = $false; applicable = $true; detected = 'present'; perf = 'space'; actions = @([pscustomobject]@{ type = 'files' }) } })
     $twSel = [System.Collections.Generic.HashSet[string]]::new([string[]]@('sys.recyclebin.all', 'a.b', 'x.y'), [StringComparer]::OrdinalIgnoreCase)
