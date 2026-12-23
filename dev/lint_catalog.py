@@ -944,6 +944,20 @@ def main():
         for c in cmd_allow:
             if c.split('|', 1)[0].lower() not in SYSTEM_TOOLS:
                 err(f'$script:FettleCommandAllow names {c.split("|", 1)[0]!r}, which is not in SYSTEM_TOOLS')
+    # 1.13.0: the services and features an item may switch off, and the places allowSystemPath reaches
+    for var, kind in (('FettleServiceAllow', 'service'), ('FettleFeatureAllow', 'feature')):
+        listed = ps_list(ps_text, var)
+        used = {a.get('name') for it in items for a in it['actions'] if a['type'] == kind}
+        if listed is None or set(listed) != used:
+            err(f'$script:{var} must list the {kind}s the catalog names, and no other: '
+                f'{sorted(used ^ set(listed or []))}')
+    places = ps_list(ps_text, 'FettleSystemPathAllow')
+    if places is None or {tuple(x.split('|')) for x in places} != set(ref.SYSTEM_PATH_ALLOW):
+        err('$script:FettleSystemPathAllow and fettle_ref.SYSTEM_PATH_ALLOW differ')
+    for tail, pat in ref.SYSTEM_PATH_ALLOW:
+        if not any(a.get('allowSystemPath') and a['path'].lower() == ('%windir%' + tail).lower()
+                   for it in items for a in it['actions'] if a['type'] == 'files'):
+            err(f'fettle_ref.SYSTEM_PATH_ALLOW has {tail}, which no catalog item cleans; remove it')
     sys_allow = ps_list(ps_text, 'FettleSystemValueAllow')
     if sys_allow is None or {tuple(v.lower().split('|', 1)) for v in sys_allow} != SYSTEM_VALUE_ALLOW:
         err('$script:FettleSystemValueAllow and SYSTEM_VALUE_ALLOW differ')

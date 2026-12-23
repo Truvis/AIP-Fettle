@@ -2,6 +2,30 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.13.0
+
+A second review of the whole script, and the first version tested on real Windows machines as administrator: every
+pull request now runs the self-test and end-to-end tests on Windows Server 2022 and 2025. No item was added or removed.
+
+**New: a report on every run.** Each run and dry run saves `report.html`, one page to keep, print or send, and
+`report.csv`, in its run folder. After a run the window says what it did: the space freed, and each item with its
+result, what it changed and the fix for a known problem. The new Run report button brings the newest one back, also
+after Fettle was closed, and `-RunReport` prints it on the command line.
+
+**Fixed.** Emptying the Recycle Bin and the certificate cache was reported as failed after both were emptied. A file
+unpacked into a temp folder a minute ago was deleted when it carried an old date; Fettle now keeps files made in the
+last day too. A folder whose name ends in a space or dots could make a cleanup go round for ever. Dates in
+log and folder names followed the PC's calendar and time format, such as the year 2569 under Thai settings. Undo lost
+a registry value of a type Windows has no name for. An item stopped by Cancel could say "failed". Bug reports left a SID
+in the names of Edge's and Google's updater tasks, and email addresses with letters such as ü. Restart as administrator
+now keeps what the command line had selected.
+
+**Security.** The services, Windows features and system folders an item may touch are short lists in the script, also
+for a catalog you load yourself. No item may write uninstall commands, certificates, the scheduled tasks' own store,
+service groups or the checksums of Fettle's journal. Elevated, Fettle no longer follows a `%TEMP%` that points to a
+folder only administrators can clean, opens web links through Explorer instead of starting the browser as administrator,
+and replaces its settings file instead of writing through whatever has its name. (REFERENCE.md 9.22)
+
 ## 1.12.0
 
 A review of the whole script, for speed, bugs and security. No item was added or removed. On the test PC a dry run
