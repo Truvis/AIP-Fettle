@@ -13756,8 +13756,8 @@ function Invoke-FettleSelfTest {
     # Junction on Windows (no privilege needed), symbolic link elsewhere. Returns $true when created.
     function New-TestDirLink([string]$Link, [string]$Target) {
         if ($onWindows) {
-            # The link itself says whether it was made: 5.1's Start-Process loses the exit code of a program this short.
-            Start-Process -FilePath (Join-Path (Join-Path $env:SystemRoot 'System32') 'cmd.exe') -ArgumentList ('/c mklink /J "{0}" "{1}"' -f $Link, $Target) -NoNewWindow -Wait
+            # Not Start-Process: with a program this short, 5.1 loses its exit code or throws that it has exited.
+            $null = & (Join-Path $env:SystemRoot 'System32\cmd.exe') /d /c ('mklink /J "{0}" "{1}"' -f $Link, $Target)
             $made = [IO.DirectoryInfo]::new($Link)
             return ($made.Exists -and [bool]($made.Attributes -band [IO.FileAttributes]::ReparsePoint))
         }
