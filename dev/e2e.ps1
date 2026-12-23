@@ -366,7 +366,8 @@ if ($Part -eq 'system') {
     $x = Invoke-Items 'wu.reset'
     Assert-E2e ($x.By['wu.reset'].status -eq 'done' -and -not [IO.File]::Exists((Join-Path $sd 'Download\fettle-e2e.txt')) -and (Get-Service cryptsvc).Status -eq 'Running') "Windows Update is reset, and its services run again ($(Format-Item $x.By['wu.reset']))"
     $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs)
-    Assert-E2e ([IO.File]::Exists((Join-Path $sd 'Download\fettle-e2e.txt'))) "undo puts the folders back (exit $($r.Code); $(($r.Text -split "`n" | Select-Object -Last 1)))"
+    $left = @(Get-ChildItem -LiteralPath $sd, (Join-Path $env:SystemRoot 'System32') -Directory -Filter '*.fettle-*' | ForEach-Object { $_.Name })
+    Assert-E2e ($r.Code -eq 0 -and [IO.File]::Exists((Join-Path $sd 'Download\fettle-e2e.txt')) -and (Get-Service cryptsvc).Status -eq 'Running') "undo puts every folder back, though Windows made new ones (exit $($r.Code); $(($r.Text -split "`n" | Select-Object -Last 1)); set aside: $($left -join ', '))"
 
     # --- saved credentials
     $null = & cmdkey.exe /generic:fettle-e2e /user:u /pass:p

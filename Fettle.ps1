@@ -6744,7 +6744,7 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
         $appFiles = Get-FettleAppFileAllowList $Ctx (Import-FettleCatalog -Json $script:FettleCatalogJson).Items
     }
     $ok = 0; $fail = 0
-    $mountedDefault = $false
+    $mountedDefault = $false; $updateServices = @()
     try {
         # Newest first, so a value changed twice in one run ends at the state it had before the run.
         for ($i = $entries.Count - 1; $i -ge 0; $i--) {
@@ -6792,14 +6792,22 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
                     'service' { Set-FettleServiceStart $Ctx $e.name ([int]$e.start) ([int]$e.delayed) }
                     'task' { Set-FettleTaskEnabled $e.path $e.name $true }
                     'move' {
-                        if ([IO.Directory]::Exists($e.from)) { throw "$($e.from) exists again; restore it manually from $($e.to)" }
-                        [IO.Directory]::Move($e.to, $e.from)
+                        if (-not [IO.Directory]::Exists($e.to)) { throw "$($e.to) is gone" }
+                        # Windows makes these folders again as soon as its services run, and keeps them open: until 1.13.2
+                        # that made every undo of this fail. The new one is renamed, as the reset did with the old one.
+                        if (-not $updateServices) { $updateServices = @(Stop-FettleUpdateServices) }
+                        $aside = $null
+                        if ([IO.Directory]::Exists($e.from)) { $aside = '{0}.fettle-{1}' -f $e.from, (Get-FettleStamp); [IO.Directory]::Move($e.from, $aside) }
+                        try { [IO.Directory]::Move($e.to, $e.from) }
+                        catch { if ($aside) { [IO.Directory]::Move($aside, $e.from) }; throw }
+                        if ($aside) { Write-FettleLog $Ctx "the folder Windows made in its place is now $aside; it can be deleted" }
                     }
                     'copyback' {
                         $orig = ConvertTo-FettleNormPath ([string]$e.original)
                         $bk = Resolve-FettleRunFile ([string]$e.backup) $folder
                         if (-not $bk) { throw 'its backup is not inside this run folder' }
-                        if ([IO.Directory]::Exists($orig)) { throw "$orig exists; merge manually from $bk" }
+                        # An empty one, as Windows makes it again, is no reason to stop.
+                        if ([IO.Directory]::Exists($orig) -and @([IO.Directory]::GetFiles($orig, '*', 'AllDirectories')).Count) { throw "$orig exists; merge manually from $bk" }
                         if ($null -eq $e.files) { throw "its backup has no file list (made by Fettle 1.3 or earlier); copy $bk back to $orig by hand" }
                         # Written file by file from checked bytes, never copied as a tree: the Group Policy
                         # folder holds scripts that run as SYSTEM.
@@ -6858,6 +6866,7 @@ function Restore-FettleJournal($Ctx, [string]$RunPath) {
             }
         }
     } finally {
+        foreach ($s in $updateServices) { Start-Service -Name $s -ErrorAction SilentlyContinue }
         if ($mountedDefault) {
             # Release registry handles still open on the Default user hive, or reg.exe cannot unload it.
             [GC]::Collect(); [GC]::WaitForPendingFinalizers()
@@ -9316,6 +9325,18 @@ function Clear-FettleDnsCache($Ctx) {
 
 #region Windows Update and logs ----------------------------------------------------------------------
 
+# Stop-FettleUpdateServices: Stops the services that hold Windows Update's folders open, for the reset and its undo.
+#   Out:     the names to start again, in order: Cryptographic Services always, BITS, Windows Update and what depended on
+#            them when they were running.
+function Stop-FettleUpdateServices {
+    $svcs = @('bits', 'wuauserv', 'cryptsvc')
+    $wasRunning = @($svcs | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
+    # Stopping a service with -Force also stops the ones that depend on it (AppIDSvc on cryptsvc): those start again too.
+    $depsRunning = @(Get-Service -Name $svcs -ErrorAction SilentlyContinue | ForEach-Object { $_.DependentServices } | Where-Object { $_.Status -eq 'Running' -and $svcs -notcontains $_.Name } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    foreach ($s in $svcs) { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
+    return @(@('cryptsvc') + @(@('bits', 'wuauserv') | Where-Object { $wasRunning -contains $_ }) + $depsRunning)
+}
+
 # Microsoft's documented manual reset (windows-update-resources): stop BITS, wuauserv and CryptSvc,
 # delete qmgr*.dat, rename SoftwareDistribution\DataStore, \Download and catroot2, restart.
 # Folders are renamed with a run-specific suffix and journaled, so -Restore can put them back.
@@ -9323,11 +9344,7 @@ function Invoke-FettleHandler_WindowsUpdateReset { param($Ctx, $Item, $HArgs, [b
     $w = $Ctx.WinDir
     $renames = @("$w\SoftwareDistribution\DataStore", "$w\SoftwareDistribution\Download", "$w\System32\catroot2") | Where-Object { [IO.Directory]::Exists($_) }
     if ($Analyze) { foreach ($r in $renames) { $Stats.Changed++; Add-FettleMessage $Stats "would rename $r" }; return }
-    $svcs = @('bits', 'wuauserv', 'cryptsvc')
-    $wasRunning = @($svcs | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
-    # Stopping a service with -Force also stops the ones that depend on it (AppIDSvc on cryptsvc): those start again too.
-    $depsRunning = @(Get-Service -Name $svcs -ErrorAction SilentlyContinue | ForEach-Object { $_.DependentServices } | Where-Object { $_.Status -eq 'Running' -and $svcs -notcontains $_.Name } | ForEach-Object { $_.Name } | Sort-Object -Unique)
-    foreach ($s in $svcs) { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
+    $again = Stop-FettleUpdateServices
     try {
         $qa = New-FettleFilesAction -Path '%PROGRAMDATA%\Microsoft\Network\Downloader' -Patterns @('qmgr*.dat')
         Invoke-FettleFiles $Ctx $Item $qa $false $Stats
@@ -9338,11 +9355,7 @@ function Invoke-FettleHandler_WindowsUpdateReset { param($Ctx, $Item, $HArgs, [b
             $Stats.Changed++
             Add-FettleMessage $Stats "renamed $src"
         }
-    } finally {
-        # Cryptographic Services is always started again; BITS and Windows Update only when they were running before.
-        foreach ($s in @('cryptsvc', 'bits', 'wuauserv')) { if ($wasRunning -contains $s -or $s -eq 'cryptsvc') { Start-Service -Name $s -ErrorAction SilentlyContinue } }
-        foreach ($s in $depsRunning) { Start-Service -Name $s -ErrorAction SilentlyContinue }
-    }
+    } finally { foreach ($s in $again) { Start-Service -Name $s -ErrorAction SilentlyContinue } }
 }
 
 # Invoke-FettleHandler_EventLogs: Clears event logs with wevtutil cl, archiving each one first when -EventLogArchive
@@ -15415,7 +15428,7 @@ function Invoke-FettleSelfTest {
                         Ctx = $ctx; Syncing = $false; ItemChecks = @{}; ItemStatus = @{}; ItemSize = @{}; LastStatus = @{}; ShownIds = [string[]]@()
                         Ui = @{ TxtSelCount = (New-Object Windows.Controls.TextBlock); TxtSpace = (New-Object Windows.Controls.TextBlock) }
                         Sel = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
-                        GroupChecks = ([System.Collections.Generic.List[object]]::new()); Sizes = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
+                        GroupChecks = ([System.Collections.Generic.List[object]]::new()); Sizes = @{}; Shared = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
                         Catalog = [pscustomobject]@{ Items = $zItems }
                     }
                     $zSize = (New-FettleGroupHeader 'Z  (3)' ([string[]]@('selftest.za', 'selftest.zb', 'selftest.zc')) $true).Children[2]
@@ -17381,7 +17394,7 @@ if ($SelfTest) {
     try { Invoke-FettleSelfTest | Out-Null }
     catch {
         $script:Fail++
-        $stopped = 'Self-test stopped early: {0}' -f $_.Exception.Message
+        $stopped = 'Self-test stopped early at line {0}: {1}' -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message
         $script:SelfTestLines.Add($stopped)
         $script:SelfTestLines.Add([string]$_.ScriptStackTrace)
         Write-Host $stopped -ForegroundColor Red
