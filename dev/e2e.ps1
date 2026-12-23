@@ -659,9 +659,15 @@ if (@('window', 'controls') -contains $Part) {
 
         # Cancel stops an analysis of everything
         $null = Wait-For { (Find-Id $main 'BtnSelectAll').Current.IsEnabled } 20 'the buttons are back'
-        Push-Button (Find-Id $main 'BtnSelectAll'); Push-Button (Find-Id $main 'BtnAnalyze')
-        $null = Wait-For { $b = Find-Id $main 'BtnCancel'; if ($b.Current.IsEnabled -and (Get-NewestRun 'analyze')) { Push-Button $b; $true } } 60 'Cancel can be pressed'
-        $null = Wait-For $idle 60 'the analysis stops'
+        # Both buttons are looked up before: a search through the window while it works takes seconds, which was most of the
+        # analysis, and once all of it.
+        $cancel = Find-Id $main 'BtnCancel'; $analyze = Find-Id $main 'BtnAnalyze'
+        Push-Button (Find-Id $main 'BtnSelectAll'); $sw = [Diagnostics.Stopwatch]::StartNew(); Push-Button $analyze
+        $null = Wait-For { if ($cancel.Current.IsEnabled -and (Get-NewestRun 'analyze')) { Push-Button $cancel; $true } } 60 'Cancel can be pressed'
+        $t1 = $sw.Elapsed.TotalSeconds
+        $null = Wait-For { $analyze.Current.IsEnabled } 60 'the analysis stops'
+        $t2 = $sw.Elapsed.TotalSeconds
+        Assert-E2e (($t2 - $t1) -lt 10) ('Cancel answers: pressed after {0:N1} s, stopped {1:N1} s later' -f $t1, ($t2 - $t1))
         $rep = Read-Report (Get-NewestRun 'analyze'); Assert-E2e ($rep.cancelled -and @($rep.items | Where-Object { $_.status -eq 'cancelled' }).Count -gt 0) "Cancel stops the analysis, and the report says so ($(& $text 'TxtStatus'))"
 
         # Settings: a theme, an option, and the community rules, downloaded
