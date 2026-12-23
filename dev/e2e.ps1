@@ -38,6 +38,8 @@ $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.ex
 $runs = Join-Path $Out 'runs'
 [void][IO.Directory]::CreateDirectory($Out)
 $script:Pass = 0; $script:Fail = 0
+# An error in the script itself: say where, which 5.1 does not for a script started with -File.
+trap { Write-Host "FAIL  the test script stopped at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message) $($_.InvocationInfo.Line.Trim())"; if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force }; exit 1 }
 
 # Counts a check, and prints it when it fails.
 function Assert-E2e([bool]$Ok, [string]$What) {
@@ -72,8 +74,8 @@ function Test-ReportFiles([string]$Folder, [string]$What) {
     $csv = @(Import-Csv -LiteralPath (Join-Path $Folder 'report.csv') -Encoding UTF8)
     $html = Get-Content -LiteralPath (Join-Path $Folder 'report.html') -Raw -Encoding UTF8
     # What another item counts too is in the total once.
-    $twice = @{}; foreach ($i in @($rep.items)) { if ($i.countedIn) { $twice[[string]$i.id] = 1 } }
-    $sum = [int64]0; foreach ($r in $csv) { if (-not $twice.ContainsKey([string]$r.Id)) { $sum += [int64]$r.Bytes } }
+    $less = @{}; foreach ($i in @($rep.items)) { $less[[string]$i.id] = [int64]$i.bytes - [int64]$i.inTotal }
+    $sum = [int64]0; foreach ($r in $csv) { $sum += [int64]$r.Bytes - $less[[string]$r.Id] }
     Assert-E2e ($csv.Count -eq @($rep.items).Count -and $sum -eq [int64]$rep.bytes) "$What`: report.csv has every item and the same total ($($csv.Count) items, $sum bytes)"
     Assert-E2e ($html.Contains('</html>') -and ([regex]::Matches($html, '<div class="id">')).Count -eq @($rep.items).Count) "$What`: report.html has every item"
 }
@@ -97,8 +99,8 @@ if ($Part -eq 'modes') {
     Assert-E2e ($rep.mode -eq 'analyze' -and @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Force).Count -ge $before) 'a dry run deletes nothing in the temp folder'
     Assert-E2e (-not (Test-Path -LiteralPath (Join-Path $dir 'journal.json')) -or @((Get-Content -LiteralPath (Join-Path $dir 'journal.json') -Raw | ConvertFrom-Json).entries).Count -eq 0) 'a dry run journals no change'
     Test-ReportFiles $dir 'dry run'
-    $both = @($rep.items | Where-Object { $_.id -eq 'sys.temp.user' })[0]
-    Assert-E2e ([int64]$both.bytes -gt 0 -and $both.countedIn -eq 'sys.temp.allusers') "a dry run counts the user's temp folder once ($($both.bytes) bytes, also in '$($both.countedIn)')"
+    $one = @($rep.items | Where-Object { $_.id -eq 'sys.temp.user' })[0]; $all = @($rep.items | Where-Object { $_.id -eq 'sys.temp.allusers' })[0]
+    Assert-E2e ([int64]$one.bytes -gt 0 -and [int64]$one.inTotal + [int64]$all.inTotal -eq [Math]::Max([int64]$one.bytes, [int64]$all.bytes)) "a dry run counts the user's temp folder once ($($one.inTotal) and $($all.inTotal) in the total, of $($one.bytes) and $($all.bytes) bytes)"
     $r = Invoke-Fettle @('-RunReport', '-LogRoot', $runs); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'Dry run of ' -and $r.Text -match 'report\.html') '-RunReport reports on the dry run'
 }
 
@@ -260,6 +262,12 @@ if ($Part -eq 'options') {
     $good = @($x.Report.items | Where-Object { $_.name -like 'E2E App*' })[0]; $bad = @($x.Report.items | Where-Object { $_.name -like 'E2E Bad*' })[0]
     Assert-E2e ($good.status -eq 'done' -and -not (Test-Path -LiteralPath (Join-Path $app 'Cache\deep\a.tmp')) -and (Test-Path -LiteralPath (Join-Path $app 'Cache\keep.dat')) -and -not (Test-Path -LiteralPath 'HKCU:\Software\FettleE2E\Recent')) "a community rule cleans what it names, and nothing else ($(Format-Item $good))"
     Assert-E2e ([IO.File]::Exists($bait) -and $bad.status -ne 'done') "a community rule cannot reach into System32 ($(Format-Item $bad))"
+    # The same temp files by a catalog item and two community rules: once in the total.
+    [IO.File]::WriteAllText($ini, "; Version: 261223`r`n; # of entries: 1`r`n`r`n[E2E Temp *]`r`nLangSecRef=3021`r`nDetect=HKCU\Software`r`nDefault=False`r`nFileKey1=%Temp%|*|RECURSE`r`nFileKey2=%Temp%|*.tmp|RECURSE`r`n")
+    Set-TextFile (Join-Path ([IO.Path]::GetTempPath()) 'fettle-e2e\both.tmp') ('b' * 5000)
+    $r = Invoke-Fettle @('-Analyze', '-Include', 'sys.temp.user,winapp2.*', '-Winapp2', $ini, '-LogRoot', $runs); $rep = Read-Report (Get-NewestRun 'analyze')
+    $big = [int64](@($rep.items | Measure-Object -Property bytes -Maximum)[0].Maximum)
+    Assert-E2e (@($rep.items | Where-Object { $_.bytes -gt 0 }).Count -eq 2 -and [int64]$rep.bytes -eq $big) "files that a community rule and an item clean are in the total once ($($rep.bytes) of $((@($rep.items | ForEach-Object { $_.bytes })) -join ' and '))"
     $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs)
     Assert-E2e ($r.Code -eq 0 -and (Get-Value 'HKCU:\Software\FettleE2E\Recent' 'f1') -eq 'C:\secret.txt') 'undo puts back the registry key a community rule removed'
 
@@ -273,7 +281,7 @@ if ($Part -eq 'options') {
     $own = Join-Path $Out 'own.json'; [IO.File]::WriteAllText($own, ($cat | ConvertTo-Json -Depth 14))
     $spool = (Get-Service -Name Spooler).StartType
     $x = Invoke-Items 'ads.diagtrack,net.arp,net.dns' @('-CatalogPath', $own)
-    Assert-E2e ((Get-Service -Name Spooler).StartType -eq $spool -and $x.Log -match 'service-not-allowlisted') "an own catalog cannot switch off another service ($(Format-Item $x.By['ads.diagtrack']))"
+    Assert-E2e ((Get-Service -Name Spooler).StartType -eq $spool -and (@($x.By['ads.diagtrack'].messages) -join ' ') -match 'service-not-allowlisted') "an own catalog cannot switch off another service ($(Format-Item $x.By['ads.diagtrack']))"
     Assert-E2e ($x.By['net.arp'].status -ne 'done' -and [int]$x.By['net.arp'].refused -ge 1) "nor run another command ($(Format-Item $x.By['net.arp']))"
     Assert-E2e ($x.By['net.dns'].status -eq 'done') "and what it may do still works ($(Format-Item $x.By['net.dns']))"
 
@@ -327,7 +335,9 @@ if ($Part -eq 'options') {
     $h = [IO.File]::Open($cbs, 'Open', 'ReadWrite', 'None')
     try { $x = Invoke-Items 'log.cbs' @('-DeleteAtRestart') } finally { $h.Dispose() }
     $pend = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations)
-    Assert-E2e ([IO.File]::Exists($cbs) -and ($pend -join '|') -match 'fettle-e2e\.log' -and [int]$x.By['log.cbs'].queued -ge 1) "-DeleteAtRestart queues a file in use ($(Format-Item $x.By['log.cbs']))"
+    $queued = [IO.File]::Exists($cbs) -and ($pend -join '|') -match 'fettle-e2e\.log' -and [int]$x.By['log.cbs'].queued -ge 1
+    Assert-E2e $queued "-DeleteAtRestart queues a file in use ($(Format-Item $x.By['log.cbs']))"
+    if (-not $queued) { foreach ($f in @($cbs, (Join-Path $env:SystemRoot 'Logs\CBS\CBS.log'), (Join-Path $env:SystemRoot 'Logs\CBS'), (Join-Path $env:SystemRoot 'Logs'), $env:SystemRoot, "$env:SystemDrive\")) { $acl = Get-Acl -LiteralPath $f; Write-Host "      $f owner $($acl.Owner): $((@($acl.Access | ForEach-Object { "$($_.IdentityReference) $($_.AccessControlType) $([int]$_.FileSystemRights) $($_.PropagationFlags)" })) -join '; ')" } }
 }
 
 if ($Part -eq 'system') {
@@ -454,7 +464,7 @@ if ($Part -eq 'broad') {
 
 if (@('window', 'controls') -contains $Part) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
-    Add-Type -Namespace E2e -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l); [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Cb f, IntPtr l); delegate bool Cb(IntPtr h, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); static string Cls(IntPtr h) { var s = new System.Text.StringBuilder(99); GetClassName(h, s, 99); return s.ToString(); } public static IntPtr NameBox(IntPtr dlg) { IntPtr hit = IntPtr.Zero; EnumChildWindows(dlg, (h, l) => { if (Cls(h) == "Edit" && IsWindowVisible(h) && Cls(GetParent(h)) == "ComboBox") { hit = h; return false; } return true; }, IntPtr.Zero); return hit; }'
+    Add-Type -Namespace E2e -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l); [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Cb f, IntPtr l); delegate bool Cb(IntPtr h, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id); static string Cls(IntPtr h) { var s = new System.Text.StringBuilder(99); GetClassName(h, s, 99); return s.ToString(); } public static IntPtr NameBox(IntPtr dlg) { IntPtr hit = IntPtr.Zero; EnumChildWindows(dlg, (h, l) => { if (Cls(h) == "Edit" && IsWindowVisible(h) && Cls(GetParent(h)) == "ComboBox") { hit = h; return false; } return true; }, IntPtr.Zero); return hit; }'
     [void][E2e.Native]::SetProcessDPIAware()
     $AE = [Windows.Automation.AutomationElement]
     Set-TextFile (Join-Path ([IO.Path]::GetTempPath()) 'fettle-e2e\window.tmp') ('w' * 60000)
@@ -494,8 +504,14 @@ if (@('window', 'controls') -contains $Part) {
     # Types a path into a file dialog and presses its button.
     function Send-File($Dialog, [string]$Path) {
         if (-not $Dialog) { return }
-        $edit = Wait-For { $h = [E2e.Native]::NameBox([IntPtr]$Dialog.Current.NativeWindowHandle); if ($h -ne [IntPtr]::Zero) { $h } } 15 'the file name box'
-        if ($edit) { [void][E2e.Native]::SendMessage($edit, 0xC, [IntPtr]::Zero, $Path); Start-Sleep -Milliseconds 500; Send-Command $Dialog 1 }
+        $h = [IntPtr]$Dialog.Current.NativeWindowHandle
+        $edit = Wait-For { $e = [E2e.Native]::NameBox($h); if ($e -ne [IntPtr]::Zero) { $e } } 15 'the file name box'
+        if ($edit) { [void][E2e.Native]::SendMessage($edit, 0xC, [IntPtr]::Zero, $Path) }
+        Start-Sleep -Milliseconds 500; Save-Shot $Dialog "8-dialog-$([IO.Path]::GetFileName($Path))"
+        [void][E2e.Native]::PostMessage([E2e.Native]::GetDlgItem($h, 1), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Seconds 2
+        # Some builds take only what is typed.
+        if ([E2e.Native]::IsWindow($h)) { [void][E2e.Native]::SetForegroundWindow($h); Start-Sleep -Milliseconds 300; [Windows.Forms.SendKeys]::SendWait('^a' + $Path + '{ENTER}'); Start-Sleep -Seconds 2 }
+        if ([E2e.Native]::IsWindow($h)) { Write-Host '      the file dialog did not take the path'; Send-Command $Dialog 2 }
     }
     function Select-Entry($List, [int]$Index) {
         $x = $List.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern); $x.Expand(); Start-Sleep -Milliseconds 400
@@ -537,9 +553,10 @@ if (@('window', 'controls') -contains $Part) {
         Push-Button (Find-Id $main 'BtnRecheck'); $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match '^Re-check finished' } 90 'Re-check finishes'; Assert-E2e ((& $text 'TxtStatus') -match '^Re-check finished') 'Re-check this PC'
 
         # Cancel stops an analysis of everything
+        $null = Wait-For { (Find-Id $main 'BtnSelectAll').Current.IsEnabled } 20 'the buttons are back'
         Push-Button (Find-Id $main 'BtnSelectAll'); Push-Button (Find-Id $main 'BtnAnalyze')
-        $null = Wait-For { (Find-Id $main 'BtnCancel').Current.IsEnabled -and (Get-NewestRun 'analyze') } 60 'the analysis starts'
-        Push-Button (Find-Id $main 'BtnCancel'); $null = Wait-For $idle 60 'the analysis stops'
+        $null = Wait-For { $b = Find-Id $main 'BtnCancel'; if ($b.Current.IsEnabled -and (Get-NewestRun 'analyze')) { Push-Button $b; $true } } 60 'Cancel can be pressed'
+        $null = Wait-For $idle 60 'the analysis stops'
         $rep = Read-Report (Get-NewestRun 'analyze'); Assert-E2e ($rep.cancelled -and @($rep.items | Where-Object { $_.status -eq 'cancelled' }).Count -gt 0) "Cancel stops the analysis, and the report says so ($(& $text 'TxtStatus'))"
 
         # Settings: a theme, an option, and the community rules, downloaded

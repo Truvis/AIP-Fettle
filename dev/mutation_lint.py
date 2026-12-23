@@ -1879,9 +1879,9 @@ PS_LINT_MUTANTS = [
      '$script:FettleNeverClose must list explorer.exe'),
     ('never-close entry in mixed case', lambda t: _sub_once(t, "'windowsterminal.exe', 'wudfhost.exe')", "'WindowsTerminal.exe', 'wudfhost.exe')"),
      '$script:FettleNeverClose must be lower case'),
-    ('an overlap missing from the size list', lambda t: _sub_once(t, "'sys.temp.user|sys.temp.allusers', ", ''),
+    ('an overlap missing from the size list', lambda t: _sub_once(t, "@('sys.recyclebin.user|sys.recyclebin.all')", '@()'),
      '$script:FettleSizePartOf must list'),
-    ('a size overlap that is none', lambda t: _sub_once(t, "'exp.quickaccess|exp.jumplists')", "'exp.quickaccess|exp.jumplists', 'sys.wer|sys.temp.user')"),
+    ('a size overlap that is none', lambda t: _sub_once(t, "@('sys.recyclebin.user|sys.recyclebin.all')", "@('sys.recyclebin.user|sys.recyclebin.all', 'sys.temp.user|sys.temp.allusers')"),
      '$script:FettleSizePartOf must list'),
 ]
 

@@ -450,31 +450,10 @@ def history_hit(item, e):
 
 
 def counted_twice(items):
-    """Pairs of catalog items whose files actions reach the same files, or which empty the same Recycle Bin."""
-    def fits(a, b):
-        return ref.fnmatchcase(a, b) or ref.fnmatchcase(b, a)
-
-    def reaches(x, y):
-        """Whether action x, from its folder down, can meet files of action y."""
-        p, q = x['p'], y['p']
-        if len(q) < len(p) or not all(fits(a, b) for a, b in zip(p, q)):
-            return False
-        return (x['recurse'] or len(p) == len(q)) and any(fits(a, b) for a in x['pats'] for b in y['pats'])
-
-    acts, bins, pairs = [], [], set()
-    for it in items:
-        for a in it['actions']:
-            if a['type'] == 'files':
-                path = re.sub(r'(?i)^%TEMP%', lambda m: '%LOCALAPPDATA%\\Temp', a['path']).lower().rstrip('\\')
-                acts.append({'id': it['id'], 'p': path.split('\\'), 'recurse': bool(a.get('recurse')),
-                             'pats': [x.lower() for x in a['patterns']]})
-            elif a['type'] == 'handler' and a.get('name') == 'RecycleBin':
-                bins.append(it['id'])
-    for i, x in enumerate(acts):
-        for y in acts[i + 1:]:
-            if x['id'] != y['id'] and (reaches(x, y) or reaches(y, x)):
-                pairs.add(frozenset((x['id'], y['id'])))
-    return pairs | {frozenset((a, b)) for a in bins for b in bins if a != b}
+    """Pairs of catalog items that empty the same Recycle Bin. Files that two items reach need no list: a dry run
+    remembers which item counted each one."""
+    bins = [it['id'] for it in items for a in it['actions'] if a['type'] == 'handler' and a.get('name') == 'RecycleBin']
+    return {frozenset((a, b)) for a in bins for b in bins if a != b}
 
 
 def main():
@@ -986,12 +965,12 @@ def main():
         if not any(a.get('allowSystemPath') and a['path'].lower() == ('%windir%' + tail).lower()
                    for it in items for a in it['actions'] if a['type'] == 'files'):
             err(f'fettle_ref.SYSTEM_PATH_ALLOW has {tail}, which no catalog item cleans; remove it')
-    # 1.13.1: items that count the same files, which a sum must take once
+    # 1.13.1: items whose space another counts too, where a dry run cannot see it from the files
     parts = ps_list(ps_text, 'FettleSizePartOf')
     parts = None if parts is None else {frozenset(x.split('|')) for x in parts}
     found = counted_twice(items)
     if parts != found:
-        err('$script:FettleSizePartOf must list the items that count the same files, and no other: '
+        err('$script:FettleSizePartOf must list the items that empty the same Recycle Bin, and no other: '
             f'{sorted("|".join(sorted(p)) for p in found ^ (parts or set()))}')
     sys_allow = ps_list(ps_text, 'FettleSystemValueAllow')
     if sys_allow is None or {tuple(v.lower().split('|', 1)) for v in sys_allow} != SYSTEM_VALUE_ALLOW:
