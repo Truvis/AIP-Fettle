@@ -1780,6 +1780,8 @@ STATIC_MUTANTS = [
     # P5 (1.12.0): the two typed catches of 1.11.0 are back.
     ('two typed catches on one try', lambda t: _sub_once(t, 'catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $true }',
                                                          'catch [IO.FileNotFoundException] { return $true }\r\n    catch [IO.DirectoryNotFoundException] { return $true }'), 'P5:'),
+    # P6 (1.13.2): a search that follows the PC's culture.
+    ('a text search that follows the culture', lambda t: _sub_once(t, "$end = $l.IndexOf([char]'\"', 1)", "$end = $l.IndexOf('\"', 1)"), 'P6:'),
     # P2 (1.5.3): -Analyze starts no program; the 1.5.2 order of the WMI repository handler is back.
     ('WMI verify run before the analyze check', lambda t: _move_line(t, "    if ($Analyze) { Add-FettleMessage $Stats 'would run winmgmt",
                                                                     "    $text = ($v.StdOut + ' ' + $v.StdErr).Trim()\r\n"),

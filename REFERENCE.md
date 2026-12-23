@@ -1962,7 +1962,7 @@ Read the folder before you share it.
 | Consumer & promotional | Weather | `bloat.ms.bingweather` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Bing Search app | `bloat.ms.bingsearch` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | Tips | `bloat.ms.getstarted` | 10 and later | low | yes |  | frees space | verified |
-| Consumer & promotional | Microsoft 365 (Office hub) | `bloat.ms.microsoftofficehub` | 10 and later | low | yes |  | frees space | community |
+| Consumer & promotional | Microsoft 365 Copilot (Office hub before) | `bloat.ms.microsoftofficehub` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Solitaire Collection | `bloat.ms.microsoftsolitairecollection` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Feedback Hub | `bloat.ms.windowsfeedbackhub` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Movies & TV | `bloat.ms.zunevideo` | 10 and later | low | yes |  | frees space | community |
@@ -1977,7 +1977,7 @@ Read the folder before you share it.
 | Consumer & promotional | Microsoft 365 companions | `bloat.ms.m365companions` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | PC Manager | `bloat.ms.pcmanager` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | PC Manager (alt. ID) | `bloat.ms.microsoftpcmanager` | 10 and later | low |  |  | frees space | community |
-| Consumer & promotional | Surface Hub app | `bloat.ms.surfacehub` | 10 and later | low |  |  | frees space | community |
+| Consumer & promotional | Surface app | `bloat.ms.surfacehub` | 10 and later | low |  |  | frees space | community |
 | Retired or deprecated | Mail and Calendar (dataloss) | `bloat.ms.windowscommunicationsapps` | 10 and later | moderate |  |  | frees space | verified |
 | Retired or deprecated | People | `bloat.ms.people` | 10 and later | low |  |  | frees space | verified |
 | Retired or deprecated | Skype | `bloat.ms.skypeapp` | 10 and later | low | yes |  | frees space | community |
@@ -1993,7 +1993,7 @@ Read the folder before you share it.
 | Retired or deprecated | Messaging | `bloat.ms.messaging` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | Mobile Plans | `bloat.ms.oneconnect` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | Wallet | `bloat.ms.wallet` | 10 and later | low | yes |  | frees space | community |
-| Retired or deprecated | Dev Home | `bloat.ms.windows.devhome` | 10 and later | low | yes |  | frees space | community |
+| Retired or deprecated | Windows Advanced Settings (Dev Home before) | `bloat.ms.windows.devhome` | 10 and later | low |  |  | frees space | community |
 | Retired or deprecated | Windows Subsystem for Android (irreversible, dataloss) | `bloat.ms.mcii.windowssubsystemforandroid` | 10 and later | moderate |  |  | frees space | verified |
 | Retired or deprecated | MSN Money | `bloat.ms.bingfinance` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | MSN Sports | `bloat.ms.bingsports` | 10 and later | low | yes |  | frees space | community |
@@ -2102,7 +2102,7 @@ Read the folder before you share it.
 | OEM apps: HP | HP Connected Music | `bloat.oem.ad2f1837.hpconnectedmusic` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: HP | HP Connected Photo | `bloat.oem.ad2f1837.hpconnectedphotopoweredbysnapfish` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: HP | HP File Viewer | `bloat.oem.ad2f1837.hpfileviewer` | 10 and later | moderate |  |  | frees space | community |
-| OEM apps: HP | HP Printer Control | `bloat.oem.ad2f1837.hpprintercontrol` | 10 and later | moderate |  |  | frees space | community |
+| OEM apps: HP | HP Smart (package HPPrinterControl) | `bloat.oem.ad2f1837.hpprintercontrol` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: Lenovo | Lenovo Vantage | `bloat.oem.e046963f.lenovocompanion` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: Lenovo | Lenovo Vantage Service | `bloat.oem.lenovocompanylimited.lenovovantageservice` | 10 and later | moderate |  |  | frees space | community |
 | OEM apps: Lenovo | Lenovo Smart Appearance | `bloat.oem.e0469640.smartappearance` | 10 and later | moderate |  |  | frees space | community |

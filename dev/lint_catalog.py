@@ -272,6 +272,9 @@ def check_action(item, a, ctx):
                 err(f'{iid}: bad regvalue kind {a.get("kind")!r}')
             if a.get('kind') == 'DWord' and not isinstance(a.get('value'), int):
                 err(f'{iid}: DWord value must be int')
+            if 'stricter' in a and (a.get('kind') != 'DWord' or not isinstance(a['stricter'], list) or not a['stricter']
+                                    or not all(isinstance(v, int) for v in a['stricter']) or a.get('value') in a['stricter']):
+                err(f'{iid}: stricter lists the DWord values that are stricter than the one the item sets')
             if a.get('defaultUser') and not p.startswith('HKCU\\'):
                 err(f'{iid}: defaultUser only applies to HKCU paths')
             if p.startswith('HKLM\\') and not item['admin']:

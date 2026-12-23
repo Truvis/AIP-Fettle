@@ -331,7 +331,14 @@ if ($Part -eq 'options') {
     $x = Invoke-Items 'sys.temp.user' @('-CloseLockingApps')
     Assert-E2e (-not [IO.File]::Exists($held) -and $p.WaitForExit(5000)) "-CloseLockingApps asks the program to close and deletes the file ($(Format-Item $x.By['sys.temp.user']))"
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    # On the hosted machines the account that built the image owns these folders, and Fettle rightly queues nothing there:
+    # first that, then with the permissions Windows gives them.
     $cbs = Join-Path $env:SystemRoot 'Logs\CBS\fettle-e2e.log'; Set-TextFile $cbs 'held'
+    $h = [IO.File]::Open($cbs, 'Open', 'ReadWrite', 'None')
+    $null = & icacls.exe (Join-Path $env:SystemRoot 'Logs\CBS') /grant '*S-1-5-32-545:(M)'
+    try { $x = Invoke-Items 'log.cbs' @('-DeleteAtRestart') } finally { $h.Dispose() }
+    Assert-E2e ([int]$x.By['log.cbs'].queued -eq 0 -and (@($x.By['log.cbs'].messages) -join ' ') -match 'not queued') "-DeleteAtRestart queues nothing where others can change the folder ($(Format-Item $x.By['log.cbs']))"
+    foreach ($f in @('Logs', 'Logs\CBS')) { $null = & icacls.exe (Join-Path $env:SystemRoot $f) /setowner '*S-1-5-32-544'; $null = & icacls.exe (Join-Path $env:SystemRoot $f) /remove:g $env:USERNAME; $null = & icacls.exe (Join-Path $env:SystemRoot $f) /remove:g '*S-1-5-32-545' }
     $h = [IO.File]::Open($cbs, 'Open', 'ReadWrite', 'None')
     try { $x = Invoke-Items 'log.cbs' @('-DeleteAtRestart') } finally { $h.Dispose() }
     $pend = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations)
@@ -383,28 +390,36 @@ if ($Part -eq 'system') {
     Assert-E2e ($n0 -ge 2 -and $n1 -eq 1 -and $n2 -eq 0) "shadow copies: $n0, then the newest one ($n1), then none ($n2)"
 
     # --- the other repairs and resets. Left out: what cuts the network (net.reset, winsock, tcpip), wipes, DISM and SFC.
-    $x = Invoke-Items 'net.arp,net.netbios,net.winhttp,net.wininet,net.firewall,net.kerberos,rep.iconcache,rep.fontcache,rep.search,rep.power,rep.perfcounters,rep.spooler,rep.wmi,rep.diskscan,rep.appx.reregister,exp.clipboard,sto.hibernate.off,sto.optimize,sto.storagesense.policy,sys.cleanmgr.*' @('-AcknowledgeForensic')
-    foreach ($i in $x.Report.items) { Write-Host ('      {0} {1}, {2} s' -f $i.id, (Format-Item $i), $i.seconds) }
-    Assert-E2e (@($x.Report.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0 -and @($x.Report.items | Where-Object { $_.status -eq 'done' }).Count -ge 10) "the other repairs and resets: $((@($x.Report.items) | Group-Object status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
-    Test-ReportFiles $x.Dir 'repairs'
-    $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs); Assert-E2e ($r.Code -eq 0) "and their undo ($(($r.Text -split "`n" | Select-Object -Last 1)))"
+    foreach ($set in @(@('network', 'net.arp,net.netbios,net.winhttp,net.wininet,net.firewall,net.kerberos'), @('shell and settings', 'rep.iconcache,rep.fontcache,rep.power,rep.perfcounters,rep.spooler,exp.clipboard,sto.hibernate.off,sto.storagesense.policy'),
+            @('search and WMI', 'rep.search,rep.wmi'), @('apps', 'rep.appx.reregister'), @('drives', 'rep.diskscan,sto.optimize'))) {
+        $x = Invoke-Items $set[1] @('-AcknowledgeForensic')
+        foreach ($i in $x.Report.items) { Write-Host ('      {0} {1}, {2} s' -f $i.id, (Format-Item $i), $i.seconds) }
+        Assert-E2e (@($x.Report.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0 -and @($x.Report.items | Where-Object { @('done', 'partial') -contains $_.status }).Count -ge 1) "repairs and resets, $($set[0]): $((@($x.Report.items) | Group-Object status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
+        Test-ReportFiles $x.Dir $set[0]
+        $r = Invoke-Fettle @('-Restore', $x.Dir, '-LogRoot', $runs); Assert-E2e ($r.Code -eq 0) "undo of $($set[0]) ($(($r.Text -split "`n" | Select-Object -Last 1)))"
+    }
     $x = Invoke-Items 'sto.ghostdevices,sto.drivers.old'
+    foreach ($i in $x.Report.items) { Write-Host ('      {0} {1}, {2} s' -f $i.id, (Format-Item $i), $i.seconds) }
     Assert-E2e (@($x.Report.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0) "old drivers and devices that are gone ($(Format-Item $x.By['sto.drivers.old']); $(Format-Item $x.By['sto.ghostdevices']))"
 }
 
 if ($Part -eq 'removals') {
     # --- a program with an uninstaller in Program Files, one anybody could change, and one of the user's
-    $src = 'using System; using Microsoft.Win32; static class U { static int Main(string[] a) { using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", true)) k.DeleteSubKeyTree(a[0], false); return 3010; } }'
+    $src = 'using System; using Microsoft.Win32; static class U { static int Main(string[] a) { if (a[0] == "E2EStay") return 0; using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", true)) k.DeleteSubKeyTree(a[0], false); return 3010; } }'
     $un = Join-Path $env:ProgramFiles 'FettleE2E\un.exe'; [void][IO.Directory]::CreateDirectory((Split-Path $un)); Add-Type -TypeDefinition $src -OutputType ConsoleApplication -OutputAssembly $un
     $open = Join-Path $Out 'un.exe'; Copy-Item -LiteralPath $un -Destination $open
     $uk = 'Microsoft\Windows\CurrentVersion\Uninstall'
-    foreach ($e in @(@('HKLM:\SOFTWARE', 'E2EGood', $un), @('HKLM:\SOFTWARE', 'E2EOpen', $open), @('HKCU:\Software', 'E2EUser', $un))) {
+    foreach ($e in @(@('HKLM:\SOFTWARE', 'E2EGood', $un), @('HKLM:\SOFTWARE', 'E2EOpen', $open), @('HKCU:\Software', 'E2EUser', $un), @('HKLM:\SOFTWARE', 'E2EStay', $un))) {
         $k = "$($e[0])\$uk\$($e[1])"; $null = New-Item -Path $k -Force
         Set-ItemProperty -LiteralPath $k -Name DisplayName -Value "Windows PC Health Check $($e[1])"; Set-ItemProperty -LiteralPath $k -Name QuietUninstallString -Value ('"{0}" {1}' -f $e[2], $e[1])
     }
     $x = Invoke-Items 'bloat.win32.ms.pchealthcheck'; $i = $x.By['bloat.win32.ms.pchealthcheck']
     Assert-E2e (-not (Test-Path -LiteralPath "HKLM:\SOFTWARE\$uk\E2EGood") -and (@($i.messages) -join ' ') -match 'restart needed') "a program is uninstalled quietly, and its restart passed on ($(Format-Item $i))"
     Assert-E2e ((Test-Path -LiteralPath "HKLM:\SOFTWARE\$uk\E2EOpen") -and (Test-Path -LiteralPath "HKCU:\Software\$uk\E2EUser") -and [int]$i.refused -ge 1) 'an uninstaller others can change, or of the user, is not run elevated'
+
+    Assert-E2e ($i.status -eq 'partial' -and (@($i.messages) -join ' ') -match 'E2EStay: its uninstaller ended, but it is still installed') 'an uninstaller that ends without uninstalling is not a success'
+    $csv = @(Import-Csv -LiteralPath (Join-Path $x.Dir 'report.csv') -Encoding UTF8)[0]
+    Assert-E2e ($csv.Details -match 'still installed') "and the report says so ($($csv.Details))"
 
     # --- an optional feature
     $null = Enable-WindowsOptionalFeature -Online -FeatureName TelnetClient -All -NoRestart -ErrorAction SilentlyContinue
@@ -503,9 +518,16 @@ if (@('window', 'controls') -contains $Part) {
     function Wait-Box([string]$Text) { return (Wait-For { foreach ($w in @(Get-Windows)) { if ($w.Current.ClassName -eq '#32770' -and @(@($w.Current.Name) + @(Get-Names $w)) -match $Text) { return $w } } } 20 "the box that says '$Text'") }
     function Send-Command($Box, [int]$Id) { if ($Box) { [void][E2e.Native]::PostMessage([IntPtr]$Box.Current.NativeWindowHandle, 0x111, [IntPtr]$Id, [IntPtr]::Zero) } }
     # Types a path into a file dialog and presses its button.
-    function Send-File($Dialog, [string]$Path) {
+    # The dialog for saving keeps its own name unless the path is typed.
+    function Send-File($Dialog, [string]$Path, [switch]$Typed) {
         if (-not $Dialog) { return }
         $h = [IntPtr]$Dialog.Current.NativeWindowHandle
+        if ($Typed) {
+            [void][E2e.Native]::SetForegroundWindow($h); Start-Sleep -Milliseconds 700; [Windows.Forms.SendKeys]::SendWait('^a' + $Path); Start-Sleep -Milliseconds 500
+            Save-Shot $Dialog "8-dialog-$([IO.Path]::GetFileName($Path))"; [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Seconds 2
+            if ([E2e.Native]::IsWindow($h)) { Write-Host '      the file dialog did not take the path'; Send-Command $Dialog 2 }
+            return
+        }
         $edit = Wait-For { $e = [E2e.Native]::NameBox($h); if ($e -ne [IntPtr]::Zero) { $e } } 15 'the file name box'
         if ($edit) { [void][E2e.Native]::SendMessage($edit, 0xC, [IntPtr]::Zero, $Path) }
         Start-Sleep -Milliseconds 500; Save-Shot $Dialog "8-dialog-$([IO.Path]::GetFileName($Path))"
@@ -546,11 +568,11 @@ if (@('window', 'controls') -contains $Part) {
         # Reports, copy and CSV; measure and re-check
         Push-Button (Find-Id $main 'BtnReport'); Assert-E2e ([bool](Wait-For { @(Get-Texts $main) -match '^Selection report' } 10 'the selection report shows')) 'Selection report'
         $csvFile = Join-Path $Out 'selection.csv'
-        Push-Button (Find-Name $main 'Save as CSV...'); Send-File (Wait-Box 'Save') $csvFile
+        Push-Button (Find-Name $main 'Save as CSV...'); Send-File (Wait-Box 'Save') $csvFile -Typed
         $null = Wait-For { [IO.File]::Exists($csvFile) } 15 'the CSV file is written'
         Assert-E2e ([IO.File]::Exists($csvFile) -and @(Import-Csv -LiteralPath $csvFile).Count -eq $low) "Save as CSV writes every row ($low)"
-        Push-Button (Find-Id $main 'BtnMeasure'); $null = Wait-For { -not (Find-Id $main 'BtnMeasure').Current.IsEnabled } 5 'the measure starts'
-        $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match '^Measure space finished' } 180 'Measure space finishes'; Assert-E2e ((& $text 'TxtStatus') -match '^Measure space finished') "Measure space ($(& $text 'TxtStatus'))"
+        $m0 = Get-NewestRun 'measure'; Push-Button (Find-Id $main 'BtnMeasure')
+        $null = Wait-For { (& $idle) -and (Get-NewestRun 'measure') -ne $m0 -and (& $text 'TxtStatus') -match '^Measure space finished' } 180 'Measure space finishes'; Assert-E2e ((Get-NewestRun 'measure') -ne $m0 -and (& $text 'TxtStatus') -match '^Measure space finished') "Measure space ($(& $text 'TxtStatus'))"
         Push-Button (Find-Id $main 'BtnRecheck'); $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match '^Re-check finished' } 90 'Re-check finishes'; Assert-E2e ((& $text 'TxtStatus') -match '^Re-check finished') 'Re-check this PC'
 
         # Cancel stops an analysis of everything

@@ -569,6 +569,12 @@ def main():
         p1(m.start(), 'Write-Output -NoEnumerate wraps a list in a PSObject')
     for m in re.finditer(r'(?im)(^|[=({;|]|\breturn)\s*,\s*\$[\w:]+(\.\w+)*\s*\|', flat):
         p1(m.start(), 'a list piped as one object (,$list | ...) reaches the next command wrapped in a PSObject; pipe $list.ToArray() or loop with foreach')
+    # P6 (1.13.2): searching text for a string, without saying how, follows the PC's culture. Under Thai settings PowerShell
+    # 7 ignores punctuation then: 'HKLM\\SOFTWARE'.IndexOf('\\') is 0. A [char], or a StringComparison, does not.
+    for m in re.finditer(r'\.(IndexOf|LastIndexOf|StartsWith|EndsWith)\(', flat[:raw.find('#region Self-test --')]):
+        if raw[m.end()] == "'" and not re.match(r"'[^'\n]*'\s*,[^\n]*?(StringComparison|\$oic\b)", raw[m.end():m.end() + 200]):
+            errors.append(f'line {flat.count(chr(10), 0, m.start()) + 1}: P6: {m.group(1)} of a string follows the PC\'s culture; '
+                          'give it a [char] or a [StringComparison]')
     # P5 (1.12.0): two or more typed catches on one try. In Windows PowerShell 5.1.26100, once a function has run 100 times,
     # an exception that fits none of them goes into the last one instead of the plain catch or the caller. One catch that
     # names several types works, and so does a plain catch that looks at the type (REFERENCE.md 9.21).
