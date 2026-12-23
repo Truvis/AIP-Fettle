@@ -526,7 +526,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.12.0'
+$script:FettleVersion = '1.13.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -13755,8 +13755,10 @@ function Invoke-FettleSelfTest {
     # Junction on Windows (no privilege needed), symbolic link elsewhere. Returns $true when created.
     function New-TestDirLink([string]$Link, [string]$Target) {
         if ($onWindows) {
-            $mk = Start-Process -FilePath (Join-Path (Join-Path $env:SystemRoot 'System32') 'cmd.exe') -ArgumentList ('/c mklink /J "{0}" "{1}"' -f $Link, $Target) -NoNewWindow -Wait -PassThru
-            return ($mk.ExitCode -eq 0)
+            # The link itself says whether it was made: 5.1's Start-Process loses the exit code of a program this short.
+            Start-Process -FilePath (Join-Path (Join-Path $env:SystemRoot 'System32') 'cmd.exe') -ArgumentList ('/c mklink /J "{0}" "{1}"' -f $Link, $Target) -NoNewWindow -Wait
+            $made = [IO.DirectoryInfo]::new($Link)
+            return ($made.Exists -and [bool]($made.Attributes -band [IO.FileAttributes]::ReparsePoint))
         }
         $null = New-Item -ItemType SymbolicLink -Path $Link -Target $Target
         return [IO.Directory]::Exists($Link)

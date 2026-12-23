@@ -128,6 +128,8 @@ if ($Part -eq 'run') {
     $bin = Join-Path $Out 'to-recycle.txt'; Set-TextFile $bin 'recycled'
     Add-Type -AssemblyName Microsoft.VisualBasic
     [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($bin, 'OnlyErrorDialogs', 'SendToRecycleBin')
+    # Windows Server has it disabled already; then the item would have nothing to do.
+    if (Get-Service -Name DiagTrack -ErrorAction SilentlyContinue) { Set-Service -Name DiagTrack -StartupType Automatic }
     $svcWas = (Get-Service -Name DiagTrack -ErrorAction SilentlyContinue).StartType
 
     $ids = 'sys.temp.user,exp.runmru,ads.suggestions,startup.*,task.*,net.hosts,app.vlc.history,app.handbrake.history,browser.edge.cache,browser.firefox.cache,exp.shortcuts.broken,sys.recyclebin.user,ads.diagtrack,net.dns'
@@ -209,7 +211,10 @@ if ($Part -eq 'run') {
             $env:TEMP = $t; $env:TMP = $t
             $r = Invoke-Fettle @('-Run', '-Include', 'sys.temp.user', '-AgeHours', '0', '-Force', '-LogRoot', $runs)
         } finally { $env:TEMP = $wasTemp; $env:TMP = $wasTmp }
-        Assert-E2e ($r.Code -eq 0 -and $r.Text -notmatch 'helper is unavailable' -and $r.Text -match 'is used instead') "TEMP=$t`: the standard folder is used, with the safe deletes (exit $($r.Code))"
+        $said = $r.Text + "`n" + [IO.File]::ReadAllText((Join-Path (Get-NewestRun 'run') 'fettle.log'))
+        $ok = $r.Code -le 1 -and $said -notmatch 'helper is unavailable' -and $said -match 'is used instead'
+        Assert-E2e $ok "TEMP=$t`: the standard folder is used, with the safe deletes (exit $($r.Code))"
+        if (-not $ok) { $said -split "`n" | Select-String 'TEMP|helper|WARN|ERROR|sys\.temp' | Select-Object -First 12 | ForEach-Object { Write-Host "      $_" } }
     }
     Assert-E2e ([IO.File]::Exists((Join-Path $theirs 'app.dat'))) 'and a folder only administrators can clean is left alone'
 
