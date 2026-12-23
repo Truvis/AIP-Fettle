@@ -2,6 +2,33 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.13.2
+
+A full second review, with two fresh pairs of eyes and end-to-end tests that now run every switch, nearly every handler
+and every button of the window for real, on Windows Server 2022 and 2025. No item was added or removed.
+
+**Two items that did harm.** "Debloat: Microsoft apps" offered the shared runtime packages of the Windows App SDK as
+apps to remove; other apps need them, so they are protected now. "Dev Home" was selected by the Debloat preset, but the
+Store delivers Windows Advanced Settings under that package name today; the item has its new name and is no longer
+selected by itself.
+
+**Fixed.** Undo of "Reset Windows Update components" failed every time, because Windows makes the folders again at once.
+Items that set diagnostic data to Required turned it back on where it was off. A desktop program counted as uninstalled
+when its uninstaller had only started or was cancelled, and a Disk Cleanup item as done when Windows does not let it be
+used. Clearing the clipboard, Wi-Fi profiles and System File Checker could fail and say done. Re-check this PC did not
+see an app that was put back after Fettle removed it. The BitLocker wipe left no USB stick out. After an upgrade on a PC
+with Thai settings, old runs stayed the newest.
+
+**Reports.** The page, the file and the window say why an item failed or finished partly. Totals take a file once
+whatever counted it: items, community rules, or two lines of one rule. The window's report follows a new Analyze.
+
+**Security.** Under Turkish or Thai settings, some values the registry rules protect could be written by a catalog you
+load yourself. The enterprise certificate store is protected too. Run as administrator, Fettle no longer cleans in the
+profile of another account when `%TEMP%` or Firefox's list of profiles points there.
+
+**The Edge items** now say what Edge ignores when you are signed in with a personal Microsoft account: most of the
+policies on ads and AI. (REFERENCE.md 9.24)
+
 ## 1.13.1
 
 The first fixes from runs on real desktops, Windows 10 22H2 and Windows 11 26H2, where the self-test passes and a dry run
