@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.13.2 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.13.3 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
 ![The Fettle window in its Light theme, not elevated, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report beside the count of 12 selected; the tree's two sections, File cleanup with 3.19 GB and OS cleanup with 7.1 MB, and their categories with what each would free, System cleanup 3.06 GB; on the right the Selection report: 12 items, 3.12 GB to free measured on 4 items, 2 measured only as administrator and 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.05 GB; and at the bottom At least 3.12 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
@@ -272,7 +272,7 @@ free space on C:, so it says how to free some.
 ### The development checks
 
 The four checks in `dev/` run without PowerShell. The image is their real output for 1.11.0, in Git Bash on the
-Windows test PC; the table under [Development](#development) says what each one checks and has the results for 1.13.2.
+Windows test PC; the table under [Development](#development) says what each one checks and has the results for 1.13.3.
 
 ![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 264 of 265 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
@@ -283,7 +283,8 @@ Windows 7 SP1 and 8.1 need Windows Management Framework 5.1 installed first. Use
 (64-bit on 64-bit Windows) in FullLanguage mode. Most system items need an elevated PowerShell; per-user items work
 without one. Started from PowerShell 7, Fettle relaunches itself in Windows PowerShell 5.1 when it is installed.
 Where Windows 11's Administrator protection is on, Windows elevates programs as a hidden account: run Fettle elevated
-for system items, and once more without elevation for per-user items, which it skips under that account.
+for system items, and once more without elevation for per-user items, which it skips under that account. Fettle keeps
+its files in your own folder all the same; where it cannot, it says so and prints the command that copies the file to you.
 
 **The quickest way** is the one line under [Run it now](#run-it-now). That copy stays in `%LOCALAPPDATA%\Fettle`.
 To run the doctor, or any step below, from it, give its full path:
@@ -517,7 +518,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.13.2): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.13.3): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -538,7 +539,7 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.13.2 |
+| Tool | What it does | Result for 1.13.3 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 824/824 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
