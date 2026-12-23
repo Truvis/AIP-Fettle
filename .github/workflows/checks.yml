@@ -1,0 +1,45 @@
+name: checks
+on:
+  push:
+    branches: [truai/vigilant-noether-21kvyh]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: host
+        shell: powershell
+        run: |
+          $PSVersionTable | Out-String
+          [Environment]::OSVersion.Version.ToString()
+          whoami /groups | Select-String 'S-1-16|S-1-5-32-544'
+          [Environment]::UserInteractive
+          Get-Process -Id $PID | Select-Object SessionId, ProcessName | Out-String
+      - name: self-test 5.1
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -SelfTest
+      - name: self-test 7
+        if: always()
+        shell: cmd
+        run: pwsh.exe -NoProfile -File Fettle.ps1 -SelfTest
+      - name: doctor
+        if: always()
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -Doctor
+      - name: list
+        if: always()
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -List -MaxRisk low
+      - name: analyze deep
+        if: always()
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File Fettle.ps1 -Analyze -Preset deep
