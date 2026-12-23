@@ -28,6 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LINT = os.path.join(HERE, 'lint_catalog.py')
@@ -35,6 +36,21 @@ PS1 = None  # set in main()
 sys.path.insert(0, HERE)
 import fettle_ref as ref  # noqa: E402
 import embed  # noqa: E402
+
+
+def run_check(script, mutants, suffix, write):
+    """Runs a check on every mutant, half as many at a time as the PC has processors, and yields (mutant, result) in
+    order. write(mutant, path) writes the mutant's copy, which is deleted once it is checked."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def one(pair):
+            path = os.path.join(tmp, '%d%s' % (pair[0], suffix))
+            write(pair[1], path)
+            try:
+                return subprocess.run([sys.executable, '-I', script, path], capture_output=True, text=True)
+            finally:
+                os.remove(path)
+        with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+            yield from zip(mutants, pool.map(one, enumerate(mutants)))
 
 
 def item(doc, iid):
@@ -599,7 +615,8 @@ def lm_journal_appfile_item_unchecked():
 def lm_literal_case_sensitive():
     def mutant(base, name, want_dir=None):
         p = os.path.join(base, name)
-        if os.path.exists(p) and (want_dir is None or os.path.isdir(p) == want_dir):
+        # The names as listed: os.path.exists ignores case on Windows, where this mutant would then be no mutant.
+        if os.path.isdir(base) and name in os.listdir(base) and (want_dir is None or os.path.isdir(p) == want_dir):
             return p
         return None
     return '_ci_child', mutant
@@ -1699,6 +1716,9 @@ STATIC_MUTANTS = [
                                                                          'function Update-FettleApplicability($Ctx, [psobject]$Items) {'), 'P1:'),
     ('catalog list piped as one object', lambda t: _sub_once(t, '    foreach ($it in @($Items)) {',
                                                              '    foreach ($it in @(,$Items | Where-Object { $_ })) {'), 'P1:'),
+    # P5 (1.12.0): the two typed catches of 1.11.0 are back.
+    ('two typed catches on one try', lambda t: _sub_once(t, 'catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $true }',
+                                                         'catch [IO.FileNotFoundException] { return $true }\r\n    catch [IO.DirectoryNotFoundException] { return $true }'), 'P5:'),
     # P2 (1.5.3): -Analyze starts no program; the 1.5.2 order of the WMI repository handler is back.
     ('WMI verify run before the analyze check', lambda t: _move_line(t, "    if ($Analyze) { Add-FettleMessage $Stats 'would run winmgmt",
                                                                     "    $text = ($v.StdOut + ' ' + $v.StdErr).Trim()\r\n"),
@@ -1857,17 +1877,17 @@ def run_static_mutants(ps1):
         print('baseline Fettle.ps1 fails the static check; fix it first')
         return len(STATIC_MUTANTS)
     failed = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        for name, fn, expect in STATIC_MUTANTS:
-            mp = os.path.join(tmp, 'Fettle.ps1')
-            with open(mp, 'w', encoding='utf-8-sig', newline='') as fh:
-                fh.write(fn(base))
-            r = subprocess.run([sys.executable, '-I', STATIC, mp], capture_output=True, text=True)
-            killed = r.returncode != 0 and expect in r.stdout
-            print(f'{"killed " if killed else "SURVIVED"}  static: {name:40s} expects: {expect}')
-            if not killed:
-                failed += 1
-                print('    ' + '\n    '.join(r.stdout.strip().splitlines()[-4:]))
+
+    def write(mutant, mp):
+        with open(mp, 'w', encoding='utf-8-sig', newline='') as fh:
+            fh.write(mutant[1](base))
+
+    for (name, fn, expect), r in run_check(STATIC, STATIC_MUTANTS, '.ps1', write):
+        killed = r.returncode != 0 and expect in r.stdout
+        print(f'{"killed " if killed else "SURVIVED"}  static: {name:40s} expects: {expect}')
+        if not killed:
+            failed += 1
+            print('    ' + '\n    '.join(r.stdout.strip().splitlines()[-4:]))
     print(f'{len(STATIC_MUTANTS) - failed}/{len(STATIC_MUTANTS)} static mutants killed by the static check')
     return failed
 
@@ -1886,19 +1906,19 @@ def main():
         print(r.stdout[-2000:])
         return 1
     failed = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        for fn, expect in MUTANTS:
-            doc = copy.deepcopy(base)
-            fn(doc)
-            mp = os.path.join(tmp, fn.__name__ + '.json')
-            with open(mp, 'w', encoding='utf-8') as fh:
-                json.dump(doc, fh, ensure_ascii=False)
-            r = subprocess.run([sys.executable, '-I', LINT, mp], capture_output=True, text=True)
-            killed = r.returncode != 0 and expect in r.stdout
-            print(f'{"killed " if killed else "SURVIVED"}  {fn.__name__:36s} expects: {expect}')
-            if not killed:
-                failed += 1
-                print('    lint exit %d; last lines:\n    %s' % (r.returncode, '\n    '.join(r.stdout.strip().splitlines()[-4:])))
+
+    def write(mutant, mp):
+        doc = copy.deepcopy(base)
+        mutant[0](doc)
+        with open(mp, 'w', encoding='utf-8') as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+
+    for (fn, expect), r in run_check(LINT, MUTANTS, '.json', write):
+        killed = r.returncode != 0 and expect in r.stdout
+        print(f'{"killed " if killed else "SURVIVED"}  {fn.__name__:36s} expects: {expect}')
+        if not killed:
+            failed += 1
+            print('    lint exit %d; last lines:\n    %s' % (r.returncode, '\n    '.join(r.stdout.strip().splitlines()[-4:])))
     print(f'{len(MUTANTS) - failed}/{len(MUTANTS)} catalog mutants killed by the lint')
     failed += run_logic_mutants()
     failed += run_static_mutants(PS1)

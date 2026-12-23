@@ -256,10 +256,11 @@ HIVES = {'HKEY_CURRENT_USER': 'HKCU', 'HKEY_LOCAL_MACHINE': 'HKLM', 'HKEY_USERS'
 
 def reg_norm(path):
     """Mirror of ConvertTo-FettleRegPath: the path with a short hive name (HKLM, HKCU, HKU, HKCR) and no
-    trailing backslash; None for an empty path, an unknown hive or a . or .. segment."""
-    if not path:
+    trailing or doubled backslash; None for an empty path, an unknown hive, a control character or a . or ..
+    segment."""
+    if not path or re.search(r'[\x00-\x1f]', path):
         return None
-    p = path.strip().rstrip('\\')
+    p = re.sub(r'\\{2,}', r'\\', path.strip()).rstrip('\\')
     head, sep, rest = p.partition('\\')
     h = HIVES.get(head.upper())
     if h is None:
@@ -278,8 +279,9 @@ def _reg_under(path, root):
 def check_regkey(path):
     """Mirror of Test-FettleRegKeyAllowed: None when a key may be deleted or emptied, else the reason:
     bad-key; registry-system-key (under SYSTEM, SECURITY, SAM, HARDWARE or the BCD);
-    registry-protected-key (a protected key, or one above it); registry-too-shallow (fewer than
-    three levels). Corpus registryCases."""
+    registry-protected-key (a protected key, or one above it, under any of its names); registry-too-shallow
+    (fewer than three levels); registry-value-denied (the key of a value no item may delete). Corpus
+    registryCases."""
     p = reg_norm(path)
     if not p:
         return 'bad-key'
@@ -290,6 +292,15 @@ def check_regkey(path):
             return 'registry-protected-key'
     if len(p.split('\\')) < 3:
         return 'registry-too-shallow'
+    k = reg_rule_key(p).lower()
+    for q in REG_PROTECTED:
+        rk = reg_rule_key(q).lower()
+        if k == rk or rk.startswith(k + '\\'):
+            return 'registry-protected-key'
+    for _rid, key, subtree, _names, mode in REG_VALUE_DENY:
+        rk = key.lower()
+        if mode in ('all', 'weaken') and (k == rk or rk.startswith(k + '\\') or (subtree and k.startswith(rk + '\\'))):
+            return 'registry-value-denied'
     return None
 
 
@@ -715,7 +726,7 @@ GENERIC_ACCOUNTS = frozenset({'administrator', 'admin', 'user', 'owner', 'guest'
 def redaction_rules(facts):
     """Mirror of New-FettleRedactionRules: [(compiled regex, token)] in the order they must run:
     email addresses; literal needles, longest first (profile and OneDrive folders, account,
-    computer and domain names; a path also with doubled backslashes); the variable parts of
+    computer and domain names; a path also with doubled backslashes or forward slashes); the variable parts of
     SIDs; any other folder under a users root. Corpus redactionCases with redactionFacts."""
     lits = []
     seen = set()
@@ -733,10 +744,13 @@ def redaction_rules(facts):
         seen.add(n.lower())
         lits.append((n, token, kind, len(lits)))
         if '\\' in n:
-            d = n.replace('\\', '\\\\')
-            if d.lower() not in seen:
-                seen.add(d.lower())
-                lits.append((d, token, kind, len(lits)))
+            forms = [n.replace('\\', '\\\\')]
+            if kind == 'path':
+                forms += [n.replace('\\', '/'), n.replace('\\', '/').replace(' ', '%20')]
+            for d in forms:
+                if d.lower() not in seen:
+                    seen.add(d.lower())
+                    lits.append((d, token, kind, len(lits)))
 
     for d in facts.get('oneDrive') or []:
         add(d, '<ONEDRIVE>', 'path')
@@ -775,7 +789,7 @@ def redaction_rules(facts):
     ur = (facts.get('usersRoot') or '').strip().rstrip('\\/')
     if len(ur) >= 2 and not ur.lower().endswith('\\users'):
         roots.append(ur + '\\')
-    for r in roots:
+    for r in [f for r in roots for f in (r, r.replace('\\', '\\\\'), r.replace('\\', '/'))]:
         rules.append((re.compile('(?<=' + re.escape(r) + ')' + USERS_KEEP + USER_NAME, re.I), '<USER>'))
     return rules
 
@@ -1097,7 +1111,7 @@ def reg_export_problem(text, key):
     want = reg_norm(key)
     if not want:
         return 'bad-key'
-    lines = re.split(r'\r?\n', text or '')
+    lines = re.split(r'\r\n|\n|\r', text or '')
     first = lines[0].strip().lstrip('\ufeff') if lines else ''
     if first not in ('Windows Registry Editor Version 5.00', 'REGEDIT4'):
         return 'not-a-reg-export'
@@ -1111,6 +1125,13 @@ def reg_export_problem(text, key):
         name = line[1:-1]
         if name.startswith('-'):
             name = name[1:]
+        ctl = re.search(r'[\x01-\x1f]', name)
+        if ctl:
+            cut = name.rfind('\\', 0, ctl.start() + 1)
+            above = reg_norm(name[:cut]) if cut > 0 else None
+            if not above or not _reg_under(above, want):
+                return 'outside-key'
+            name = re.sub(r'[\x01-\x1f]', '_', name)
         p = reg_norm(name)
         if not p or not _reg_under(p, want):
             return 'outside-key'
@@ -1175,7 +1196,9 @@ def reg_rule_key(full):
         return None
     head, _, rest = p.partition('\\')
     if head == 'HKU':
-        rest = rest.partition('\\')[2]
+        user, _, rest = rest.partition('\\')
+        if user.lower().endswith('_classes'):
+            rest = 'SOFTWARE\\Classes' + ('\\' + rest if rest else '')
     elif head == 'HKCR':
         rest = 'SOFTWARE\\Classes' + ('\\' + rest if rest else '')
     low = rest.lower()
@@ -1199,6 +1222,21 @@ def ps_string(v):
     return str(v)
 
 
+def reg_number_is_zero(kind, value):
+    """True when ConvertTo-FettleRegData would store this value as 0, or could not convert it."""
+    try:
+        if value is None or isinstance(value, (bool, int)):
+            n = int(value or 0)
+        elif isinstance(value, float):
+            n = round(value)
+        else:
+            s = ps_string(value).strip()
+            n = 0 if not s else int(s, 16) if s.lower().startswith('0x') else round(float(s))
+    except (ValueError, OverflowError):
+        return True
+    return (n & 0xFFFFFFFF if kind.lower() == 'dword' else n) == 0
+
+
 def reg_value_denied(full, name, kind, value):
     """The deny rule a regvalue action breaks, or None."""
     k = reg_rule_key(full)
@@ -1206,7 +1244,10 @@ def reg_value_denied(full, name, kind, value):
         return None
     kl = k.lower()
     delete = (kind or '').lower() == 'delete'
-    zero = (not delete) and ps_string(value).strip() == '0'
+    if (kind or '').lower() in ('dword', 'qword'):
+        zero = reg_number_is_zero(kind, value)
+    else:
+        zero = (not delete) and ps_string(value).strip() == '0'
     for rid, key, subtree, names, mode in REG_VALUE_DENY:
         kk = key.lower()
         if not (kl == kk or (subtree and kl.startswith(kk + '\\'))):

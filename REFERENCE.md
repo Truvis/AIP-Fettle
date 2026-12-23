@@ -697,7 +697,7 @@ Asked to comment all of the code so that it says what each part does and why, 1.
 | N5 | In the Explorer phase, after a cancel, the retry check reads the previous item's result; if that item had files in use, its result is removed and the report says it was cancelled before it ran. | Report accuracy after a cancel. |
 | minor | `Invoke-FettleCapability` says Features on Demand need elevation also when an elevated `Get-WindowsCapability` failed (the log has the real error; fixed in 1.5.3, section 9.10, W6). The rewritten `msiexec` branch of `Invoke-FettleWin32` does not add "restart needed" for 1641 and 3010 as the first branch does. The Disk Cleanup note counts free space on the system drive, while `/sagerun` cleans every drive [VERIFIED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cleanmgr]. `-Doctor` calls `RunAsPPL` 2 configured on every build, but Microsoft enforces 2 only from Windows 11 22H2 [VERIFIED: https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection]. The bug report's fallback zipper, used only when `Compress-Archive` is missing, would include its own zip in an elevated report. | Messages and edge cases. |
 
-N1 and N3 are the two worth fixing first; each fix is local to one function.
+N1 and N3 are the two worth fixing first; each fix is local to one function. 1.12.0 fixes N1, N2, N3 and N5 (section 9.21).
 
 ### 9.10 Fettle 1.5.3: first run on Windows
 
@@ -1257,6 +1257,71 @@ Not tested: the window elevated, where the items that need an administrator woul
 | Parse | 0 errors in Windows PowerShell 5.1.26100 and PowerShell 7.7.1 |
 | `-SelfTest` | PowerShell 7.7.1: 1527 passed, 0 failed. Windows PowerShell 5.1: 1525 passed, 2 failed, the two SafeFs checks above. The winapp2 parity section skipped in both |
 
+### 9.21 Fettle 1.12.0: a review of the whole script
+
+The owner asked for a full review: better features and functions, speed, and security, without breaking anything. Four reviewers read the script in parts (safety and undo, engine and process handling, handlers and bug report, window and importer); each finding was checked in the code, and those marked "seen" below were reproduced on 1.11.0 first. A fifth reviewer then read the finished change for anything it broke. It found six points, among them that a value could be deleted without an undo record on a full disk; five are fixed and in the self-test or checked by hand, and the sixth is the junction note under Security.
+
+**Speed.** Windows PowerShell 5.1 on the test PC, not elevated, two runs of each version, nothing else running:
+
+| Step | 1.11.0 | 1.12.0 | What changed |
+| --- | --- | --- | --- |
+| Loading the catalog | 3.2 and 4.5 s | 0.3 s | fields added as `PSNoteProperty` objects, not with `Add-Member` |
+| Startup tasks | 0.9 and 1.9 s | 0.2 to 0.3 s | Task Scheduler's COM interface, without the `\Microsoft` folder, which was left out afterwards anyway |
+| Checking what is installed | 6.6 and 5.3 s | 2.3 and 1.8 s | Windows is asked for its optional features at the start, and the answer is collected when needed |
+| Dry run of the 109 items that can be measured | 27.0 and 27.7 s | 5.7 and 5.6 s | guard checks compared in place, one app lookup per wildcard, event logs asked for by name |
+
+Both versions found the same 109 results and 3,632,485,870 bytes. `-List -All` prints the same 3805 lines, and `-Analyze -Preset deep` gives the same 34 results in 5.1 and 7.7. Also faster, by the reviewers' measurements: finding the entries in XML settings files (1.1 to 2.8 s to 43 ms on their test files) and redacting a report (2.6 to 0.8 s). The importer builds file actions in place, and a filter opens its matches only up to 200 rows.
+
+**Bugs fixed.**
+
+| Where | Before | Now |
+| --- | --- | --- |
+| Startup apps, undo (seen) | PowerShell unrolls an array a function returns, so binary and multi-string registry data reached `SetValue` as something else. Disabling a startup app always failed; undo of such values failed. | `ConvertTo-FettleRegData` returns the array whole |
+| Shortcuts (seen) | `WScript.Shell` gives a target in the ANSI code page. A working shortcut to a file with Japanese or Greek letters looked broken and was moved to the run folder. | The shell's own property decides (`System.Link.TargetParsingPath`), and only a path Windows says is missing counts |
+| Tool output (seen) | The OEM code page came from the regional format, which has none for about a third of them (en-SE, en-DE, hi-IN): an error at the first tool | The system's OEM code page, from the registry |
+| Exit codes (seen) | 5.1's `Start-Process` loses the exit code of a tool that ends before its handle is opened; the step then failed. Seen with a deliberate pause, not in about 2,090 normal starts. | `Process.Start`; output is copied while the tool runs, and a child left running no longer holds Fettle up |
+| Typed catches (seen) | Once a function has run 100 times, 5.1 sends an exception that fits none of two or more typed `catch` blocks into the last one. An unexpected registry error could count as "access denied". | One `catch` with several types; static rule P5 refuses the pattern |
+| Services (N1, N3) | Services already stopped were not restarted when the next one failed; services of other signed-in users were stopped | Each is listed for restart before it is stopped; only this session's instances |
+| Cancel | An item stopped part way said "done"; Cancel while the window checked the PC was lost and the run went on; one pressed earlier could cut an undo short | Status `cancelled`; the run stops; an undo is not cancelled, and hive and service steps that must be finished are finished |
+| Firefox | Clearing site storage deleted `moz-extension+++*`, the settings of extensions | Kept |
+| Opera | Only the old single-profile layout | Also `Default`, `Profile N` and the cache under `%LOCALAPPDATA%` |
+| Commands without a time limit (N2) | Stopped after about 200 ms | 10 minutes |
+| Journal and report | A failed write could leave half a file, and ended a run that had nothing to undo, such as a cleanup on a full disk | Written beside and swapped in. A run stops only when it made changes that neither copy of the journal records |
+| Registry backups | A backup the undo would refuse (a string value with a lone carriage return and a `[`) was found out at undo, with the key gone | The undo's own check runs right after the export; when it fails, nothing is deleted |
+| Administrator protection (seen) | Windows 11 then elevates programs as a hidden account, `ADMIN_<name>`, whose `AppData` is the user's own folder under another name. The link check refused it, so an elevated run stopped with "The run folder ... leads to ..." unless `-LogRoot` named another folder | Fettle uses the folder's real name, and lets the user read the run folder (`Get-FettlePairedUser`) |
+| Smaller ones | msiexec 1641 and 3010, pnputil 3010, a stopped wipe's `EFSTMPWP` folder, the restore point interval, the Explorer retry count (N5), a feature query that failed read as "not installed", the real error behind an early crash | Handled |
+
+**Security.**
+
+- **Registry deny list.** `HKLM\\SOFTWARE` with a doubled backslash, and the same keys under `WOW6432Node`, `HKU\<SID>` or `HKCR`, passed rules written for the plain name (seen). Paths are now brought to one form first, control characters are refused, and a key or named value that holds one an item may not weaken is refused as a whole (`registry-value-denied`). 28 new corpus cases, in the engine and the Python reference. Some community rules may be refused that ran before.
+- **Uninstall commands.** Elevated, an uninstall entry that has `rundll32`, `cmd`, PowerShell or another Windows host run a file other accounts can change is refused (`Test-FettleHostedUninstall`).
+- **Modules.** Elevated, `PSModulePath` is cut to the module folders of Windows, so a module in the user's Documents cannot stand in for one of them.
+- **Bug report.** Each file is read through one handle, and links are left out when elevated: a program running as you could otherwise have had a file only administrators can read copied into the report. Paths with forward slashes, `%20` or doubled backslashes are redacted too.
+- **Undo as another administrator.** The protected journal records whose run it was; entries on that user's registry and app files are skipped when someone else restores it.
+- **Writes into the profile, elevated.** `settings.json` and `winapp2.ini` are written only while their folder is held open and leads where its path says (`Lock-FettleOwnFolder`). On a PC whose `C:\Users` was moved with a junction, an elevated Fettle therefore no longer saves them; its default run folder was refused there before. New protected folders are checked for other writers after they are made.
+- **Links in the window** open only for `http` and `https`; a catalog loaded with `-CatalogPath` could name a program.
+
+**Administrator protection.** The hidden account's folder is accepted only when it leads to `AppData\Local` in the profile that `ProfileList`, which only administrators can change, records for the user signed in at this session. Every other link is refused as before. Only two things follow from it: where Fettle keeps its own files, and that this user may read, not change, an elevated run's folder. Per-user items stay skipped, because the registry and the rest of the profile are the hidden account's; Fettle without administrator rights does those. "Temp folders of all user profiles" leaves out the hidden account, whose temp folder is the user's, which is in the list already. Found when the owner's first elevated dry run of 1.12.0 on the test PC stopped before it began; 1.11.0 has the same check.
+
+**The window.** The confirmation lists what loses data first, up to 20 names and how many more, and how many selected items the filter hides. Restart as administrator passes the options on (`Get-FettleRelaunchOptions`). The main window, Settings and About stay inside the work area; Settings scrolls and keeps its buttons in view. Clear selection keeps the list and the last results. Space ticks the row that has the focus. Settings remembers only what was changed there. Select all uses a filter typed a moment before. The command line's selection switches set what is ticked at first. Old `-measure` folders go, except the newest five and any that hold something else.
+
+**Behaviour that differs.** A registry value deleted by name is journaled on its own, with its data, and the journal is on disk before the value goes; when it cannot be saved, nothing is deleted. The export of the whole key remains for keys, and for values whose text looks like a date, which PowerShell 7.0 to 7.4 would read back from JSON in another form. With `-NoRegistryBackup` nothing is saved, as before. Status `cancelled` is used for an item that had started. The gaps N1, N2, N3 and N5 of section 9.9 are closed; N4 is unused state and stays.
+
+**Tested on the test PC**, not elevated: `-SelfTest`, `-List`, `-Analyze` and `-Doctor`; the window on a hidden desktop in 5.1 and 7.7 (selection, keys, filter, confirmation answered with Cancel, Cancel during the check, Analyze, Measure space, closing during an undo, a 420-unit high screen); the run folder the hidden account of Administrator protection would get, made with its real path; the undo of named values on throwaway keys; shortcuts to Japanese and Greek names, working and broken.
+
+Not tested: anything elevated, so none of the changes above marked elevated, nor services, features, wipes and the protected journal on the real system; a real `-Run`; real Opera and Firefox profiles (scratch folders only); an undo by another administrator; Windows 7 to 10; how many rules of the current `winapp2.ini` the stricter registry rules refuse.
+
+**Results.**
+
+| Check | Result |
+| --- | --- |
+| Catalog | 455 items in 14 categories and 3 sections; 63 known issues (unchanged) |
+| `lint_catalog.py` | 0 errors, 0 warnings; 789/789 corpus cases |
+| `ps_static_check.py`, `ps_audit.py` | 0 errors; 52 review notes |
+| `theme_check.py` | 0 findings |
+| `mutation_lint.py` | 266/266: 50/50 catalog, 113/113 logic, 91/91 static, 10/10 issues-table, 2/2 engine-list. `lm_literal_case_sensitive` now compares with the folder's listing, so it is caught on Windows too; mutants run several at a time |
+| `-SelfTest` | 1595 passed, 0 failed, in Windows PowerShell 5.1.26100 and PowerShell 7.7.1, the winapp2 parity section skipped |
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
@@ -1458,7 +1523,7 @@ Matched after each item that failed, finished partly or was skipped; the fix is 
 | `files-in-use`: Files are in use | `0x80070020` or `0x80070021`; text matching `being used by another process`; a `locked` count. 32 is ERROR_SHARING_VIOLATION and 33 is ERROR_LOCK_VIOLATION. Fettle asks Restart Manager (RmGetList) which programs hold the files. | Fettle names the programs that hold them. Close those (often a browser, Teams or Office) and run the item again, or tick 'Ask programs holding files to close' in Settings (-CloseLockingApps). Where only administrators can change the files, -DeleteAtRestart (also in Settings) deletes them at the next restart. Otherwise restart Windows and run the item before opening anything else. | verified: [1](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-), [2](https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist) |
 | `access-denied`: Windows denied access | `0x80070005`; text matching `access is denied` or `access to the path .* is denied`; a `denied` count. 5 is ERROR_ACCESS_DENIED. | Run Fettle as administrator for system items. If it already runs elevated, the files are protected by their owner, by antivirus or by Controlled folder access; Windows Security > Protection history shows blocks. | verified: [1](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-), [2](https://learn.microsoft.com/defender-endpoint/controlled-folders) |
 | `needs-admin`: The item needs administrator rights | text matching `needs? elevation` or `elevated permissions are required` | Run Fettle as administrator: right-click Windows PowerShell and choose 'Run as administrator', or use 'Restart as administrator' in the window. | Fettle's own check |
-| `elevated-other-account`: Fettle runs elevated as a different account | text matching `elevated as a different account` or `which is not the signed-in user` | Per-user items would act on that administrator's profile, so Fettle skips them. Run them from the account whose profile you want cleaned. | Fettle's own check |
+| `elevated-other-account`: Fettle runs elevated as a different account | text matching `elevated as a different account` or `which is not the signed-in user` | Per-user items would act on that administrator's profile, so Fettle skips them. Run them from the account whose profile you want cleaned; on a PC with Administrator protection, run Fettle without administrator rights for them. | Fettle's own check |
 | `run-folder-redirected`: The run folder leads somewhere else | text matching `the (run\|bug report) folder .* leads to .* through a link` | An elevated Fettle will not write its log, backups, undo journal or bug report through a junction, symbolic link, mounted folder or subst drive. For runs, pass -LogRoot with a plain folder on a local drive; for a bug report, run -BugReport from a PowerShell that is not elevated. If nothing on this PC should create links in your profile, find out what did. | Fettle's own check |
 | `root-redirected`: A folder Fettle cleans leads somewhere else | text matching `refused root-redirected` | Fettle skipped it: the folder, or one above it, is a junction, link, mounted folder or subst drive, so the files are not where the path says. Clean the real folder instead. | Fettle's own check |
 | `delete-redirected`: A folder turned into a link while Fettle was deleting | text matching `delete refused: .* now leads outside`. Elevated deletes go through SafeFs: each entry is opened without following a final link, and the handle is checked with GetFinalPathNameByHandle before it is deleted. | Fettle refused to delete through it. A junction swapped in during a clean is how elevated cleaners are tricked into deleting system files; if nothing on this PC should do that, find out what created it. | verified: [1](https://www.zerodayinitiative.com/blog/2022/3/16/abusing-arbitrary-file-deletes-to-escalate-privilege-and-other-great-tricks), [2](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew) |

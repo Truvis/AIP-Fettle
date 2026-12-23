@@ -2,6 +2,34 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.12.0
+
+A review of the whole script, for speed, bugs and security. No item was added or removed. On the test PC a dry run
+of all 109 items Fettle can measure takes 5.7 seconds instead of 27, and loading the lists and checking the PC
+takes about 3.5 instead of 12; the results are the same, item by item.
+
+**Fixed.** Disabling a startup app failed every time. Undo restored binary and multi-string registry values wrongly
+or not at all. Working shortcuts to files with, for example, Japanese or Greek names were judged broken and moved
+away. Fettle stopped when it ran a Windows tool under some regional formats, such as English (Sweden). A tool that
+finished very quickly could be reported as failed. A service stopped for an item stayed stopped when a second one
+would not stop, and services of other signed-in users were stopped too. Clearing Firefox site storage also deleted
+the settings of extensions. The profile folders of newer Opera versions were passed over. An item stopped by Cancel
+now says so instead of "done". Where Windows 11's Administrator protection is on, Fettle could not run as
+administrator with its default folder; now it can, and you can read the reports of such runs.
+
+**Security.** The rules on registry keys no item may change could be passed with a doubled backslash, or through
+other names of the same key. Run as administrator, Fettle now loads PowerShell modules only from Windows' own
+folders, refuses uninstall commands that have a Windows tool run a file other accounts can change, leaves linked
+files out of bug reports, and does not write its settings or winapp2.ini through a link. An undo by another
+administrator leaves the first user's settings alone. A link in a loaded catalog opens only when it is a web
+address.
+
+**The window.** Cancel during "Checking what is installed" now stops the run, and an undo is no longer cut short.
+The run confirmation names what loses data first and counts selected items the list does not show. Restart as
+administrator keeps the options from Settings. The windows fit small screens. Space ticks a row, and rows have
+names for screen readers. -Preset, -Category, -Include, -Exclude and -MaxRisk choose what is selected when the
+window opens. Measure space keeps its newest five run folders. (REFERENCE.md 9.21)
+
 ## 1.11.0
 
 Every item in the window's list shows beside its name how much disk space it would free, as the sections,

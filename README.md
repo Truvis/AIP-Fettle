@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.11.0 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.12.0 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
 ![The Fettle window in its Light theme, not elevated, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report beside the count of 12 selected; the tree's two sections, File cleanup with 3.19 GB and OS cleanup with 7.1 MB, and their categories with what each would free, System cleanup 3.06 GB; on the right the Selection report: 12 items, 3.12 GB to free measured on 4 items, 2 measured only as administrator and 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.05 GB; and at the bottom At least 3.12 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
@@ -255,8 +255,8 @@ free space on C:, so it says how to free some.
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. This is their real output for 1.11.0, in Git Bash on the Windows test
-PC; the table under [Development](#development) says what each one checks.
+The four checks in `dev/` run without PowerShell. The image is their real output for 1.11.0, in Git Bash on the
+Windows test PC; the table under [Development](#development) says what each one checks and has the results for 1.12.0.
 
 ![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 264 of 265 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
@@ -266,6 +266,8 @@ PC; the table under [Development](#development) says what each one checks.
 Windows 7 SP1 and 8.1 need Windows Management Framework 5.1 installed first. Use the PowerShell that matches the OS
 (64-bit on 64-bit Windows) in FullLanguage mode. Most system items need an elevated PowerShell; per-user items work
 without one. Started from PowerShell 7, Fettle relaunches itself in Windows PowerShell 5.1 when it is installed.
+Where Windows 11's Administrator protection is on, Windows elevates programs as a hidden account: run Fettle elevated
+for system items, and once more without elevation for per-user items, which it skips under that account.
 
 **The quickest way** is the one line under [Run it now](#run-it-now). That copy stays in `%LOCALAPPDATA%\Fettle`.
 To run the doctor, or any step below, from it, give its full path:
@@ -367,7 +369,7 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 
 | Switch | Meaning |
 |---|---|
-| `-Preset <name>` | One of the presets below. `-Analyze` and `-Run` use `safe` when nothing else is selected. |
+| `-Preset <name>` | One of the presets below. `-Analyze` and `-Run` use `safe` when nothing else is selected. For the window, this and the switches below choose what is selected when it opens. |
 | `-Category <names>` | Categories by name, wildcards allowed (`'Debloat*'`). |
 | `-Include <ids>` | Item ids, wildcards allowed (`'browser.*.cache'`). |
 | `-Exclude <ids>` | Ids to drop. A pattern that matches nothing stops the run, because a typo would leave the item unprotected (patterns for the start-up items, `startup.`, `task.`, `appx.` and `winapp2.`, only warn). |
@@ -442,8 +444,8 @@ the downloaded rules in `...\Fettle\winapp2.ini`.
   roots or the user's document folders; system internals are off limits; links and junctions are never followed,
   and every delete goes through a handle that Windows has confirmed still points inside the folder being cleaned
   (if that helper cannot load, an elevated run skips folders that other accounts can write to).
-- **Registry guardrails.** Every key is exported before it is deleted, and a failed export cancels the delete. No
-  item may write the values Windows uses to start programs or switch off UAC, Defender or PowerShell logging.
+- **Registry guardrails.** Every key is exported before it is deleted, and a failed export cancels the delete; a value
+  deleted by name goes into the undo journal with its data. No item may write the values Windows uses to start programs or switch off UAC, Defender or PowerShell logging.
 - **Undo journal.** Registry values and keys, service start types, scheduled tasks, the hosts file, the page file
   setting, Local Group Policy and a few more are journaled per run; `-Restore` replays them in reverse. An elevated
   run also keeps a protected copy of its journal that only administrators can change. **Deleted files, removed apps
@@ -492,7 +494,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.11.0): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.12.0): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -511,12 +513,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.11.0 |
+| Tool | What it does | Result for 1.12.0 |
 |---|---|---|
-| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 761/761 corpus cases pass |
+| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 789/789 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
-| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 50 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 265 bugs, one at a time, and checks that the right check catches each (a few minutes) | 264/265 caught on Windows: `lm_literal_case_sensitive` can only be caught on a case-sensitive file system (REFERENCE.md 9.10) |
+| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 52 review notes on possible output leaks |
+| `mutation_lint.py` | Plants 266 bugs, each in a copy of its own, and checks that the right check catches each (a few minutes) | 266/266 caught |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |
 | `logo.py` | Draws the logo: the outline and the icon in `Fettle.ps1` (`--write`) and `docs/images/logo.svg`. `ps_static_check.py` checks that `Fettle.ps1` holds what it draws | |
