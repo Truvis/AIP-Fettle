@@ -46,6 +46,7 @@ jobs:
           - { name: switches and rules, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part options -Disposable' }
           - { name: resets and repairs, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part system -Disposable' }
           - { name: removals, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part removals -Disposable' }
+          - { name: another administrator, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part account -Disposable' }
           - { name: the window, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part window -Disposable' }
           - { name: the window's controls, run: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev\e2e.ps1 -Part controls -Disposable' }
     name: ${{ matrix.test.name }} (${{ matrix.os }})

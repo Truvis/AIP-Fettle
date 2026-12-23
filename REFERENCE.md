@@ -1439,6 +1439,25 @@ Not tested: Windows 11 as administrator; OneDrive, Wi-Fi and vendor apps; the wi
 
 **Results.** `lint_catalog.py`: 0 errors, 824/824 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 276/276. `-SelfTest`: 1703 passed on Windows Server 2022 and 2025 in both PowerShells, and 1198 on Linux. `e2e.ps1`: 160/160 on each: 20 modes, 39 run and undo, 6 every low-risk item, 25 switches and rules, 29 resets and repairs, 8 removals, 15 window, 18 its controls.
 
+### 9.25 Fettle 1.13.3: files made by another account
+
+The owner ran `-BugReport` as administrator on Windows 11 26H2. It printed the path of the zip, and the zip could not be found. Windows elevates programs as a hidden, profile-separated account when Administrator protection is on [VERIFIED: https://learn.microsoft.com/en-us/windows/security/application-security/application-control/administrator-protection/]. Whether that is the cause on this PC is not confirmed yet: elevated, the zip is also one folder deeper than without, inside the report's own folder.
+
+Everything Fettle writes for itself (runs, reports, settings, bug reports, self-test and crash logs) goes through `Get-FettleDataRoot`. Since 1.12.0 it uses the signed-in user's folder when the elevated account's `AppData\Local` leads there (`Get-FettlePairedUser`). When it does not, the files are in the profile of the other account, and until now nothing said so.
+
+- `Get-FettleOtherUser`: elevated as an account other than the one signed in, and not known to be that user's hidden one.
+- `Get-FettleReachNote`: said beside every path Fettle prints or shows then, with a `Copy-Item` to the public Documents folder. Fettle does not copy by itself: a report names folders and programs, and everyone on the PC can read that folder.
+- `Get-FettleAdminProtection` reads `TypeOfAdminApprovalMode` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`; 2 is on [VERIFIED for the values: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-localpoliciessecurityoptions]. `-Doctor` and the bug report give it, the account and the folder.
+- Save as CSV started in the Documents of the elevated account.
+
+`dev/e2e.ps1 -Part account` makes a second administrator on the hosted machine, lets it elevate itself, and runs a dry run, a run, `-RunReport`, `-SelfTest` and `-BugReport` as that account: once with a profile of its own, where Fettle must say that the files are out of reach, and once with an `AppData\Local` that is a link to the signed-in user's, where they must be within reach. It is a stand-in: Administrator protection itself is not on Windows Server.
+
+The test for Cancel in the window searched the whole window for the button while the dry run was at work, which took most of the run, and once all of it. It looks the button up before now, and measures the answer: the work stopped 0.7 and 1.0 seconds after Cancel.
+
+**Results.** `lint_catalog.py`: 0 errors, 824/824 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 276/276. `-SelfTest`: 1706 passed on Windows Server 2022 and 2025 in both PowerShells, and 1201 on Linux. `e2e.ps1`: 177/177 on each, 16 of them the second administrator.
+
+Not tested: Administrator protection itself, and the window's buttons that open Explorer from an account other than the signed-in one.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.

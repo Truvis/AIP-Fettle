@@ -2,6 +2,17 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.13.3
+
+Run as administrator, Fettle can be another account than yours: where Windows 11's Administrator protection is on, Windows
+elevates programs as a hidden one with a folder of its own. A bug report made that way could not be found afterwards.
+
+Fettle now says when a file it wrote is out of your reach, beside its path, with the command that copies it to where you
+can open it: for bug reports, run reports, self-test and crash logs, on the command line and in the window. `-Doctor`,
+the bug report and About say which account Fettle runs as, where its files are, and whether Administrator protection is
+on. Save as CSV starts in your own Documents folder. A new end-to-end test runs Fettle as a second administrator, with a
+folder of its own and with one that leads to the signed-in user's. (REFERENCE.md 9.25)
+
 ## 1.13.2
 
 A full second review, with two fresh pairs of eyes and end-to-end tests that now run every switch, nearly every handler

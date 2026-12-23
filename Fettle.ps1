@@ -526,7 +526,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.13.2'
+$script:FettleVersion = '1.13.3'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -8068,6 +8068,8 @@ function Invoke-FettleRun {
     $fixable = @($results | Where-Object { $_.fix })
     if ($fixable.Count) { Write-FettleLog $Ctx ("{0} item(s) have a known cause and fix; see the fix notes above. For anything else: .\Fettle.ps1 -BugReport" -f $fixable.Count) 'WARN' }
     Write-FettleLog $Ctx "report: $(if ($forPeople) { $forPeople + ' (and report.csv, report.json)' } else { Join-Path $Ctx.RunDir 'report.json' })"
+    $note = Get-FettleReachNote $(if ($forPeople) { $forPeople } else { Join-Path $Ctx.RunDir 'report.json' })
+    if ($note) { Write-FettleLog $Ctx $note 'WARN' }
     if (-not $Analyze) { Write-FettleEvent $Ctx 1001 ($summary + "`r`nRun folder: " + $Ctx.RunDir) }
     if ($Ctx.OnProgress) { & $Ctx.OnProgress 100 'Done' }
     return $report
@@ -8131,6 +8133,47 @@ function Invoke-FettleCleanmgrBatch($Ctx, [string[]]$Handlers, [bool]$Analyze) {
 $script:FettleRegexOptions = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
 $script:FettleIssueTable = $null
 $script:FettleJsonStringRegex = New-Object regex -ArgumentList '"(?:[^"\\]|\\.)*"'
+
+# Get-FettleOtherUser: The SID of the signed-in user when this process is elevated as another account that Fettle could not
+#   tell to be that user's own (Get-FettlePairedUser), else ''. Kept for the life of the process.
+$script:FettleOtherKnown = $false; $script:FettleOther = ''
+function Get-FettleOtherUser {
+    if ($script:FettleOtherKnown) { return $script:FettleOther }
+    $script:FettleOtherKnown = $true
+    if (-not (Test-FettleProcessElevated) -or (Get-FettlePairedUser)) { return '' }
+    try {
+        $sid = Get-FettleInteractiveUserSid ([Diagnostics.Process]::GetCurrentProcess().SessionId)
+        if ($sid -and $sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { $script:FettleOther = [string]$sid }
+    } catch { $script:FettleOther = '' }
+    return $script:FettleOther
+}
+
+# Get-FettleReachNote: What to say beside the path of a file Fettle wrote, when the signed-in user cannot open it: the
+#   files of an elevated run are in the profile of the account that elevated, and only it and administrators may read
+#   them. Out: '' when there is nothing to say (1.13.3).
+function Get-FettleReachNote([string]$Path) {
+    if (-not $Path -or -not (Get-FettleOtherUser)) { return '' }
+    $who = ''
+    try { $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $who = 'another account' }
+    $to = Join-Path $(if ($env:PUBLIC) { $env:PUBLIC } else { "$env:SystemDrive\Users\Public" }) 'Documents'
+    return ("Fettle runs as {0} here, and you cannot open it from your own account. Run this here, as administrator, to copy it to where you can: Copy-Item -LiteralPath '{1}' -Destination '{2}'" -f $who, $Path.Replace("'", "''"), $to.Replace("'", "''"))
+}
+
+# Get-FettleAdminProtection: Whether Windows 11's Administrator protection is on: 'on', 'off', or 'not set' (off, or a
+#   Windows without it). It elevates programs as a hidden account of its own, ADMIN_<name> (1.13.3).
+function Get-FettleAdminProtection {
+    try { $v = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name TypeOfAdminApprovalMode -ErrorAction Stop).TypeOfAdminApprovalMode } catch { return 'not set' }
+    return $(if ([int]$v -eq 2) { 'on' } else { 'off' })
+}
+
+# Get-FettleAccountText: Which account this process is, and in whose folder Fettle's files are, for -Doctor, the bug report
+#   and About (1.13.3). $Paired and $Other: what Get-FettlePairedUser and Get-FettleOtherUser say.
+function Get-FettleAccountText([bool]$Elevated, $Paired, [string]$Other) {
+    if (-not $Elevated) { return 'your own, not elevated; Fettle''s files are in your folder' }
+    if ($Paired) { return 'the hidden administrator account Windows elevates with; Fettle''s files are in your own folder all the same' }
+    if ($Other) { return 'an administrator other than the signed-in user; Fettle''s files are in the folder of that administrator, where you cannot open them without elevation' }
+    return 'your own, elevated; Fettle''s files are in your folder'
+}
 
 # Fettle's own data folder: runs, self-test logs, crash logs and bug reports live under it.
 # %LOCALAPPDATA%\Fettle, or Fettle under %TEMP% when the local application data folder is unknown. Elevated as the
@@ -8380,7 +8423,7 @@ function Write-FettleCrash($ErrorRecord, [string]$Mode) {
         try { $iss = Get-FettleFixHint -Text $msg } catch { }
         if (-not $iss) { try { $iss = Get-FettleIssue 'unexpected-error' } catch { } }
         if ($iss) { Write-Host ('{0}. Fix: {1}' -f $iss.title, $iss.fix) -ForegroundColor Yellow }
-        if ($file) { Write-Host ('Details: {0}' -f $file) }
+        if ($file) { Write-Host ('Details: {0}' -f $file); $note = Get-FettleReachNote $file; if ($note) { Write-Host $note -ForegroundColor Yellow } }
     } catch {
         try { Write-Host ('Fettle stopped: {0}' -f $ErrorRecord) -ForegroundColor Red } catch { }
     }
@@ -8505,7 +8548,8 @@ function Get-FettleDoctorChecks($Ctx, $Catalog) {
             if ($Catalog) { $n = @($Catalog.Items | Where-Object { $_.admin -and $_.applicable }).Count }
             $checks.Add((New-FettleCheck -Status 'warn' -Title ('Not running as administrator: {0} item(s) need it' -f $n) -Issue 'needs-admin'))
         } else { $checks.Add((New-FettleCheck -Status 'ok' -Title 'Running as administrator')) }
-        if ($Ctx.ElevatedOther) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'Elevated as a different account than the signed-in user' -Issue 'elevated-other-account')) }
+        if ($Ctx.ElevatedOther) { $checks.Add((New-FettleCheck -Status 'warn' -Title 'Elevated as a different account than the signed-in user' -Detail ('Fettle runs as {0}. Its files: {1}' -f (Get-FettleAccountText $true (Get-FettlePairedUser) (Get-FettleOtherUser)), (Get-FettleDataRoot)) -Issue 'elevated-other-account')) }
+        if ((Get-FettleAdminProtection) -eq 'on') { $checks.Add((New-FettleCheck -Status 'info' -Title 'Administrator protection is on' -Detail 'Windows elevates programs as a hidden account: run Fettle elevated for system items, and once more without elevation for your own')) }
         if ([int]$Ctx.Build -gt 0 -and [int]$Ctx.Build -lt 10240) { $checks.Add((New-FettleCheck -Status 'warn' -Title (Format-FettleSupportText $Ctx) -Issue 'os-out-of-support')) }
         $managed = Format-FettleManagedText $Ctx
         if ($managed) { $checks.Add((New-FettleCheck -Status 'info' -Title 'Your organization manages this PC' -Detail $managed -Issue 'managed-device')) }
@@ -8985,6 +9029,9 @@ function Get-FettleBugEnvironment($Ctx) {
     if ($Ctx) {
         & $add 'Elevated' $Ctx.IsAdmin
         & $add 'Elevated as another account' ([bool]$Ctx.ElevatedOther)
+        & $add 'Administrator protection' (Get-FettleAdminProtection)
+        & $add 'Account' (Get-FettleAccountText ([bool]$Ctx.IsAdmin) (Get-FettlePairedUser) (Get-FettleOtherUser))
+        & $add 'Fettle files' (Get-FettleDataRoot)
         & $add 'Domain / Entra / Intune' ('{0} / {1} / {2}' -f $Ctx.DomainJoined, $Ctx.EntraJoined, $Ctx.MdmEnrolled)
         & $add 'Appx module available' $Ctx.AppxAvailable
         & $add 'Session' ('{0}, interactive {1}' -f $Ctx.SessionId, [Environment]::UserInteractive)
@@ -11694,6 +11741,7 @@ function Get-FettleAboutText([int]$ItemCount, [string]$Generated, [bool]$IsAdmin
     $lines.Add(('PowerShell   {0}' -f (Get-FettlePowerShellText)))
     $lines.Add(('Windows      {0}' -f (Get-FettleOsText)))
     $lines.Add(('Elevated     {0}' -f $(if ($IsAdmin) { 'yes' } else { 'no' })))
+    if ($IsAdmin -and ((Get-FettlePairedUser) -or (Get-FettleOtherUser))) { $lines.Add(('Account      {0}' -f (Get-FettleAccountText $true (Get-FettlePairedUser) (Get-FettleOtherUser)))) }
     $lines.Add(('Theme        {0}' -f (Format-FettleThemeLabel)))
     $lines.Add('')
     $lines.Add('Everyday command lines, from the folder that holds Fettle.ps1:')
@@ -13129,7 +13177,8 @@ function Open-FettleRunWebPage {
     try {
         $file = Get-FettleRunReportFile $g.Ctx ([string]$g.Report.Path) $g.Report.Run
         Start-Process -FilePath (Join-Path $g.Ctx.WinDir 'explorer.exe') -ArgumentList (ConvertTo-FettleExplorerArg $file)
-        $g.ReportNote.Text = "Opened $file"
+        $note = Get-FettleReachNote $file
+        $g.ReportNote.Text = $(if ($note) { "The page is $file. $note" } else { "Opened $file" })
     } catch { $g.ReportNote.Text = "Could not open the web page: $($_.Exception.Message)" }
 }
 
@@ -13168,6 +13217,10 @@ function Save-FettleReport {
     $dlg.Filter = 'CSV file (*.csv)|*.csv'
     $dlg.FileName = Get-FettleReportFileName $d.Title
     $docs = [Environment]::GetFolderPath('MyDocuments')
+    # Elevated as another account, that one's Documents are where nobody would look (1.13.3).
+    $paired = Get-FettlePairedUser
+    $theirs = $(if ($paired) { Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($paired.Local))) 'Documents' } elseif (Get-FettleOtherUser) { Join-Path $env:PUBLIC 'Documents' } else { '' })
+    if ($theirs -and [IO.Directory]::Exists($theirs)) { $docs = $theirs }
     if ($docs -and [IO.Directory]::Exists($docs)) { $dlg.InitialDirectory = $docs }
     if (-not $dlg.ShowDialog($g.Win)) { return }
     try {
@@ -13690,6 +13743,8 @@ function Invoke-FettleGuiBugReport {
         $g.Ui.TxtStatus.Text = "Bug report saved: $($b.Folder)"
         $msg = "Bug report saved to:`n$($b.Folder)" + $(if ($b.Zip) { "`n`nZip to attach to your bug report:`n$($b.Zip)" } elseif ($b.ZipError) { "`n`nThe zip could not be made ($($b.ZipError)); attach the files in the folder instead." } else { '' }) +
             "`n`nFill in the top of BUG.md, and read every file before you share it: Fettle replaced names, profile paths and SIDs, but it cannot catch everything personal."
+        $note = Get-FettleReachNote $(if ($b.Zip) { $b.Zip } else { $b.Folder })
+        if ($note) { $msg += "`n`n" + $note }
         [void](Show-FettleMessage $msg 'OK' 'Information')
         try { Start-Process -FilePath (Join-Path $g.Ctx.WinDir 'explorer.exe') -ArgumentList ('/select,' + (ConvertTo-FettleExplorerArg $b.BugFile)) } catch { }
     } catch { [void](Show-FettleMessage ("Could not build the bug report:`n`n" + $_.Exception.Message) 'OK' 'Error') }
@@ -13772,7 +13827,7 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         $n = @($Catalog.Items | Where-Object { $_.admin -and $_.applicable }).Count
         $banner.Add("Not running as administrator: $n item(s) need elevation and will be skipped.")
     } else { $ui.BtnElevate.Visibility = 'Collapsed' }
-    if ($Ctx.ElevatedOther) { $banner.Add("Elevated as $($Ctx.UserName), which is not the signed-in user. Items that clean a user profile are skipped, because they would clean $($Ctx.UserName)'s profile.") }
+    if ($Ctx.ElevatedOther) { $banner.Add("Elevated as $($Ctx.UserName), which is not the signed-in user. Items that clean a user profile are skipped, because they would clean $($Ctx.UserName)'s profile." + $(if (Get-FettleOtherUser) { " Reports and logs are in that account's folder: $(Get-FettleDataRoot)" } else { '' })) }
     if ($Ctx.IsCore -and -not $Ctx.AppxAvailable) { $banner.Add('The Appx module does not load in this PowerShell 7 host, so app removal items are disabled.') }
     $managed = Format-FettleManagedText $Ctx
     if ($managed) { $banner.Add($managed) }
@@ -14829,6 +14884,19 @@ function Invoke-FettleSelfTest {
     # What Windows does not let this account read is named, the first three.
     $st = New-FettleStats
     foreach ($n in 1..5) { Add-FettleDenied $st "Q:\x\$n" }
+    # Which account this is, in words.
+    $acT = @((Get-FettleAccountText $false $null ''), (Get-FettleAccountText $true ([pscustomobject]@{ Sid = 's' }) ''), (Get-FettleAccountText $true $null 'S-1-5-21-1'), (Get-FettleAccountText $true $null ''))
+    Assert-That (@($acT | Sort-Object -Unique).Count -eq 4 -and $acT[1] -match 'hidden .* your own folder' -and $acT[2] -match 'cannot open them') "the account Fettle runs as is told apart ($($acT -join ' / '))"
+    Assert-That (@('on', 'off', 'not set') -contains (Get-FettleAdminProtection)) "Administrator protection is $(Get-FettleAdminProtection)"
+    # A file in the profile of another administrator is said to be out of reach, with how to get it (1.13.3).
+    $orWas = @($script:FettleOtherKnown, $script:FettleOther)
+    try {
+        $script:FettleOtherKnown = $true; $script:FettleOther = ''
+        $or1 = Get-FettleReachNote 'Q:\a.zip'
+        $script:FettleOther = 'S-1-5-21-1-1-1-1001'
+        $or2 = Get-FettleReachNote "Q:\it's\a.zip"
+    } finally { $script:FettleOtherKnown = $orWas[0]; $script:FettleOther = $orWas[1] }
+    Assert-That ($or1 -eq '' -and $or2 -match 'cannot open it from your own account' -and $or2 -match "Copy-Item -LiteralPath 'Q:\\it''s\\a\.zip' -Destination '") "a file out of the user's reach says so ($or2)"
     Assert-That ($st.Denied -eq 5 -and ($st.Messages -join '|') -ceq 'no access to Q:\x\1|no access to Q:\x\2|no access to Q:\x\3') "folders without access are counted, and three named ($($st.Messages -join '|'))"
 
     # The bug report's table holds what failed, however many items were skipped before it for want of elevation.
@@ -17542,7 +17610,7 @@ if ($SelfTest) {
         Write-Host $stopped -ForegroundColor Red
     }
     $stLog = Save-FettleSelfTestLog $script:SelfTestLines
-    if ($stLog) { Write-Host "Self-test log: $stLog" }
+    if ($stLog) { Write-Host "Self-test log: $stLog"; $note = Get-FettleReachNote $stLog; if ($note) { Write-Host $note -ForegroundColor Yellow } }
     if ($script:Fail) { exit 1 } else { exit 0 }
 }
 
@@ -17564,6 +17632,8 @@ if ($Doctor -or $BugReport) {
     elseif ($b.ZipError) { Write-Host ('No zip ({0}); attach the files in the folder instead.' -f $b.ZipError) -ForegroundColor Yellow }
     Write-Host ('Run included:      {0}' -f $(if ($b.RunFolder) { $b.RunFolder } else { 'none found' }))
     Write-Host ('Self-test log:     {0}' -f $(if ($b.SelfTestLog) { $b.SelfTestLog } else { 'none; run .\Fettle.ps1 -SelfTest first to include one' }))
+    $note = Get-FettleReachNote $(if ($b.Zip) { $b.Zip } else { $b.Folder })
+    if ($note) { Write-Host $note -ForegroundColor Yellow }
     Write-Host 'Next: fill in the top of BUG.md, read every file (redaction is best effort), then attach the zip to your bug report.'
     exit 0
 }
@@ -17582,6 +17652,8 @@ if ($RunReport) {
         Write-Host ('Run folder:  {0}' -f $done.Folder)
         Write-Host ('Web page:    {0}' -f $page) -ForegroundColor Green
         Write-Host ('CSV file:    {0}' -f (Join-Path ([IO.Path]::GetDirectoryName($page)) 'report.csv')) -ForegroundColor Green
+        $note = Get-FettleReachNote $page
+        if ($note) { Write-Host $note -ForegroundColor Yellow }
     } catch { Exit-Fettle 2 ('Could not report on a run: {0}.' -f $_.Exception.Message.TrimEnd('.')) }
     exit 0
 }
