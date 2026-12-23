@@ -476,12 +476,23 @@ if ($Part -eq 'account') {
     $cred = New-Object Management.Automation.PSCredential "$env:COMPUTERNAME\ADMIN_e2e", (ConvertTo-SecureString $pw -AsPlainText -Force)
     $copy = Join-Path $env:ProgramData 'fettle-e2e'; [void][IO.Directory]::CreateDirectory($copy); Copy-Item -LiteralPath $fettle -Destination $copy
     $null = & icacls.exe $copy /grant '*S-1-5-32-544:(OI)(CI)F'
+    # Windows starts it without administrator rights, and it then elevates itself: without a prompt, on this throwaway machine.
+    Set-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name ConsentPromptBehaviorAdmin -Value 0
+    # With $script:LinkTo, the account's AppData\Local is that link while the line runs. Only then: Windows itself keeps a
+    # registry file of the account there, and gives it a temporary profile when that one is the other user's.
+    $script:LinkTo = ''
     function Invoke-AsOther([string]$Line) {
-        $o = Join-Path $copy ('out-' + [guid]::NewGuid().ToString('N') + '.txt')
-        $q = Start-Process -FilePath $ps51 -Credential $cred -LoadUserProfile -WorkingDirectory $copy -PassThru -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -Command "& { {0} } *>&1 | Out-File -Width 400 -Encoding utf8 ''{1}''"' -replace '\{0\}', $Line.Replace('$', '$$') -replace '\{1\}', $o)
-        $t = $(if ([IO.File]::Exists($o)) { [IO.File]::ReadAllText($o) } else { '' })
+        $id = [guid]::NewGuid().ToString('N'); $o = Join-Path $copy "out-$id.txt"; $in = Join-Path $copy "in-$id.ps1"; $up = Join-Path $copy "up-$id.ps1"
+        $body = $Line
+        if ($script:LinkTo) {
+            $body = "`$k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'; `$was = (Get-Item -LiteralPath `$k).GetValue('Local AppData', '%USERPROFILE%\AppData\Local', 'DoNotExpandEnvironmentNames')`r`n" +
+                "Set-ItemProperty -LiteralPath `$k -Name 'Local AppData' -Value '$($script:LinkTo)' -Type ExpandString`r`ntry { powershell.exe -NoProfile -ExecutionPolicy Bypass -Command { $Line } } finally { Set-ItemProperty -LiteralPath `$k -Name 'Local AppData' -Value `$was -Type ExpandString }"
+        }
+        Set-Content -LiteralPath $in -Encoding ASCII -Value "& {`r`n$body`r`n} *>&1 | Out-File -LiteralPath '$o' -Width 400 -Encoding utf8"
+        Set-Content -LiteralPath $up -Encoding ASCII -Value "try { Start-Process -FilePath '$ps51' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File `"$in`"' } catch { `$_ | Out-File -LiteralPath '$o' -Encoding utf8 }"
+        Start-Process -FilePath $ps51 -Credential $cred -LoadUserProfile -WorkingDirectory $copy -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $up)
         Write-Host "----  as ADMIN_e2e: $Line"
-        return $t
+        return $(if ([IO.File]::Exists($o)) { [IO.File]::ReadAllText($o) } else { '' })
     }
     # Whether the signed-in user may read a file by rules made for that user or for everybody, not as an administrator.
     function Test-Reach([string]$Path) {
@@ -502,15 +513,18 @@ if ($Part -eq 'account') {
         if ($kind -ne 'its own profile') {
             $sid = (Get-LocalUser -Name 'ADMIN_e2e').SID.Value; $home2 = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
             $link = Join-Path $home2 'LinkedLocal'; $null = & cmd.exe /d /c ('mklink /J "{0}" "{1}"' -f $link, $env:LOCALAPPDATA)
-            $null = Invoke-AsOther "Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -Name 'Local AppData' -Value '$link' -Type ExpandString"
+            $script:LinkTo = $link
         }
-        Write-Host ("      it says of itself: " + ((Invoke-AsOther "whoami; [Environment]::GetFolderPath('LocalApplicationData'); (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole(544)") -replace '\s+', ' '))
+        # Without this the rest would prove nothing.
+        $self = (Invoke-AsOther "whoami; [Environment]::GetFolderPath('LocalApplicationData'); 'elevated ' + (New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole(544)") -replace '\s+', ' '
+        $where = $(if ($script:LinkTo) { $script:LinkTo } else { '\ADMIN_e2e\AppData\Local' })
+        Assert-E2e ($self -match 'admin_e2e' -and $self -match 'elevated True' -and $self.Contains($where)) "with ${kind}: the other account is elevated ($self)"
         foreach ($step in @(@('a dry run', "$go -Analyze -Include sys.temp.windows,net.dns"), @('a run', "$go -Run -Include net.dns -Force"), @('-RunReport', "$go -RunReport"), @('the self-test', "$go -SelfTest"), @('-BugReport', "$go -BugReport"))) {
             $t = Invoke-AsOther $step[1]
             $paths = Get-Printed $t
             $lost = @($paths | Where-Object { -not (Test-Reach $_) })
             $told = $t -match 'cannot open it from your own account'
-            Assert-E2e ($paths.Count -gt 0 -and ($lost.Count -eq 0 -or $told)) "with $kind, $($step[0]): what it names is within the user's reach, or it says it is not ($($paths.Count) named, $($lost.Count) out of reach$(if ($lost.Count) { ': ' + ($lost | Select-Object -First 3) -join '; ' }))"
+            Assert-E2e ($paths.Count -gt 0 -and ($lost.Count -eq 0 -or ($told -and -not $script:LinkTo))) "with $kind, $($step[0]): what it names is within the user's reach$(if (-not $script:LinkTo) { ', or it says it is not' }) ($($paths.Count) named, $($lost.Count) out of reach$(if ($lost.Count) { ': ' + ($lost | Select-Object -First 3) -join '; ' }))"
             if (-not $paths.Count) { $t -split "`n" | Select-Object -Last 8 | ForEach-Object { Write-Host "      $_" } }
         }
         if ($kind -ne 'its own profile') {
