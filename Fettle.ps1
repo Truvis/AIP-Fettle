@@ -13917,9 +13917,12 @@ function Show-FettleAbout {
     [void]$w.ShowDialog()
 }
 
-# Show-FettleMessage: A message box owned by the window; returns the button pressed.
+# Show-FettleMessage: A message box owned by the window; returns the button pressed, or Cancel when the window was closed
+#   under it. Windows answers No then, and a run went on without its forensic items and without a window (1.14.0).
 function Show-FettleMessage([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') {
-    return [Windows.MessageBox]::Show($script:FettleGui.Win, $Text, 'Fettle', $Buttons, $Icon)
+    $answer = [Windows.MessageBox]::Show($script:FettleGui.Win, $Text, 'Fettle', $Buttons, $Icon)
+    if ($script:FettleGui.Closed) { return 'Cancel' }
+    return $answer
 }
 
 # Format-FettleNameList: The names of the first $Max items, and how many more there are, for the run confirmation.
@@ -14154,7 +14157,8 @@ function Invoke-FettleGuiBugReport {
 #     4. Once the window has rendered, runs detection, selects the Safe preset's items that apply and shows their
 #        report in the right panel; then, unless Settings turned it off, measures what each item would free
 #        (Invoke-FettleGuiMeasure, 1.11.0) while the list stays usable.
-#   Closing the window during a run cancels the run, waits for the current step, then closes.
+#   Closing the window during a run cancels the run, waits for the current step, then closes. An open dialog closes first,
+#   and a question that is open counts as cancelled.
 function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     Initialize-FettleTheme $script:FettleThemeRequested
@@ -14174,9 +14178,10 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
         Sizes = @{}; Shared = @{}; SizeTexts = ([System.Collections.Generic.List[object]]::new())
         LockApproved = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase))
         # 1.11.0: item rows' sizes; what the right panel shows ('item' or 'report') and the report's data; whether to
-        # measure when the window opens; the status line's prefix during a measure; a close asked for while busy.
+        # measure when the window opens; the status line's prefix during a measure; a close asked for while busy; whether the
+        # window is closed.
         ItemSize = @{}; Panel = ''; PanelItem = ''; PanelBack = $false; Report = $null; ReportData = $null; ReportNote = $null
-        ReportTimer = $null; MeasureOnOpen = [bool](Read-FettleSettings).MeasureOnOpen; ProgressPrefix = ''; CloseWanted = $false; LogChars = 0
+        ReportTimer = $null; MeasureOnOpen = [bool](Read-FettleSettings).MeasureOnOpen; ProgressPrefix = ''; CloseWanted = $false; Closed = $false; LogChars = 0
     }
     $Ctx.Pump = { $script:FettleGui.Win.Dispatcher.Invoke([Action] {}, [Windows.Threading.DispatcherPriority]::Background) }
     $Ctx.OnLog = {
@@ -14347,14 +14352,22 @@ function Show-FettleGui($Catalog, $Ctx, [string]$ScriptPath) {
     })
     $win.Add_Closing({
         param($s, $e)
+        # Settings or About goes first: when the window goes under an open dialog, the dialog never ends, and Fettle stayed
+        # behind without a window (1.14.0). Settings stays while it downloads, and the window with it.
+        $open = @($script:FettleGui.Win.OwnedWindows)
+        foreach ($w in $open) { $w.Close() }
         # Set-FettleBusy closes the window once the work stops (1.11.0).
         if ($script:FettleGui.Busy) {
             $e.Cancel = $true; $script:FettleGui.CloseWanted = $true
             # Without a Cancel button to press (an undo) the work goes on to its end; the window closes after it.
             if ($script:FettleGui.Ui.BtnCancel.IsEnabled) { $script:FettleGui.Ctx.Cancel = $true; $script:FettleGui.Ui.TxtStatus.Text = 'Cancelling; the window closes when the current step ends.' }
             else { $script:FettleGui.Ui.TxtStatus.Text = 'The window closes when this is finished.' }
+        } elseif ($open.Count) {
+            $e.Cancel = $true
+            if ($script:FettleGui.Win.OwnedWindows.Count -eq 0) { [void]$script:FettleGui.Win.Dispatcher.BeginInvoke([Action] { $script:FettleGui.Win.Close() }) }
         }
     })
+    $win.Add_Closed({ $script:FettleGui.Closed = $true })
     $win.Add_ContentRendered({
         $g = $script:FettleGui
         $ready = $false

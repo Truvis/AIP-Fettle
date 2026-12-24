@@ -718,9 +718,23 @@ if (@('window', 'controls') -contains $Part) {
         Push-Button (Find-Id $main 'BtnOpenRuns')
         Push-Button (Find-Id $main 'BtnAbout'); $null = Wait-For { Find-Id $main 'BtnAboutCopy' } 20 'About opens'
         Push-Button (Find-Id $main 'BtnAboutCopy'); Assert-E2e ([bool](Wait-For { (& $text 'TxtAboutHint') -match '^Copied' } 10 'About answers')) 'About copies its text'
-        Push-Button (Find-Id $main 'BtnAboutClose')
+        # Told to close with About open, both go; before 1.14.0 Fettle stayed behind without a window.
         [void][E2e.Native]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-        Assert-E2e ($p.WaitForExit(30000)) 'the window closes'
+        Assert-E2e ($p.WaitForExit(30000)) 'the window closes, and an open dialog with it'
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
+        # Closing the window at the second question of a run is no answer to it. Windows reports it as No, which used to
+        # start the run without its forensic items.
+        $before = Get-NewestRun 'run'
+        $p = Start-Process -FilePath $ps51 -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogRoot "{1}" -Include sys.temp.user,exp.runmru' -f $fettle, $runs) -PassThru -RedirectStandardOutput $log
+        $main = Wait-For { @(Get-Windows | Where-Object { Find-Id $_ 'BtnRunReport' })[0] } 90 'the window opens again'
+        if ($main) {
+            $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match 'Measure space finished' } 240 'the second window is ready'
+            Push-Button (Find-Id $main 'BtnRun'); Send-Command (Wait-Box 'Run 2 item') 1
+            if (Wait-Box 'forensic artifacts') { [void][E2e.Native]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+            Assert-E2e ($p.WaitForExit(30000)) 'the window closes at a question of a run'
+            Assert-E2e ((Get-NewestRun 'run') -eq $before -and [IO.File]::Exists((Join-Path ([IO.Path]::GetTempPath()) 'fettle-e2e\window.tmp')) -and (Get-Value $mru 'a') -eq 'notepad\1') 'and nothing runs'
+        }
     }
     elseif ($main) {
         $idle = { (Find-Id $main 'BtnAnalyze').Current.IsEnabled }

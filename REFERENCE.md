@@ -1515,7 +1515,7 @@ The whole script was read again in seven parts (paths and SafeFs, the engine, ap
 
 **The window.** Re-check this PC reads startup entries, tasks and apps again. Selected rows use the theme's own text colours for a selection. The panel opens at its top. The community rules are downloaded in pieces, with a size limit, and with TLS 1.2 on a Windows that does not offer it by itself. An error that no handler caught is shown, and the window stays open. After Cancel the status says "stopped by Cancel" with the number of items done.
 
-**Results.** On Windows 11 Enterprise 26H2 (build 26300.10251), in Windows PowerShell 5.1 and PowerShell 7.7.1, elevated: `-SelfTest` 1752 passed, 0 failed, 1 section skipped. `lint_catalog.py`: 0 errors, 839/839 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 280/280. `-List`, `-List -All`, `-Doctor`, `-About`, `-ExportCatalog` and a dry run of each preset ended with exit code 0 in both, and so did a dry run of every item in 5.1. The window was worked through UI Automation without pressing Run: selection, presets, filter, risk, reports, Analyze, Cancel, Measure, Re-check, Settings, the community rules, a bug report and About.
+**Results.** On Windows 11 Enterprise 26H2 (build 26300.10251), in Windows PowerShell 5.1 and PowerShell 7.7.1, elevated: `-SelfTest` 1755 passed, 0 failed, 1 section skipped. `e2e.ps1` on the hosted runners, before 1.13.4 was merged in: 177/177 on Windows Server 2022 and on 2025; a second run had the one failure described under "Closing the window". `lint_catalog.py`: 0 errors, 839/839 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 280/280. `-List`, `-List -All`, `-Doctor`, `-About`, `-ExportCatalog` and a dry run of each preset ended with exit code 0 in both, and so did a dry run of every item in 5.1. The window was worked through UI Automation without pressing Run: selection, presets, filter, risk, reports, Analyze, Cancel, Measure, Re-check, Settings, the community rules, a bug report and About.
 
 **Known limits.**
 
@@ -1524,7 +1524,9 @@ The whole script was read again in seven parts (paths and SafeFs, the engine, ap
 - Browser caches moved by the policies `UserDataDir` and `DiskCacheDir` are not found, and neither is Firefox from the Store.
 - A service that is disabled but still runs is not stopped.
 
-Not tested: a real run or undo, and `dev/e2e.ps1`, for this version; the new items on a PC with Chrome or Firefox; Windows 10.
+**Closing the window.** One run of the end-to-end tests ended with "the window closes" failed: the test told the window to close while About was still open. The window went and `ShowDialog` of the dialog never returned, so Fettle stayed behind as a process without a window. In a copy of just the two windows that happened each time the dialog was still open, and never in 86 closes after it had gone. 1.13.3 has the same code. The window now closes its dialogs first and itself afterwards (116 closes, none stuck). A message box does return, but with No, whatever its buttons [VERIFIED: the same copy, Windows 11 26H2]. At the question about forensic artifacts No means "skip just these items", so closing the window there started the rest of the run. A question whose window is gone counts as cancelled now. `dev/e2e.ps1 -Part controls` checks both.
+
+Not tested: the new items on a PC with Chrome or Firefox; Windows 10.
 
 ## 10. Relevance: what Fettle shows on a given PC
 

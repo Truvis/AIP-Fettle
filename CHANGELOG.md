@@ -32,7 +32,8 @@ so were Firefox profiles that profiles.ini no longer names.
 
 **The window.** Re-check this PC finds new startup apps, tasks and apps. Text on a selected row is readable in the contrast
 theme, reports open at the top, errors in Settings stay in view, and an unexpected error is shown and does not close the
-window. After Cancel the status says how far the run came.
+window. After Cancel the status says how far the run came. Closing the window while Settings or About was open left Fettle
+running without one, and closing it at the second question of a run started that run; now both close, and nothing runs.
 
 ## 1.13.4
 
