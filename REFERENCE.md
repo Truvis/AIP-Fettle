@@ -1458,6 +1458,18 @@ The test for Cancel in the window searched the whole window for the button while
 
 Not tested: Administrator protection itself, and the window's buttons that open Explorer from an account other than the signed-in one.
 
+### 9.26 Fettle 1.13.4: a service that starts again by itself
+
+The checks on `main` after 1.13.3 was merged failed in one job, the resets and repairs on Windows Server 2022, on the same files that had passed in the pull request: `failed rep.fontcache: Service 'Windows Font Cache Service (FontCache)' stop failed.` It was the first time in 12 finished runs of that job.
+
+The text is PowerShell's `StopServiceFailed`: the stop was accepted, and 2 seconds later the service was neither stopped nor stopping. A service that Windows refuses to stop gives `CouldNotStopService` instead [VERIFIED: the resource strings of Microsoft.PowerShell.Commands.Management.dll; the item took 2.2 seconds]. `ServiceController.WaitForStatus` looks about every 250 milliseconds and can miss a status that lasts less than that [VERIFIED: https://learn.microsoft.com/en-us/dotnet/api/system.serviceprocess.servicecontroller.waitforstatus]. Programs that draw text make Windows start the font cache service, so it can be back before the next look [INFERENCE: the test below fails in the same way].
+
+- `Stop-FettleService` stops the service again when the error is `StopServiceFailed`, five times at most, and then fails with the reason. Any other error is thrown at once, as before. `Stop-FettleItemServices` uses it for every item with `services`, `Stop-FettleUpdateServices` for the reset of Windows Update and its undo.
+- An item still does not go on while its service runs, because what it deletes is held open: it fails, and its reason says to close other programs and try again.
+- `dev/e2e.ps1 -Part broad` makes it happen every time: another process starts the service the moment it is stopped, once. Without the fix it fails with the same words, after 2 seconds (Windows Server 2022).
+
+**Results.** `lint_catalog.py`: 0 errors, 824/824 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 276/276. `-SelfTest`: 1708 passed on Windows Server 2022 and 2025 in both PowerShells, and 1203 on Linux. `e2e.ps1`: 178/178 on each, among them the service that another process starts again.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
