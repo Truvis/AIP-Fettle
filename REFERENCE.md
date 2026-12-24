@@ -1651,7 +1651,7 @@ Versions 1.13.1 to 1.14.1 were reviewed and run on Windows 11 26H2 and on the ru
 - The window in a dark theme (`-Theme Graphite`): the title bar, maximized and restored, and Settings after a change of theme. The screenshots from the runners are all of the Light theme.
 - The Start menu names "Snip & Sketch" and "Voice Recorder" for the two packages.
 
-**Results.** `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py`: 0 errors. `ps_audit.py`: 0 errors, 84 review notes. `mutation_lint.py`: 287/287, five of them new (four for `textBelow`, one that offers WMIC on Windows 10 again). `-SelfTest` on Linux (Ubuntu 24.04, PowerShell 7.4.6): 1348 passed, 0 failed, 25 more than 1.14.1 there.
+**Results.** `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py`: 0 errors. `ps_audit.py`: 0 errors, 84 review notes. `mutation_lint.py`: 287/287, five of them new (four for `textBelow`, one that offers WMIC on Windows 10 again). `-SelfTest`: 1944 passed, 0 failed, on Windows Server 2022 (build 20348.6019) and on 2025 (build 26100.34034), in Windows PowerShell 5.1 and in PowerShell 7.6.11, and 1348 on Linux (Ubuntu 24.04, PowerShell 7.4.6 and 7.6.10); 25 more than 1.14.1 in each. `e2e.ps1`: 192/192 on each runner. The one new check plants a value in `TrayNotify`, runs `exp.trayicons` and counts "Explorer stopped" in the log: twice on Windows Server 2022, where Explorer was running again a second later, and once on 2025. That shows the second stop is made below build 22000 and not from it on; whether it keeps the old state from coming back is for a Windows 10 PC to show.
 
 ## 10. Relevance: what Fettle shows on a given PC
 
