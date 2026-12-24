@@ -1,16 +1,16 @@
 # Fettle reference: cleaning, resetting, wiping and debloating Windows 7 SP1, 8.1, 10 and 11
 
-Research companion to Fettle 1.11.0, current as of 2026-12-18. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists every source.
+Research companion to Fettle 1.14.1, current as of 2026-12-23. Fettle is a single PowerShell file, `Fettle.ps1`, with its catalog, its known-issues table and its test suite inside; it was called Scour during the first two reviews. This document explains what each part of Windows keeps, what can safely be cleaned or reset, what is only marketed as a speed-up, and where sources disagree. Section 11 covers running Fettle, every known issue with its fix, and reporting a bug. Appendix A lists every Fettle item with its risk, default, elevation and evidence level; Appendix B lists the sources cited here and those of items added since 1.14.0; the catalog holds every item's own, and the window shows them.
 
-**Claim tags.** `[VERIFIED: url]` was checked against a primary or authoritative source during this work. `[INFERENCE: basis]` is reasoned from verified facts. `[ASSUMPTION: basis]` is taken as true without verification. `[SPECULATION]` has no support beyond judgment. The catalog carries a matching `evidence` field per item: `verified` (primary source, usually Microsoft), `inference`, or `community` (used by BleachBit, winapp2 or Win11Debloat but not documented by Microsoft). Current split: 447 items: 144 verified, 24 inference, 279 community.
+**Claim tags.** `[VERIFIED: url]` was checked against a primary or authoritative source during this work. `[INFERENCE: basis]` is reasoned from verified facts. `[ASSUMPTION: basis]` is taken as true without verification. `[SPECULATION]` has no support beyond judgment. The catalog carries a matching `evidence` field per item: `verified` (primary source, usually Microsoft), `inference`, or `community` (used by BleachBit, winapp2 or Win11Debloat but not documented by Microsoft). Current split: 476 items: 179 verified, 20 inference, 277 community.
 
-## 1. Where Windows stands in November 2026
+## 1. Where Windows stands in December 2026
 
 Windows 10 left support on October 14, 2025, but consumer Extended Security Updates now run to October 12, 2027 [VERIFIED: https://www.microsoft.com/en-us/windows/extended-security-updates]. The original consumer end date was October 2026; Microsoft moved it in June 2026 without a formal announcement, which is why many guides still quote 2026 [VERIFIED: https://www.helpnetsecurity.com/2026/06/26/microsoft-windows-10-free-security-updates-esu-program/]. Fettle therefore treats Windows 10 22H2 as fully in scope.
 
 Windows 7 and Windows 8.1 are out of support. Windows 7's last paid Extended Security Updates year ended on January 10, 2023 [VERIFIED: https://learn.microsoft.com/en-us/lifecycle/products/windows-7], and Windows 8.1 reached end of support the same day [VERIFIED: https://learn.microsoft.com/en-us/lifecycle/products/windows-81] with no ESU program [VERIFIED: https://techcommunity.microsoft.com/blog/filecab/support-ends-for-windows-server-2008-r2-windows-7-8-1/3712704]. Fettle still runs on both (from version 1.2), because people still have to look after such machines, and section 9.4 explains what it does there.
 
-Windows 11 version 26H2, the "Windows 11 2026 Update", is rolling out to 24H2 and 25H2 devices as a controlled feature rollout, on builds 26200 and 26300 [VERIFIED: https://support.microsoft.com/en-us/help/5130367]. Fettle keys version-specific items on the build number (22000 and up is Windows 11) [VERIFIED: https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information].
+Windows 11 version 26H2, the "Windows 11 2026 Update", is rolling out to 24H2 and 25H2 devices as a controlled feature rollout, on builds 26200 and 26300 [VERIFIED: https://support.microsoft.com/en-us/help/5130367]. Fettle keys version-specific items on the build number (22000 and up is Windows 11) [VERIFIED: https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information]. By the same page 24H2 Home and Pro got their last updates on October 13, 2026 and 23H2 Enterprise and Education on November 10, 2026; everything older had ended before. That leaves 24H2 Enterprise and Education, 25H2 and 26H2, and Windows 10 22H2 with ESU. Fettle says so on every other release (section 9.28).
 
 Windows PowerShell 5.1 has been deprecated since November 17, 2026. Windows 11 26H2 and Server 2025 are the last releases with it enabled by default. The next Windows release offers it as a Feature on Demand, still enabled on new installs, and a later release drops it [VERIFIED: https://support.microsoft.com/help/5137172]. PowerShell 7 ships in the box from the next release [VERIFIED: https://devblogs.microsoft.com/powershell/powershell-7-coming-to-windows/]. Fettle is written for 5.1 and relaunches into it when present. Microsoft lists the Appx module as natively compatible with PowerShell 7, except 7.1 which needed the compatibility layer [VERIFIED: https://learn.microsoft.com/en-us/powershell/windows/module-compatibility]. That table was last updated in February 2024, so Fettle probes Appx at startup rather than trusting it in either direction. Moving to PowerShell 7 is the obvious next step for the tool.
 
@@ -132,7 +132,7 @@ Settings > Network reset removes and reinstalls every adapter and resets network
 ### 4.8 Repair and reset
 DISM `/RestoreHealth` repairs the component store from Windows Update [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/repair-a-windows-image], then `sfc /scannow` repairs protected files [VERIFIED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc]; Fettle runs them in that order. For WMI, Microsoft's guidance is to verify first and salvage only an inconsistent repository; `/resetrepository` discards registered providers and is not offered [VERIFIED: https://techcommunity.microsoft.com/blog/askperf/wmi-repository-corruption-or-not/375484]. Re-registering inbox apps must run unelevated, "or the package will be registered to the admin instead of the user" [VERIFIED: https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/modern-inbox-store-apps-troubleshooting-guidance]. That page shows the command for one app; applying it to every package is Fettle's inference, and it is rated high risk. `wsreset` has no current Microsoft Learn page and is `community` evidence.
 
-Resetting Local Group Policy means moving the `GroupPolicy` folders aside and running `gpupdate /force`. That is the community procedure, built on the documented `gpupdate` [VERIFIED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpupdate]. Resetting security policy with `secedit /configure` and `defltbase.inf` is not supported on Vista and later, so Fettle does not do it [VERIFIED: https://support.microsoft.com/kb/313222]. Power plans reset with `powercfg -restoredefaultschemes` [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options]. Page file management goes back to automatic through `Win32_ComputerSystem.AutomaticManagedPagefile` [VERIFIED: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-computersystem]. Performance counters are rebuilt with `lodctr /R` [VERIFIED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/lodctr].
+Resetting Local Group Policy means moving the `GroupPolicy` folders aside and running `gpupdate /force`. That is the community procedure, built on the documented `gpupdate` [VERIFIED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/gpupdate]. Resetting security policy with `secedit /configure` and `defltbase.inf` is not supported on Vista and later, so Fettle does not do it [INFERENCE: KB 313222 said so; Microsoft has taken the page down]. Power plans reset with `powercfg -restoredefaultschemes` [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options]. Page file management goes back to automatic through `Win32_ComputerSystem.AutomaticManagedPagefile` [VERIFIED: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-computersystem]. Performance counters are rebuilt with `lodctr /R` [VERIFIED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/lodctr].
 
 The review added two repairs:
 
@@ -157,7 +157,7 @@ Bloat arrives four ways:
 - **OEM Store apps and desktop software.**
 - **Trialware.**
 
-Microsoft now offers a supported route for managed devices: the "Remove default Microsoft Store packages from the system" policy (CSP `RemoveDefaultMicrosoftStorePackages`). It covers 25 apps, on Windows 11 Enterprise and Education, first 25H2 only [VERIFIED: https://techcommunity.microsoft.com/blog/windows-itpro-blog/policy-based-removal-of-pre-installed-microsoft-store-apps/4463835] and now 24H2 and later [VERIFIED: `AppxPackageManager.admx` in Windows 11 26H2, build 26300]. On those devices, use the policy and let Fettle handle everything else.
+Microsoft now offers a supported route for managed devices: the "Remove default Microsoft Store packages from the system" policy (CSP `RemoveDefaultMicrosoftStorePackages`). It names 26 apps and, since 2026, takes the family name of any other [VERIFIED: https://learn.microsoft.com/en-us/windows/configuration/policy-based-inbox-app-removal/policy-based-inbox-app-removal], on Windows 11 Enterprise and Education, first 25H2 only [VERIFIED: https://techcommunity.microsoft.com/blog/windows-itpro-blog/policy-based-removal-of-pre-installed-microsoft-store-apps/4463835] and now 24H2 and later [VERIFIED: `AppxPackageManager.admx` in Windows 11 26H2, build 26300]. On those devices, use the policy and let Fettle handle everything else; `ads.inboxapps.policy` (1.14.1) sets it for News, Weather and Solitaire.
 
 Retirement status changes what removal costs. The following are verified against Microsoft's deprecated and removed lists [VERIFIED: https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features] [VERIFIED: https://learn.microsoft.com/en-us/windows/whats-new/removed-features]:
 
@@ -255,7 +255,7 @@ Microsoft's own advice for a slow PC starts with Windows updates, a malware scan
 | Not done | Reason |
 |---|---|
 | Registry cleaning | Unsupported by Microsoft [VERIFIED: https://support.microsoft.com/kb/2563254]; the gains are imaginary and the failure modes are real. |
-| Security policy reset (`secedit` + `defltbase.inf`) | Unsupported on Vista and later [VERIFIED: https://support.microsoft.com/kb/313222]. |
+| Security policy reset (`secedit` + `defltbase.inf`) | Unsupported on Vista and later [INFERENCE: KB 313222 said so; Microsoft has taken the page down]. |
 | WMI `/resetrepository` | Discards provider registrations; salvage first [VERIFIED: https://techcommunity.microsoft.com/blog/askperf/wmi-repository-corruption-or-not/375484]. |
 | Manual WinSxS, `Installer` or `servicing` deletion | Only DISM may change the component store [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder]. |
 | Microsoft Defender history, quarantine, settings or sample submission | Security control state; removing it hides detections. |
@@ -372,7 +372,7 @@ Building that rule properly (corpus, positive and negative cases, platform schem
 
 What was run, in a Linux sandbox without PowerShell:
 
-- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 464 items in 14 categories; 63 known issues; reference corpus 839/839 pass; 0 error(s), 0 warning(s). It checks:
+- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 476 items in 14 categories; 64 known issues; reference corpus 894/894 pass; 0 error(s), 0 warning(s). It checks:
   - schema and enums;
   - that every file action passes the guardrails;
   - that pre-checked items are low risk and reversible, and the cleanup presets contain no removals;
@@ -760,7 +760,7 @@ Across every step, the only changes that came from Fettle were its run folders (
 | W3 | The self-test's cleanup is not failure-safe: `Remove-TempDir` has no `try`, and errors in the final cleanup are swallowed. | A self-test that fails partway can leave `%TEMP%\fettle-*` folders or the `HKCU\Software\FettleTest-<guid>` key. |
 | W4 | `Update-FettleDetection` runs at start-up outside any `try`. | A failure there stops Fettle with a crash log instead of a message. |
 | W5 | The mutation suite expects a case-sensitive file system: on NTFS, `lm_literal_case_sensitive` survives. | 214 of 215 mutants are caught on Windows; the suite should run on Windows in every release. |
-| W6 | Under PowerShell 7.7.1 (the `Microsoft.PowerShell` MSIX package) with `-NoRelaunch`, `Get-WindowsCapability -Online` fails after about two minutes with "Class not registered" (`COMException` 0x80040154); a probe outside Fettle gave the same after 132 s, while Windows PowerShell 5.1 listed 424 features in 7 s. Microsoft lists the Dism module as natively compatible with PowerShell 7 [VERIFIED: https://learn.microsoft.com/en-us/powershell/windows/module-compatibility]. 1.5.2's `Invoke-FettleCapability` then reported "Features on Demand need elevation" in an elevated session, with the needs-admin fix (the minor finding in section 9.9). | Fixed in 1.5.3. The 14 Features on Demand items still fail in that mode, now with "Features on Demand could not be listed in this PowerShell 7 host: Class not registered" and the fix from the new known issue `dism-module` (run in Windows PowerShell 5.1); under Windows PowerShell 5.1 a failed query gives its error without blaming the host. Without `-NoRelaunch`, Fettle restarts itself in Windows PowerShell 5.1, where the query works. The self-test checks both reasons and their fixes. |
+| W6 | Under PowerShell 7.7.1 (the `Microsoft.PowerShell` MSIX package) with `-NoRelaunch`, `Get-WindowsCapability -Online` fails after about two minutes with "Class not registered" (`COMException` 0x80040154); a probe outside Fettle gave the same after 132 s, while Windows PowerShell 5.1 listed 424 features in 7 s. Microsoft lists the Dism module as natively compatible with PowerShell 7 [VERIFIED: https://learn.microsoft.com/en-us/powershell/windows/module-compatibility]. 1.5.2's `Invoke-FettleCapability` then reported "Features on Demand need elevation" in an elevated session, with the needs-admin fix (the minor finding in section 9.9). | Fixed in 1.5.3. The 14 Features on Demand items still fail in that mode, now with "Features on Demand could not be listed in this PowerShell 7 host: Class not registered" and the fix from the new known issue `dism-module` (run in Windows PowerShell 5.1); under Windows PowerShell 5.1 a failed query gives its error without blaming the host. Without `-NoRelaunch`, Fettle restarts itself in Windows PowerShell 5.1, where the query works. The self-test checks both reasons and their fixes. **Solved in 1.14.1:** Fettle loads the module through Windows PowerShell there, and all 28 feature items work (section 9.28). |
 | W7 | Under PowerShell 7.7.1 with `-NoRelaunch`, start-up took about 135 s longer than in Windows PowerShell 5.1: the installed-apps phase (`Get-FettleAppxOtherItems`) took 130 s, against 1 s, in both PowerShell 7 analyses of every item. | A slow start in that mode, with no log line until it ends. Without `-NoRelaunch`, Fettle runs in Windows PowerShell 5.1. |
 | W8 | Under PowerShell 7.7.1 with `-NoRelaunch`, elevated, `Get-CimInstance` of the `SystemRestore` class in `root\default` fails with "Access is denied"; a probe outside Fettle gave the same, while Windows PowerShell 5.1 lists the class's instances. `-Doctor` then reports "Restore points could not be listed" as info, with a line break left at the end of the detail. | In that mode the doctor cannot warn that no restore point exists, and `-Run` makes its restore point through the same class (`CreateRestorePoint`), so that may fail too [INFERENCE: not run, because it changes the PC]. Without `-NoRelaunch`, Fettle runs in Windows PowerShell 5.1. |
 
@@ -1519,7 +1519,7 @@ The whole script was read again in seven parts (paths and SafeFs, the engine, ap
 
 **Known limits.**
 
-- On this PC Windows refuses administrators the right to set values in `HKLM\SOFTWARE` itself, although its permissions allow it, and `Get-AppxProvisionedPackage` fails with "Access is denied". PowerShell 7 takes 130 seconds to say so, which delays `-NoRelaunch` by that much. The cause is not known; earlier the same day the call worked.
+- (Explained in 1.14.1: this came from the app the tests were started in, not from the PC; see 9.28.) On this PC Windows refuses administrators the right to set values in `HKLM\SOFTWARE` itself, although its permissions allow it, and `Get-AppxProvisionedPackage` fails with "Access is denied". PowerShell 7 takes 130 seconds to say so, which delays `-NoRelaunch` by that much. The cause is not known; earlier the same day the call worked.
 - A file that only SYSTEM may change is not deleted, although an administrator may delete it through its folder.
 - Browser caches moved by the policies `UserDataDir` and `DiskCacheDir` are not found, and neither is Firefox from the Store.
 - A service that is disabled but still runs is not stopped.
@@ -1528,15 +1528,94 @@ The whole script was read again in seven parts (paths and SafeFs, the engine, ap
 
 Not tested: the new items on a PC with Chrome or Firefox; Windows 10.
 
+### 9.28 Fettle 1.14.1: a second review that trusts nothing
+
+The brief was to take everything for wrong until shown otherwise. Nine reviewers read the 1.14.0 file in parts (paths and SafeFs, the guards, apps and services, the journal and undo, app files and bug reports, the window, the facts in the catalog, Windows releases and policies, the command line). A finding counted only with a reproduction, a stand-in that forces the case, or a trace through the code, and is marked accordingly in the code: `Proof:`, `Source:`, `Finding:` and `Decision:` lines, with "(1.14.1)". The new tests were also held against 1.14.0, where at least 49 of them fail. Two more reviewers then got only the changed code, to break it. They made 19 points: 18 led to a change, some because 1.14.1 would have been worse than 1.14.0 (among them a community exclusion that names a folder, unsaved work deleted under the name of saved passwords, files with long paths left out of the restart queue). One was kept as it is: a name is replaced in a bug report even where that makes a path harder to read. Fifteen of the tests written for these points fail on the code from before.
+
+**Changes that never reached Windows.** A program started from inside a packaged (MSIX) app gets a private copy of what it writes under `HKCU` and of new files under `AppData`, unless the app's manifest turns that off [VERIFIED: https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization] [VERIFIED: https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes]. From a terminal inside such an app a run changed settings, read them back, found them right and said "done"; no other program ever saw them. It also explains the first known limit of 9.27: the refused writes to `HKLM\SOFTWARE` and the "Access is denied" from `Get-AppxProvisionedPackage` came from the app the tests were started in, not from the PC. `Test-FettlePrivateRegistry` makes a volatile key under `HKCU\Software`, asks WMI whether Windows has it, and deletes it. `-Run`, `-Restore` and the window's Run and Undo refuse with the new known issue `private-registry`; `-Doctor` reports it. Proof on the test PC: the key made by Windows PowerShell inside the app gives code 2 (not found), the same from the packaged PowerShell 7, whose manifest turns the private copy off, gives 0. When WMI cannot tell, nothing is refused.
+
+**DISM in the packaged PowerShell 7 (W6, section 9.10) is solved.** `Get-WindowsCapability`, `Get-WindowsOptionalFeature` and `Get-AppxProvisionedPackage` each waited about 131 seconds there and then failed with "Class not registered", a known fault of that package [VERIFIED: https://github.com/PowerShell/PowerShell/issues/27358]. Fettle now loads the module through Windows PowerShell with `Import-Module -UseWindowsPowerShell` [VERIFIED: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_windows_powershell_compatibility]. `-List -All -NoRelaunch` went from 144.7 to 13.6 seconds, and a dry run of the 28 feature items from 286 seconds with 14 failed to 30 seconds with none; all 28 results are those of Windows PowerShell 5.1.
+
+**Data that was lost, or could be.**
+
+- `sto.cleanmgr.upgradediscarded`: Windows says of these files that they are copies of what an upgrade did not move and did not know as system files, and to delete them only when no personal files are missing [VERIFIED: the handler's own text, `setupcln.dll`, Windows 11 26H2]. It was low risk and part of the Deep cleanup preset. It is high risk, `dataloss` and `irreversible`, and in no preset. The lint now refuses a preset that adds an item with either flag by name. `sto.cleanmgr.windowsold` has the `dataloss` flag too.
+- `sys.inetcache` and `sys.inetcache.legacy` keep `Content.Outlook`, where classic Outlook puts the attachments you open, and leaves them when it is closed first [VERIFIED: https://learn.microsoft.com/en-us/outlook/troubleshoot/message-body/attachments-issues-outlook]. For Outlook 2013 and later the folder is [INFERENCE: Microsoft's forum answers].
+- `app.teams.new` keeps `Backgrounds`, where uploaded meeting backgrounds are [VERIFIED: https://learn.microsoft.com/en-us/microsoftteams/custom-meeting-backgrounds].
+- Community rules. 66 entries of winapp2.ini 261121 delete saved passwords, history, cookies or other data that Fettle's own items rate high, and came in as low risk. They are high risk, with the `dataloss` flag and a text that names what is lost. A `FileKey` without a pattern meant every file in the folder and a `RegKey` that ends in `|` the whole key; now the first is left out and the second means the value without a name. An entry with an `ExcludeKey` that Fettle cannot read is left out, where the exclusion used to be dropped and the files it protects deleted. A rule may delete only the kinds of unsaved work its text names. A folder with a backtick in its name now matches its own exclusion.
+- The folders behind everything Windows encrypts for you (`Protect`, `Crypto`, `Credentials`, `Vault`, certificates, SSH keys) are a deny zone in every profile, not only in ProgramData, also where a policy has moved AppData. The run folders stay when `-LogRoot` puts them in a folder that is cleaned.
+- A file a program is still writing keeps an old time in its folder's listing until it is closed [VERIFIED: https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times], so the age limit did not hold for it. The file's own times are asked before it is queued or its holder is asked to close.
+
+**Undo.**
+
+- An undo of an edit in an app's settings file puts the whole file back. What the file held until then is now kept in the folder of the undo and named in the log. The same goes for the hosts file and the lines added to it since the run.
+- Ctrl+C in the middle of an item lost the undo of what the item had changed already; the journal is saved in a `finally` block, which Ctrl+C still runs [VERIFIED: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_try_catch_finally].
+- A settings file that could not be changed left a journal entry behind, and a later undo put old settings over new ones.
+- Ten items whose settings cannot be brought back (`net.firewall`, `net.tcpip`, `net.winsock`, `net.winhttp`, `rep.power`, `sto.ghostdevices`, `app.onedrive.reset`, `exp.startlayout`, `exp.taskbarpins`, `exp.quickaccess`) are flagged `irreversible`, so the question before the run names them.
+- A `Runs` key made before 1.14.0 gets today's permissions. Of the protected journals, those of runs that changed nothing are dropped first.
+- Each Disk Cleanup item has a line of its own in the log, and the one that destroys traces writes event 1002.
+
+**Security.**
+
+- The registry deny list also refuses what a catalog of your own could still do: take out an antivirus scanner (the providers under `AMSI`) [VERIFIED: https://learn.microsoft.com/en-us/windows/win32/amsi/dev-audience]; turn off the firewall, SmartScreen, Defender's cloud, network protection, controlled folder access or virtualization-based security by policy; choose the update server or stop updates; force an extension into Edge or Chrome; shim a program [VERIFIED: https://attack.mitre.org/techniques/T1546/011/]; and change event channels. No item of the catalog meets one of the new rules. Dropping each of the 68 rules in turn showed that 23 of them could have gone missing without a test noticing; each has a case of its own now.
+- A folder whose owner is another account is refused for an elevated run even when its permissions look right: the owner may hold a handle from before. A held folder that is empty could still be turned into a junction, so Fettle keeps a file in it.
+- `msiexec` with the path of a package runs that package's actions elevated, so the package must be one that only administrators can change; a share or a web address is refused. The same holds for a transform, a patch, or a DLL it is to load.
+- A read-only file is deleted without clearing the attribute first, which its other hard links and a running program would keep.
+- `journal.json` in a bug report no longer holds the data of the registry values a run deleted; until now that was in the copy as Base64, where no redaction rule could see it. Account names next to a hyphen, names of the PC's other accounts, and addresses written with `%40` or an apostrophe are replaced as well.
+
+**Apps, services and features.**
+
+- The check for protected apps looks at bundles too. A program installed for one account only is no longer called done when it is still there. A failed uninstaller no longer stops the others, and one that ran out of time is called that.
+- A feature Windows did not list is an error, not "already off": SMB 1.0 counted as handled and stayed on.
+- Every DISM command that changes Windows has `/NoRestart`, and exit code 3010 counts as done with a restart needed [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dism-global-options-for-command-line-syntax].
+- `browser.*` history, cookie and password items of Edge and Chrome also clear the copies the browser makes before a new major version, in `Snapshots` [VERIFIED: https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/userdatasnapshotretentionlimit].
+- In PowerShell 7 clipboard history always failed, and short (8.3) paths were not expanded, so `-LogRoot` with one was refused.
+- One path of 260 characters or more made Restart Manager name nobody for all the files of an item; such a path is left out of the question.
+- In the Turkish and Azeri formats `%UserProfile%` was not seen as `%USERPROFILE%`, so per-user rules asked for elevation.
+
+**Windows releases.** The notice that a Windows gets no more security updates exists for each release now, by edition, with dates from Microsoft's release and lifecycle pages [VERIFIED: https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information] [VERIFIED: https://learn.microsoft.com/en-us/windows/release-health/release-information]. It appears on the day itself, and on 24H2 it knows Home and Pro (ended October 13, 2026) from Enterprise and Education (October 12, 2027). Windows 10 Home gets Extended Security Updates until October 12, 2027, a year less than organizations [VERIFIED: https://www.microsoft.com/en-us/windows/extended-security-updates]. A build that is not in the table gets no notice.
+
+**New items**, all policies, none pre-checked, all compared with the ADMX files of Windows 11 26H2: `ads.cloudsearch`, `ads.inboxapps.policy`, `ads.spotlight.more`, `ads.tips.policy`, `ads.accountcontent`, `ads.getstarted.policy`, `ads.diaglogs.limit`, `ads.appinventory`, `ads.inking.policy`, `ads.feedback.policy`, `ads.adid.policy` and `ads.settingsbackup`. `ads.inboxapps.policy` is Microsoft's own removal policy (4.11) for News, Weather and Solitaire. Appendix A has their sources' ratings.
+
+**Corrected facts.** `ads.activityfeed` starts at Windows 10 1709 and stops Windows settings backup on Entra joined PCs [VERIFIED: https://learn.microsoft.com/en-us/windows/configuration/windows-backup/]; `ads.consumer` starts at 1607. "User file versions" and "Temporary Sync Files" in Disk Cleanup were described as something else. Removing Internet Explorer 11 stops IE mode in Edge [VERIFIED: https://learn.microsoft.com/en-us/deployedge/edge-ie-mode-faq], and the capability is on Windows 11 too. Shrinking `hiberfil.sys` needs `/size 0` first when the size was set by hand. Deleting all shadow copies takes point-in-time restore along. Five dead links are replaced or dropped, and 14 items cite the page that says what they do.
+
+**The window.** Settings turned `-AppxScope currentuser` into all users, because the letter case differed. Windows 7 and 8.1 have neither icon font and drew every icon as an empty box; they get signs from fonts they have [VERIFIED: https://learn.microsoft.com/en-us/typography/fonts/windows_7_font_list]. Keyboard focus returns to the button after the work, also when Cancel was pressed. Cancel keeps the sizes measured before.
+
+**The command line.** A switch given an empty value stops with exit code 2, where `-Restore` with an empty variable used to open the window, and an empty `-Exclude` protected nothing. So do switches the mode does not use and a `-LogRoot` that cannot be used, which was reported as a crash. `-Analyze` accepts `-CloseLockingApps` and `-DeleteAtRestart`, so the same command line works for the dry run and the run, and says which selected items the run would skip. `-ExportCatalog` writes the byte order mark Excel needs from PowerShell 7 too. The Constrained Language message, which nobody ever saw because the check came after a call that fails there, is shown.
+
+**Performance**, processor time on the test PC, best of three, with the 4,068 community rules:
+
+| Step | Before | After |
+|---|---:|---:|
+| Import, Windows PowerShell 5.1 | 11.0 s | 7.0 s |
+| Import, PowerShell 7 | 10.3 s | 9.3 s |
+| Detection of the rules, 5.1 | 6.5 s | 3.9 s |
+| Detection of the rules, 7 | 3.4 s | 2.3 s |
+| The window's list | 0.88 s | 0.13 s |
+| The rows of a report | 1.80 s | 0.74 s |
+
+All 4,544 items are the same, byte for byte, before and after the importer was rewritten for speed, in both. The gain is fewer function calls (about 75 microseconds each in 5.1) and asking each folder once.
+
+**Comments.** Every function has a header. 68 reasons were added where a header only said what a function does, and long comment lines were wrapped; a comparison of all tokens other than comments shows that the code is the same before and after.
+
+**Results.** On Windows 11 Enterprise 26H2 (build 26300.10251), elevated: `-SelfTest` 1919 passed, 0 failed, in Windows PowerShell 5.1 and in PowerShell 7.7.1, and the same where the Appx commands are missing or broken; 1325 passed, 0 failed, with the parts that need Windows switched off. On Linux itself (Ubuntu 24.04, PowerShell 7.6.10) 1323 passed, 0 failed. The one section skipped in the first four compares the importer with a real winapp2.ini; with version 261121 it runs too, and then 1924 pass and none is skipped, in 5.1 and 7. `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 282/282. The `modes` part of `e2e.ps1`: 30 of 31; the other expects `-Doctor` to find no problem, and Windows PowerShell was started from inside a packaged app, which is what `-Doctor` said. In the packaged PowerShell 7 it finds none. `-List`, `-List -All`, `-About`, `-ExportCatalog`, `-RunReport` and dry runs ended with exit code 0 in both, and the exported catalog is the same, byte for byte. The window was opened and worked: focus after the work and after Cancel, Settings at three heights, every theme, details and filter. The self-test and the read-only modes together reach 451 of the 479 functions, where 54 of 475 were never reached before; most of the other 28 open a window or change the PC. **Nothing was run for real on the test PC:** the parts of `e2e.ps1` that change the machine ran on the hosted runners, where all of its 191 checks pass on Windows Server 2022 and on 2025, `modes` with 31 of 31 [VERIFIED: https://github.com/Truvis/AIP-Fettle/actions/runs/51567483192].
+
+**Known limits.**
+
+- Windows 7, 8.1 and 10 were read, not run. Neither were display scaling other than 100%, a second monitor (the window may be fitted to the wrong one), a contrast theme, a screen reader, and a PC without Windows PowerShell 5.1.
+- The driver `UCPD.sys` of Windows 11 names the values behind `ads.widgets` and `ads.newsinterests` and the program `powershell.exe`, so Windows may refuse these writes [INFERENCE: text in the driver, version 4.9.2; not tried]. A refused registry write now has a fix line.
+- Sizes are the lengths of the files. A file with several hard links, or a sparse one, frees less.
+- The redesigned Windows Search keeps a history of its own, which no item clears yet: the test PC does not have it.
+- Image and text generation by apps (`LetAppsAccessSystemAIModels`) has a policy in the templates of 26H2 and no page at Microsoft, so there is no item for it.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
 
 | How visibility is decided | Items |
 |---|---|
-| Limited by Windows build or edition beyond "Windows 7 SP1 and later" (catalog `os`, `editions`) | 270 |
+| Limited by Windows build or edition beyond "Windows 7 SP1 and later" (catalog `os`, `editions`) | 282 |
 | Explicit detection: shown only when the app, package, feature, service or file exists | 340 |
-| Implicit detection: hidden when a run would change nothing | 75 (32 files, 24 regvalue, 12 regkey, 5 files + regkey, 1 regkey + regvalue, 1 task) |
+| Implicit detection: hidden when a run would change nothing | 87 (36 regvalue, 32 files, 12 regkey, 5 files + regkey, 1 regkey + regvalue, 1 task) |
 | Always shown (commands and procedures that cannot be checked without running them, and per-user values also written for new accounts) | 49 |
 
 **Windows build and edition.** Every item carries the oldest build it was checked for (section 9.4); a gated item also carries the newest build and the editions Microsoft documents for it. Editions are matched as `EditionID` prefixes, so `Professional` also covers Pro N and Pro for Workstations, and `Enterprise` covers LTSC [INFERENCE: those editions report `ProfessionalN`, `ProfessionalWorkstation` and `EnterpriseS`]. A gate records what Microsoft documents, not proof that Windows ignores the value elsewhere. Some policies are honoured on Home too, but Fettle follows the documentation, so an item hidden by edition can be shown but not run. This review corrected three gates and added one gated item (section 4.14): search highlights reach back to Windows 10 20H2, Widgets excludes Home, the legacy Copilot item stops at 23H2, and Windows 10's News and interests is now an item of its own. On 24H2 Copilot is a Store app that the policy does not control [INFERENCE: Microsoft calls the policy legacy and points to removing or blocking the app, https://learn.microsoft.com/windows/client-management/manage-windows-copilot].
@@ -1545,23 +1624,23 @@ Applicable items per Windows context, before checking what is installed (the sam
 
 | Context | Build | EditionID | Applicable | Hidden by build, edition or host |
 |---|---|---|---|---|
-| Windows 10 22H2 Home | 19045 | Core | 444 of 464 | 13 not for this Windows version, 7 not for this edition |
-| Windows 10 22H2 Pro | 19045 | Professional | 449 of 464 | 13 not for this Windows version, 2 not for this edition |
-| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 451 of 464 | 13 not for this Windows version |
-| Windows 11 23H2 Home | 22631 | Core | 446 of 464 | 11 not for this edition, 7 not for this Windows version |
-| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 445 of 464 | 15 not for this edition, 4 not for this Windows version |
-| Windows 11 24H2 Pro | 26100 | Professional | 456 of 464 | 4 not for this Windows version, 4 not for this edition |
-| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 456 of 464 | 4 not for this Windows version, 4 not for this edition |
-| Windows 11 24H2 Enterprise | 26100 | Enterprise | 460 of 464 | 4 not for this Windows version |
-| Windows 11 24H2 Enterprise multi-session | 26100 | ServerRdsh | 460 of 464 | 4 not for this Windows version |
-| Windows 11 25H2 Education | 26200 | Education | 460 of 464 | 4 not for this Windows version |
-| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 460 of 464 | 4 not for this Windows version |
-| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 290 of 464 | 166 not available in this PowerShell host, 4 not for this Windows version, 4 not for this edition |
-| Windows 10 22H2 Pro without Reset-AppxPackage | 19045 | Professional | 446 of 464 | 16 not for this Windows version, 2 not for this edition |
-| Windows 7 SP1 Home Premium | 7601 | HomePremium | 196 of 464 | 268 not for this Windows version |
-| Windows 7 SP1 Professional | 7601 | Professional | 196 of 464 | 268 not for this Windows version |
-| Windows 8.1 | 9600 | Core | 207 of 464 | 257 not for this Windows version |
-| Windows 8.1 Pro | 9600 | Professional | 207 of 464 | 257 not for this Windows version |
+| Windows 10 22H2 Home | 19045 | Core | 444 of 476 | 18 not for this Windows version, 14 not for this edition |
+| Windows 10 22H2 Pro | 19045 | Professional | 454 of 476 | 18 not for this Windows version, 4 not for this edition |
+| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 458 of 476 | 18 not for this Windows version |
+| Windows 11 23H2 Home | 22631 | Core | 446 of 476 | 20 not for this edition, 10 not for this Windows version |
+| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 445 of 476 | 27 not for this edition, 4 not for this Windows version |
+| Windows 11 24H2 Pro | 26100 | Professional | 463 of 476 | 9 not for this edition, 4 not for this Windows version |
+| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 463 of 476 | 9 not for this edition, 4 not for this Windows version |
+| Windows 11 24H2 Enterprise | 26100 | Enterprise | 472 of 476 | 4 not for this Windows version |
+| Windows 11 24H2 Enterprise multi-session | 26100 | ServerRdsh | 472 of 476 | 4 not for this Windows version |
+| Windows 11 25H2 Education | 26200 | Education | 472 of 476 | 4 not for this Windows version |
+| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 471 of 476 | 4 not for this Windows version, 1 not for this edition |
+| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 297 of 476 | 166 not available in this PowerShell host, 9 not for this edition, 4 not for this Windows version |
+| Windows 10 22H2 Pro without Reset-AppxPackage | 19045 | Professional | 451 of 476 | 21 not for this Windows version, 4 not for this edition |
+| Windows 7 SP1 Home Premium | 7601 | HomePremium | 196 of 476 | 280 not for this Windows version |
+| Windows 7 SP1 Professional | 7601 | Professional | 196 of 476 | 280 not for this Windows version |
+| Windows 8.1 | 9600 | Core | 207 of 476 | 269 not for this Windows version |
+| Windows 8.1 Pro | 9600 | Professional | 207 of 476 | 269 not for this Windows version |
 
 **Installed or not.** Items with detection rules appear only when their browser, app, package, optional feature, service or file is present. This review added detection to eight existing items: the Paint and Notepad AI policies (their apps), the Store cache reset (the Store), the search index rebuild (the WSearch service), saved Wi-Fi profiles (the profile store), the two hibernation items (`hiberfil.sys`) and the Local Group Policy reset (a `Registry.pol` or per-user policy folder).
 
@@ -1615,7 +1694,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Fettle.ps1 -Doctor
 
 **A safe order.** Each step adds risk only after the one before it came back clean:
 
-1. `-Doctor` changes nothing. Fix every `fail` and read every `warn`; run it elevated to see restore points as well (section 11.3).
+1. `-Doctor` changes nothing on the PC. Fix every `fail` and read every `warn`; run it elevated to see restore points as well (section 11.3).
 2. `-SelfTest` exits 0 when every test passes and saves its output under `%LOCALAPPDATA%\Fettle\selftest`.
 3. `-List`, then `-Analyze -Preset safe`, show what applies to this PC and what a run would do, without changing anything.
 4. `-Run -Category 'System cleanup' -MaxRisk low`, one category at a time, in a VM or after a backup; then read the run's `fettle.log`.
@@ -1647,7 +1726,7 @@ pwsh -NoProfile -File ./Fettle.ps1 -SelfTest
 
 | Folder | Contents |
 |---|---|
-| `runs\<yyyyMMdd-HHmmss>-analyze` | `fettle.log` and `report.json` only |
+| `runs\<yyyyMMdd-HHmmss>-analyze` | `fettle.log`, and the report as `report.json`, `report.html` and `report.csv` |
 | `runs\<yyyyMMdd-HHmmss>-measure` | the same, for the window's Measure space, which also runs when the window opens unless Settings turned that off (1.11.0, section 9.20). `-BugReport` passes these over when it picks the newest run |
 | `runs\<yyyyMMdd-HHmmss>-restore` | `fettle.log` and the output of the tools it starts (`proc\`) |
 | `runs\<yyyyMMdd-HHmmss>-run` | `fettle.log`, `report.json`, `journal.json` (written even when nothing was journaled), captured tool output (`proc\`), and the backups a run makes: registry exports, event log archives, the hosts file, Local Group Policy and moved shortcuts. An elevated run's folder is readable by you and changed only by administrators, and its event log archives are for administrators only |
@@ -1656,11 +1735,11 @@ pwsh -NoProfile -File ./Fettle.ps1 -SelfTest
 | `bugreports` | a folder and a zip for each `-BugReport` (section 11.4) |
 | `HKLM\SOFTWARE\Fettle\Runs\<run folder name>` | the protected copy of an elevated run's undo journal, for the newest 100 runs (section 9.6, F2) |
 
-Exit codes are 0 for success; 1 for failed or partial items, a failed self-test or doctor check, or an unexpected error; and 2 for a usage or precondition error. Elevated runs (not `-Analyze`) also write Application log events 1000 to 1003 (section 7).
+Exit codes are 0 for success; 1 for failed or partial items, a failed self-test or doctor check, or an unexpected error; and 2 for a usage or precondition error. PowerShell itself ends with 1 when it does not know a switch or refuses its value; started with `-Command` instead of `-File`, every code but 0 becomes 1 [VERIFIED: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe]. Elevated runs (not `-Analyze`) also write Application log events 1000 to 1003 (section 7).
 
 ### 11.2 Known issues and fixes
 
-Fettle 1.9.0 carries 63 known issues (30 verified, 6 inference, 27 Fettle's own checks). After each item that failed, finished partly or was skipped, Fettle takes the first issue in the table's order that matches the item's message. An issue can match:
+Fettle 1.14.1 carries 64 known issues (31 verified, 6 inference, 27 Fettle's own checks). After each item that failed, finished partly or was skipped, Fettle takes the first issue in the table's order that matches the item's message. An issue can match:
 
 - an HRESULT written in hex;
 - an exit code written in decimal after words such as "exit code";
@@ -1668,7 +1747,7 @@ Fettle 1.9.0 carries 63 known issues (30 verified, 6 inference, 27 Fettle's own 
 - a text pattern;
 - a locked, denied or refused count.
 
-Small codes such as DISM's 87 match only when the message names their tool, because every program gives them its own meaning. Specific causes come before general ones, so a Windows Update folder that is in use gets the Windows Update fix rather than the general access-denied one. The lint checks the table, and 71 shared cases check the matching (section 8).
+Small codes such as DISM's 87 match only when the message names their tool, because every program gives them its own meaning. Specific causes come before general ones, so a Windows Update folder that is in use gets the Windows Update fix rather than the general access-denied one. The lint checks the table, and 81 shared cases check the matching (section 8).
 
 **Language.** Codes and counts match on any Windows. Text patterns are English: Fettle's own messages always match them, but a Windows or .NET message in another display language may not, and the item then shows no fix line [INFERENCE: Windows and .NET translate their error text; HRESULTs and exit codes do not change]. Most run issues also carry codes, so most still match.
 
@@ -1680,7 +1759,7 @@ PowerShell refuses the file before any of Fettle runs, so these fixes appear onl
 |---|---|---|---|
 | `execution-policy`: PowerShell refuses to run the script | text matching `running scripts is disabled on this system` or `is not digitally signed` | Check the file, run Unblock-File .\Fettle.ps1 once, then start it with powershell.exe -ExecutionPolicy Bypass -File .\Fettle.ps1, which changes the policy for that process only. If Group Policy sets the policy, ask IT. | verified: [1](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies), [2](https://learn.microsoft.com/powershell/module/microsoft.powershell.security/set-executionpolicy) |
 | `antivirus-blocked`: Antivirus blocks the script | text matching `contains malicious content and has been blocked` or `ScriptContainedMaliciousContent` | Fettle contains commands security tools watch for, such as clearing event logs and deleting shadow copies. Compare the file's SHA-256 with the one published with it; if they match and you trust it, ask whoever runs your antivirus to allow it. Do not turn antivirus off to run Fettle. | verified: [1](https://learn.microsoft.com/en-us/archive/blogs/poshchap/security-focus-defending-powershell-with-the-anti-malware-scan-interface-amsi) |
-| `powershell-too-old`: This PowerShell is older than 5.1 | text matching `requires.{0,40}5\.1`. WMF 5.1 has no package for Windows 10; that versions 1507 and 1511 get 5.1 only by updating Windows is inferred from the install page, which lists 5.1 as included from 1607. | Install Windows Management Framework 5.1. On Windows 7 SP1, first install .NET Framework 4.5.2 or later and make sure WMF 3.0 is not installed. Windows 10 includes 5.1 from version 1607 and Windows 11 always does; on an older Windows 10, update Windows. | verified: [1](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_requires), [2](https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf/setup/install-configure), [3](https://support.microsoft.com/en-us/topic/update-for-windows-management-framework-5-1-for-windows-7-and-windows-server-2008-r2-918077a1-ebc1-289f-bc04-8cc4546eafd0), [4](https://learn.microsoft.com/en-us/previous-versions/powershell/scripting/windows-powershell/wmf/whats-new/release-notes) |
+| `powershell-too-old`: This PowerShell is older than 5.1 | text matching `requires.{0,40}5\.1`. WMF 5.1 has no package for Windows 10; that versions 1507 and 1511 get 5.1 only by updating Windows is inferred from the install page, which lists 5.1 as included from 1607. | Install Windows Management Framework 5.1. On Windows 7 SP1, first install .NET Framework 4.5.2 or later and make sure WMF 3.0 is not installed. Windows 10 includes 5.1 from version 1607 and Windows 11 always does; on an older Windows 10, update Windows. | verified: [1](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_requires), [2](https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf/setup/install-configure), [3](https://www.microsoft.com/en-us/download/details.aspx?id=54616), [4](https://learn.microsoft.com/en-us/previous-versions/powershell/scripting/windows-powershell/wmf/whats-new/release-notes) |
 
 #### While Fettle starts (7)
 
@@ -1688,22 +1767,22 @@ Fettle stops before it reads the PC. Its earliest checks run before the table is
 
 | Issue | Recognized by | Fix | Evidence |
 |---|---|---|---|
-| `log-folder`: Fettle cannot write its run folder | text matching `cannot create the run folder` or `cannot write to the log folder` | Pass -LogRoot with a folder you can write to, for example -LogRoot "$env:TEMP\Fettle". | Fettle's own check |
+| `log-folder`: Fettle cannot write its run folder | text matching `cannot create the run folder` or `cannot write to the log folder` | Pass -LogRoot with a folder you can write to, for example -LogRoot "$env:USERPROFILE\FettleRuns". Not a temp folder: cleaning it would take the undo of your runs. | Fettle's own check |
 | `catalog-invalid`: The catalog cannot be loaded | text matching `cannot load catalog` or `unsupported catalog schema` | Leave out -CatalogPath to use the embedded catalog, or fix the JSON file. .\Fettle.ps1 -ExportCatalog items.csv lists the fields every item has. | Fettle's own check |
 | `no-desktop`: The window cannot open in this session | text matching `needs a desktop session` or `has no WPF` | Run Fettle from a signed-in desktop session, or use -List, -Analyze and -Run in this console. Services, SYSTEM and remote sessions have no desktop, and Server Core has no WPF. | verified: [1](https://learn.microsoft.com/en-us/windows/desktop/Services/interactive-services), [2](https://learn.microsoft.com/en-us/windows-server/administration/server-core/what-is-server-core) |
 | `not-from-file`: Fettle was not started from a saved file | text matching `not started from a saved file` | Save Fettle.ps1 to a folder, check its SHA-256, and run that file. Running it through Invoke-Expression (irm \| iex) is not supported. | Fettle's own check |
 | `powershell-32bit`: 32-bit PowerShell on 64-bit Windows | text matching `from 64-bit PowerShell` | Start 64-bit Windows PowerShell (C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe), not the copy under SysWOW64. | Fettle's own check |
 | `constrained-language`: PowerShell runs in Constrained Language mode | text matching `Fettle needs FullLanguage` | WDAC or AppLocker restricts this session. Fettle does not work around it; ask IT whether it may run here. | Fettle's own check |
-| `windows-8`: Windows 8 and Windows Server 2012 are not supported | text matching `\(build 9200\) are not supported` | Install the free Windows 8.1 update, then Windows Management Framework 5.1. | verified: [1](https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf/setup/install-configure) |
+| `windows-8`: Windows 8 and Windows Server 2012 are not supported | text matching `\(build 9200\) are not supported` | On Windows 8, install the free Windows 8.1 update, then Windows Management Framework 5.1. Windows Server 2012 has the same build number and is refused too. | verified: [1](https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf/setup/install-configure) |
 
-#### While items run (44)
+#### While items run (46)
 
 Matched after each item that failed, finished partly or was skipped; the fix is printed beside the result.
 
 | Issue | Recognized by | Fix | Evidence |
 |---|---|---|---|
 | `pending-restart`: Windows is waiting for a restart to finish servicing | `0x800F0806` or exit code 6824 from `dism.exe`; text matching `pending operations`. DISM reports "The operation could not be completed due to pending operations" (CBS_E_PENDING, 0x800F0806). Microsoft does not document the code on a reference page; the meaning comes from DISM and CBS log output. -Doctor looks for a pending restart before anything runs. | Restart Windows, then run the item again. Right after a cumulative update, restart a second time before running servicing items. | inference: [1](https://learn.microsoft.com/en-us/answers/a/1260848), [2](https://techcommunity.microsoft.com/t5/configuration-manager/windows-10-0-18362-145-kb4498523-dism-fails-offline-resetbase/m-p/665329), [3](https://learn.microsoft.com/en-ca/sysinternals/downloads/pendmoves), [4](https://techtarget.com/searchenterprisedesktop/blog/Windows-Enterprise-Desktop/Second-Reboot-Fixes-DISM-StartComponentCleanup-Error-6824) |
-| `repair-source-missing`: DISM could not find the files it needs to repair Windows | `0x800F081F`; text matching `source files could not be found`. 0x800F081F is CBS_E_SOURCE_MISSING. | Connect to the internet so DISM can use Windows Update, or give it installation media for the same Windows version: DISM /Online /Cleanup-Image /RestoreHealth /Source:<folder> /LimitAccess. On a managed PC, ask IT about the policy 'Specify settings for optional component installation and component repair'. | verified: [1](https://learn.microsoft.com/en-us/troubleshoot/windows-server/installing-updates-features-roles/fix-windows-update-errors), [2](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/configure-a-windows-repair-source?view=windows-11) |
+| `repair-source-missing`: DISM could not find the files it needs to repair Windows | `0x800F081F`; text matching `source files could not be found`. 0x800F081F is CBS_E_SOURCE_MISSING. | Connect to the internet so DISM can use Windows Update, or use installation media of the same Windows version: DISM /Online /Cleanup-Image /RestoreHealth /Source:<folder> /LimitAccess. On Windows 11 also: Settings > System > Recovery > Reinstall now, which keeps apps, files and settings. On a managed PC, ask IT about 'Specify settings for optional component installation and component repair'. | verified: [1](https://learn.microsoft.com/en-us/troubleshoot/windows-server/installing-updates-features-roles/fix-windows-update-errors), [2](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/configure-a-windows-repair-source?view=windows-11), [3](https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-26h2) |
 | `repair-download-failed`: DISM could not download repair content | `0x800F0906`; text matching `source files could not be downloaded`. 0x800F0906 is CBS_E_DOWNLOAD_FAILURE. | Check the internet connection, proxy and WSUS settings, then run the item again, or give DISM a /Source as for 0x800F081F. | verified: [1](https://learn.microsoft.com/en-us/troubleshoot/windows-server/installing-updates-features-roles/fix-windows-update-errors), [2](https://learn.microsoft.com/en-us/troubleshoot/windows-client/application-management/dotnet-framework-35-installation-error) |
 | `repair-blocked-by-policy`: Group Policy stops Windows from downloading repair content | `0x800F0907` | Ask IT to allow downloads in the policy 'Specify settings for optional component installation and component repair', or give DISM a /Source. | verified: [1](https://learn.microsoft.com/en-us/troubleshoot/windows-client/application-management/dotnet-framework-35-installation-error), [2](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/net-framework-35-deployment-errors-and-resolution-steps?view=windows-11) |
 | `component-store-corrupt`: The Windows component store is damaged | `0x80073712` or `0x800F0831`. 0x80073712 is ERROR_SXS_COMPONENT_STORE_CORRUPT and 0x800F0831 is CBS_E_STORE_CORRUPTION. | Run the item 'Repair the Windows image (DISM RestoreHealth)', then this item again. If RestoreHealth fails as well, %windir%\Logs\CBS\CBS.log names the damaged files. | verified: [1](https://learn.microsoft.com/en-us/troubleshoot/windows-server/installing-updates-features-roles/fix-windows-update-errors) |
@@ -1712,7 +1791,7 @@ Matched after each item that failed, finished partly or was skipped; the fix is 
 | `app-in-use`: The app is in use | `0x80073D02`. 0x80073D02 is ERROR_PACKAGES_IN_USE. | Close the app and anything that uses it, or sign out and back in, then try again. | verified: [1](https://learn.microsoft.com/windows/win32/appxpkg/troubleshooting), [2](https://devblogs.microsoft.com/insidemsix/msix-servicing-while-in-use/) |
 | `app-change-blocked`: A policy blocks app changes on this PC | `0x80073D01` | Group Policy or an app control policy blocks the change. Ask IT. | verified: [1](https://support.microsoft.com/en-us/kb/4341045) |
 | `appx-module`: The Appx module does not load in this PowerShell | `0x80131539`; text matching `Appx module does not load` or `Operation is not supported on this platform` | Run Fettle in Windows PowerShell 5.1: start it without -NoRelaunch, or from powershell.exe. Whether PowerShell 7 loads Appx depends on the PowerShell and Windows versions, so Fettle checks instead of assuming. | verified: [1](https://learn.microsoft.com/en-us/powershell/windows/module-compatibility), [2](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_windows_powershell_compatibility) |
-| `dism-module`: Features on Demand cannot be listed in this PowerShell 7 | text matching `Features on Demand could not be listed in this PowerShell 7 host`. Microsoft lists the Dism module as natively compatible with PowerShell 7, but on the test PC `Get-WindowsCapability` failed there with "Class not registered" (0x80040154) while Windows PowerShell 5.1 listed the features (section 9.10, W6). | Run Fettle in Windows PowerShell 5.1: start it without -NoRelaunch, or from powershell.exe. Get-WindowsCapability failed in this PowerShell 7 host; Windows PowerShell 5.1 lists the same features. | Fettle's own check |
+| `dism-module`: Features on Demand cannot be listed in this PowerShell 7 | text matching `Features on Demand could not be listed in this PowerShell 7 host`. Microsoft lists the Dism module as natively compatible with PowerShell 7, but on the test PC `Get-WindowsCapability` failed there with "Class not registered" (0x80040154) while Windows PowerShell 5.1 listed the features (section 9.10, W6). Since 1.14.1 Fettle loads the module through Windows PowerShell there, so this appears only where that is closed (9.28). | Run Fettle in Windows PowerShell 5.1: start it without -NoRelaunch, or from powershell.exe. Get-WindowsCapability failed in this PowerShell 7 host; Windows PowerShell 5.1 lists the same features. | Fettle's own check |
 | `windows-update-busy`: Windows Update is busy | text matching `(?=.*(SoftwareDistribution\|catroot2)).*(being used by another process\|denied)` | Wait until Windows Update has finished downloading or installing, or restart Windows, then run the reset again. | inference: [1](https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-resources) |
 | `restore-point-failed`: Windows could not create a restore point | text matching `System Protection may be off` or `restore point.{0,20}failed` | Turn on System Protection for the system drive (System Properties > System Protection > Configure), or run Enable-ComputerRestore -Drive "$env:SystemDrive\" in an elevated Windows PowerShell 5.1. If Group Policy turns System Restore off, ask IT. Fettle still runs, without a restore point to fall back on. | verified: [1](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/enable-computerrestore?view=powershell-5.1), [2](https://learn.microsoft.com/windows/win32/api/srrestoreptapi/nf-srrestoreptapi-srsetrestorepointw), [3](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-systemrestore), [4](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ff793976(v=winembedded.60)) |
 | `service-disabled`: A Windows service this needs is disabled | `0x80070422`; text matching `because it is disabled` or `service is disabled`. 1058 (0x80070422 as an HRESULT) is ERROR_SERVICE_DISABLED. | Set the service back to its default start type, for example Set-Service -Name VSS -StartupType Manual, then run the item again. | verified: [1](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-) |
@@ -1728,7 +1807,7 @@ Matched after each item that failed, finished partly or was skipped; the fix is 
 | `restart-manager-failed`: Restart Manager could not answer | text matching `Restart Manager could not`. A user session can have at most 64 Restart Manager sessions open. ERROR_SEM_TIMEOUT (121) means Restart Manager could not get its registry mutex. | Another installer may be using Restart Manager, it may have too many sessions open (Win32 error 353), or Windows may need a restart (Win32 error 121). Let running installs finish or restart Windows, then run the item again. | verified: [1](https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmstartsession) |
 | `app-file-in-use`: An app's settings file is in use, so its history stayed | text matching `in use: .* \(close the app and run the item again\)`. The file is opened alone (no sharing) to be edited; a sharing violation (32) means another program has it open. | The app, or Windows for it, has the file open. Close the app and run the item again: Fettle never closes it for an app history item. If Notepad is closed and its settings are still in use, sign out and back in, then run the item again. | Fettle's own check |
 | `files-in-use`: Files are in use | `0x80070020` or `0x80070021`; text matching `being used by another process`; a `locked` count. 32 is ERROR_SHARING_VIOLATION and 33 is ERROR_LOCK_VIOLATION. Fettle asks Restart Manager (RmGetList) which programs hold the files. | Fettle names the programs that hold them. Close those (often a browser, Teams or Office) and run the item again, or tick 'Ask programs holding files to close' in Settings (-CloseLockingApps). Where only administrators can change the files, -DeleteAtRestart (also in Settings) deletes them at the next restart. Otherwise restart Windows and run the item before opening anything else. | verified: [1](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-), [2](https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist) |
-| `access-denied`: Windows denied access | `0x80070005`; text matching `access is denied` or `access to the path .* is denied`; a `denied` count. 5 is ERROR_ACCESS_DENIED. | Run Fettle as administrator for system items. If it already runs elevated, the files are protected by their owner, by antivirus or by Controlled folder access; Windows Security > Protection history shows blocks. | verified: [1](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-), [2](https://learn.microsoft.com/defender-endpoint/controlled-folders) |
+| `access-denied`: Windows denied access | `0x80070005`; text matching `access is denied` or `access to the (?:path\|registry key) .* is denied`; a `denied` count. 5 is ERROR_ACCESS_DENIED. | Run Fettle as administrator for system items. If it already runs elevated, the files are protected by their owner, by antivirus or by Controlled folder access; Windows Security > Protection history shows blocks. For a registry setting: your organization's policy, or Windows itself, protects it. | verified: [1](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-), [2](https://learn.microsoft.com/defender-endpoint/controlled-folders) |
 | `needs-admin`: The item needs administrator rights | text matching `needs? elevation` or `elevated permissions are required` | Run Fettle as administrator: right-click Windows PowerShell and choose 'Run as administrator', or use 'Restart as administrator' in the window. | Fettle's own check |
 | `elevated-other-account`: Fettle runs elevated as a different account | text matching `elevated as a different account` or `which is not the signed-in user` | Per-user items would act on that administrator's profile, so Fettle skips them. Run them from the account whose profile you want cleaned; on a PC with Administrator protection, run Fettle without administrator rights for them. | Fettle's own check |
 | `run-folder-redirected`: The run folder leads somewhere else | text matching `the (run\|bug report) folder .* leads to .* through a link` | An elevated Fettle will not write its log, backups, undo journal or bug report through a junction, symbolic link, mounted folder or subst drive. For runs, pass -LogRoot with a plain folder on a local drive; for a bug report, run -BugReport from a PowerShell that is not elevated. If nothing on this PC should create links in your profile, find out what did. | Fettle's own check |
@@ -1747,6 +1826,7 @@ Matched after each item that failed, finished partly or was skipped; the fix is 
 | `guardrail-refused`: Fettle's guardrails refused part of the item | text matching `refused by guardrails`, `protected package` or `is a system package`; a `refused` count | This is deliberate: Fettle will not touch that location or package. If you think it should be allowed, report it with .\Fettle.ps1 -BugReport. | Fettle's own check |
 | `explorer-not-restarted`: Explorer did not restart | text matching `Explorer did not restart` | Press Ctrl+Shift+Esc, choose Run new task, enter explorer.exe and leave 'Create this task with administrative privileges' unticked; or sign out and back in. | Fettle's own check |
 | `journal-missing`: That run has no undo journal | text matching `no journal\.json` | Point -Restore at the folder of a run that changed something (its name contains -run). Analyze runs change nothing, so they have no journal. | Fettle's own check |
+| `private-registry`: Changes made from here would not reach Windows | text matching `keeps what is changed from there in a private copy of the registry`. Windows gives a packaged (MSIX) app, and every program started from it, a private copy of what it writes under HKCU and of new files under AppData, unless its manifest turns that off. A run from such a terminal would report its changes as done and Windows would never see them. Windows Terminal and the packaged PowerShell 7 turn it off. | Start Fettle from outside that app: right-click the Start button, choose Terminal (Admin) or Windows PowerShell (Admin), and run the same command there. | verified: [1](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization), [2](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes) |
 
 #### Found by -Doctor (7)
 
@@ -1772,7 +1852,7 @@ What Fettle prints when nothing else matches.
 
 ### 11.3 -Doctor
 
-`.\Fettle.ps1 -Doctor` reads the conditions behind the known issues. It changes nothing apart from creating and deleting one test file in the run folder. It prints each finding as ok, info, warn or fail, with the fix, and exits 1 when any check fails. A step that cannot load (this PC's details, the catalog, a provider) becomes a failed check with its fix, so the doctor still reports the rest. `-BugReport` includes the same checks.
+`.\Fettle.ps1 -Doctor` reads the conditions behind the known issues. It changes nothing apart from creating the run folder when it is missing, and creating and deleting one test file there and one test key under `HKCU\Software`. It prints each finding as ok, info, warn or fail, with the fix, and exits 1 when any check fails. A step that cannot load (this PC's details, the catalog, a provider) becomes a failed check with its fix, so the doctor still reports the rest. `-BugReport` includes the same checks.
 
 | Check | How | Reported as | Issue |
 |---|---|---|---|
@@ -1782,7 +1862,7 @@ What Fettle prints when nothing else matches.
 | Mark of the web | A `Zone.Identifier` stream on `Fettle.ps1` | info | `execution-policy` |
 | Elevation | The token, and how many applicable items need it | warn when not elevated | `needs-admin` |
 | Account | Elevated as someone other than the signed-in user | warn | `elevated-other-account` |
-| Support | A build below 10240 | warn | `os-out-of-support` |
+| Support | The build and edition against the dates of their last security updates (9.28) | warn | `os-out-of-support` |
 | Management | Domain, Entra and Intune (section 10) | info | `managed-device` |
 | Appx | The module loads, on Windows 8 and later | warn when it does not | `appx-module` |
 | Restart | `Component Based Servicing\RebootPending` and `WindowsUpdate\Auto Update\RebootRequired` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` [INFERENCE: the keys servicing tools check; Microsoft documents neither]; then `PendingFileRenameOperations` [VERIFIED: https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw] | warn; info for file renames alone | `pending-restart` |
@@ -1791,7 +1871,8 @@ What Fettle prints when nothing else matches.
 | Controlled folder access | `EnableControlledFolderAccess` from `Get-MpPreference`, when Defender's module is present [VERIFIED: https://learn.microsoft.com/en-us/defender-endpoint/enable-controlled-folders] | warn in block mode; info in audit and partial modes | `controlled-folder-access` |
 | Services | `Start` = 4, disabled [VERIFIED: https://learn.microsoft.com/windows-hardware/drivers/install/hklm-system-currentcontrolset-services-registry-tree], for Windows Modules Installer, Volume Shadow Copy, the software shadow copy provider, Windows Event Log, WMI, Task Scheduler, and from Windows 8 the AppX Deployment Service | warn | `service-disabled` |
 | WMI | `Win32_OperatingSystem` through CIM | fail when it does not answer | `wmi-not-answering` |
-| Run folder | Creates and deletes a test file | fail when it cannot | `log-folder` |
+| Run folder | Creates and deletes a test file; elevated, also whether the folder leads through a link | fail when it cannot, or when a run would refuse the folder | `log-folder` |
+| Registry | Makes a key under `HKCU\Software` that is gone at the next restart, asks WMI for it, and deletes it (1.14.1) | fail when WMI does not see it | `private-registry` |
 | Free space | The system drive | warn under 1 GB | `disk-full` |
 | Disk Cleanup | `cleanmgr.exe` in System32 | info when missing | `tool-missing` |
 | Window | SYSTEM, session 0, a non-interactive or remote session, no WPF | info | `no-desktop` |
@@ -1811,7 +1892,7 @@ The performance row is new in 1.4 and only reads; if it stops on something unexp
 | `environment.txt` | Fettle's version, SHA-256 and size; Windows version and edition; 64-bit OS and process; culture; PowerShell, CLR and .NET Framework release; execution policy; elevation; domain, Entra and Intune; the Appx module; the session; which version-specific commands exist | |
 | `doctor.txt` | The `-Doctor` checks | |
 | `fettle.log` | The run's log | last 4 MB |
-| `report.json`, `journal.json` | The run's results and undo journal | left out above 16 MB |
+| `report.json`, `journal.json` | The run's results, and its undo journal without the data of registry values (1.14.1) | left out above 16 MB |
 | `proc-NNNN-out.txt` | Output of the Windows tools the run started | 256 KB each, 100 files and 4 MB in all |
 | `window.log` | The window's log pane, from the window only | |
 | `selftest.log` | The newest self-test log | last 2 MB |
@@ -1821,12 +1902,12 @@ The run's backups (registry exports, event log archives, the hosts file, Local G
 
 **Redaction.** Every file passes through one set of rules, applied in this order:
 
-1. Email addresses become `<EMAIL>`.
-2. This PC's own names, longest first: OneDrive folders become `<ONEDRIVE>`, the current profile `<USERPROFILE>` and other profiles `<PROFILEn>` (8.3 short names included), accounts `<ACCOUNT>` or `<ACCOUNTn>` with or without their domain, the computer and DNS names `<COMPUTER>`, and domains `<DOMAIN>`. Paths match up to a path boundary and names as whole words, without regard to case, and paths also match with doubled backslashes, as JSON and command lines write them.
+1. Email addresses become `<EMAIL>`, also with `%40` for the @ (1.14.1).
+2. This PC's own names, longest first: OneDrive folders become `<ONEDRIVE>`, the current profile `<USERPROFILE>` and other profiles `<PROFILEn>` (8.3 short names included), accounts `<ACCOUNT>` or `<ACCOUNTn>` with or without their domain, the computer and DNS names `<COMPUTER>`, and domains `<DOMAIN>`. Paths match up to a path boundary and names as whole words (for an account an underscore or a hyphen ends one too), without regard to case, and paths also match with doubled backslashes, as JSON and command lines write them.
 3. The domain part of `S-1-5-21-...` and Entra `S-1-12-1-...` SIDs becomes `<ID>`. The RID stays, so built-in accounts remain recognizable.
 4. Any other folder name under `\Users\`, or under a custom profile root, becomes `<USER>`, except Public, Default, Default User and All Users.
 
-JSON files are decoded one string at a time, so escaped paths are caught too, and strings that did not change keep their exact encoding. The static check rejects any write in the bug report code that bypasses these rules, and 35 shared cases pin each rule (section 8).
+JSON files are decoded one string at a time, so escaped paths are caught too, and strings that did not change keep their exact encoding. The static check rejects any write in the bug report code that bypasses these rules, and 48 shared cases pin each rule (section 8).
 
 **What redaction does not catch.** It replaces identities, not content [INFERENCE: from the rules above]:
 
@@ -1886,7 +1967,7 @@ Read the folder before you share it.
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | Crash data | Windows Error Reporting queues and archives (forensic) | `log.wer` | 7 SP1 and later | low |  |  | frees space | community |
-| Crash data | Kernel memory dumps (forensic) | `log.dumps.system` | 7 SP1 and later | low |  | yes | frees space | community |
+| Crash data | Kernel memory dumps (forensic) | `log.dumps.system` | 7 SP1 and later | low |  | yes | frees space | verified |
 | Crash data | Application crash dumps (forensic) | `log.dumps.user` | 7 SP1 and later | low |  |  | frees space | community |
 | Servicing logs | CBS and DISM logs | `log.cbs` | 7 SP1 and later | low |  | yes | frees space | community |
 | Servicing logs | Setup and upgrade logs (forensic) | `log.setup` | 7 SP1 and later | low |  | yes | frees space | community |
@@ -1905,7 +1986,7 @@ Read the folder before you share it.
 |---|---|---|---|---|---|---|---|---|
 | Recent activity | Recent items (forensic) | `exp.recentdocs` | 7 SP1 and later | low |  |  | none | community |
 | Recent activity | Jump lists (forensic) | `exp.jumplists` | 7 SP1 and later | low |  |  | none | community |
-| Recent activity | Reset Quick Access to defaults | `exp.quickaccess` | 10 and later | low |  |  | none | inference |
+| Recent activity | Reset Quick Access to defaults (irreversible) | `exp.quickaccess` | 10 and later | low |  |  | none | inference |
 | MRU lists | Run dialog history (forensic) | `exp.runmru` | 7 SP1 and later | low |  |  | none | community |
 | MRU lists | Explorer address bar history (forensic) | `exp.typedpaths` | 7 SP1 and later | low |  |  | none | community |
 | MRU lists | Explorer search history (forensic) | `exp.search` | 7 SP1 and later | low |  |  | none | community |
@@ -1915,9 +1996,9 @@ Read the folder before you share it.
 | Usage tracking | Shellbags (folder view settings) (forensic) | `exp.shellbags` | 7 SP1 and later | low |  |  | none | community |
 | Usage tracking | MUICache (forensic) | `exp.muicache` | 7 SP1 and later | low |  |  | none | community |
 | Shell layout | Reset notification area icon cache | `exp.trayicons` | 7 SP1 and later | low |  |  | none | inference |
-| Shell layout | Reset Start menu layout | `exp.startlayout` | 10 and later | moderate |  |  | none | inference |
-| Shell layout | Reset taskbar pins | `exp.taskbarpins` | 7 SP1 and later | moderate |  |  | none | inference |
-| Session data | Clipboard and clipboard history | `exp.clipboard` | 7 SP1 and later | low |  |  | none | inference |
+| Shell layout | Reset Start menu layout (irreversible) | `exp.startlayout` | 10 and later | moderate |  |  | none | inference |
+| Shell layout | Reset taskbar pins (irreversible) | `exp.taskbarpins` | 7 SP1 and later | moderate |  |  | none | inference |
+| Session data | Clipboard and clipboard history | `exp.clipboard` | 7 SP1 and later | low |  |  | none | verified |
 | Session data | Notification history database (forensic) | `exp.notifications` | 10 and later | low |  | yes | none | inference |
 | Session data | Activity history (Timeline database) (forensic) | `exp.activity` | 10 1803 and later | low |  | yes | none | inference |
 | Session data | Saved Windows credentials (dataloss) | `exp.credentials` | 7 SP1 and later | high |  |  | none | inference |
@@ -1989,7 +2070,7 @@ Read the folder before you share it.
 |---|---|---|---|---|---|---|---|---|
 | Microsoft Teams | New Teams cache | `app.teams.new` | 10 and later | low |  |  | frees space | verified |
 | Microsoft Teams | Classic Teams data | `app.teams.classic` | 7 SP1 and later | low |  |  | frees space | verified |
-| OneDrive | Reset OneDrive sync client | `app.onedrive.reset` | 10 and later | moderate |  |  | may improve | verified |
+| OneDrive | Reset OneDrive sync client (irreversible) | `app.onedrive.reset` | 10 and later | moderate |  |  | may improve | verified |
 | Microsoft Office | Office recent-file shortcuts and diagnostic logs | `app.office.recent` | 7 SP1 and later | low |  |  | frees space | community |
 | Developer caches | npm package cache | `app.dev.npm` | 7 SP1 and later | low |  |  | frees space | verified |
 | Developer caches | pip download cache | `app.dev.pip` | 7 SP1 and later | low |  |  | frees space | verified |
@@ -2023,12 +2104,12 @@ Read the folder before you share it.
 | Caches | Flush DNS resolver cache | `net.dns` | 7 SP1 and later | safe | yes |  | none | verified |
 | Caches | Flush ARP / neighbor cache | `net.arp` | 7 SP1 and later | safe |  | yes | none | community |
 | Caches | Purge NetBIOS name cache | `net.netbios` | 7 SP1 and later | safe |  | yes | none | verified |
-| Stack resets | Reset Winsock catalog (reboot) | `net.winsock` | 7 SP1 and later | high |  | yes | may improve | verified |
-| Stack resets | Reset TCP/IP stack (reboot) | `net.tcpip` | 7 SP1 and later | high |  | yes | may improve | verified |
-| Proxy | Reset WinHTTP proxy | `net.winhttp` | 7 SP1 and later | moderate |  | yes | none | verified |
+| Stack resets | Reset Winsock catalog (reboot, irreversible) | `net.winsock` | 7 SP1 and later | high |  | yes | may improve | verified |
+| Stack resets | Reset TCP/IP stack (reboot, irreversible) | `net.tcpip` | 7 SP1 and later | high |  | yes | may improve | verified |
+| Proxy | Reset WinHTTP proxy (irreversible) | `net.winhttp` | 7 SP1 and later | moderate |  | yes | none | verified |
 | Proxy | Reset your proxy settings (WinINet) | `net.wininet` | 7 SP1 and later | moderate |  |  | none | inference |
 | Name resolution | Reset hosts file to default | `net.hosts` | 7 SP1 and later | moderate |  | yes | none | verified |
-| Stack resets | Reset Windows Firewall to defaults (security-control) | `net.firewall` | 7 SP1 and later | high |  | yes | none | verified |
+| Stack resets | Reset Windows Firewall to defaults (security-control, irreversible) | `net.firewall` | 7 SP1 and later | high |  | yes | none | verified |
 | Profiles | Delete saved Wi-Fi profiles (dataloss) | `net.wlan` | 7 SP1 and later | high |  | yes | none | verified |
 | Stack resets | Full network reset (netcfg -d) (reboot, dataloss) | `net.reset` | 10 and later | high |  | yes | may improve | community |
 | Caches | Purge Kerberos tickets (klist purge) | `net.kerberos` | 7 SP1 and later | low |  |  | none | verified |
@@ -2042,7 +2123,7 @@ Read the folder before you share it.
 | Apps | Reset Microsoft Store cache (wsreset) | `rep.store` | 10 and later | low |  |  | may improve | community |
 | Apps | Re-register your installed apps | `rep.appx.reregister` | 10 and later | high |  |  | may improve | inference |
 | Search | Rebuild Windows Search index (forensic) | `rep.search` | 10 and later | moderate |  | yes | slower until rebuilt | inference |
-| System settings | Restore default power plans | `rep.power` | 7 SP1 and later | moderate |  | yes | may improve | verified |
+| System settings | Restore default power plans (irreversible) | `rep.power` | 7 SP1 and later | moderate |  | yes | may improve | verified |
 | System settings | Let Windows manage the page file (reboot) | `rep.pagefile` | 7 SP1 and later | moderate |  | yes | may improve | verified |
 | System settings | Reset Local Group Policy (reboot) | `rep.localgpo` | 7 SP1 and later | high |  | yes | none | community |
 | System settings | Verify WMI repository, salvage only if inconsistent | `rep.wmi` | 7 SP1 and later | high |  | yes | may improve | verified |
@@ -2059,17 +2140,17 @@ Read the folder before you share it.
 
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
-| Disk Cleanup (Microsoft handlers) | Previous Installations (irreversible) | `sto.cleanmgr.windowsold` | 7 SP1 and later | high |  | yes | frees space | verified |
+| Disk Cleanup (Microsoft handlers) | Previous Installations (irreversible, dataloss) | `sto.cleanmgr.windowsold` | 7 SP1 and later | high |  | yes | frees space | verified |
 | Disk Cleanup (Microsoft handlers) | Temporary Setup Files | `sto.cleanmgr.setuptemp` | 7 SP1 and later | moderate |  | yes | frees space | verified |
 | Disk Cleanup (Microsoft handlers) | Windows ESD installation files | `sto.cleanmgr.esd` | 7 SP1 and later | moderate |  | yes | frees space | verified |
 | Disk Cleanup (Microsoft handlers) | Windows Upgrade Log Files (forensic) | `sto.cleanmgr.upgradelogs` | 7 SP1 and later | low |  | yes | frees space | verified |
-| Disk Cleanup (Microsoft handlers) | Upgrade Discarded Files | `sto.cleanmgr.upgradediscarded` | 7 SP1 and later | low |  | yes | frees space | verified |
+| Disk Cleanup (Microsoft handlers) | Upgrade Discarded Files (irreversible, dataloss) | `sto.cleanmgr.upgradediscarded` | 7 SP1 and later | high |  | yes | frees space | verified |
 | Disk Cleanup (Microsoft handlers) | Device Driver Packages | `sto.cleanmgr.drivers` | 7 SP1 and later | moderate |  | yes | frees space | verified |
 | Disk Cleanup (Microsoft handlers) | Language Pack | `sto.cleanmgr.language` | 7 SP1 and later | moderate |  | yes | frees space | verified |
 | Disk Cleanup (Microsoft handlers) | User file versions (dataloss) | `sto.cleanmgr.fileversions` | 7 SP1 and later | moderate |  | yes | frees space | verified |
 | Disk Cleanup (Microsoft handlers) | Windows Reset Log Files | `sto.cleanmgr.resetlogs` | 7 SP1 and later | low |  | yes | frees space | verified |
 | Drivers & devices | Remove superseded third-party driver packages | `sto.drivers.old` | 10 1607 and later | high |  | yes | frees space | verified |
-| Drivers & devices | Remove non-present (ghost) devices | `sto.ghostdevices` | 10 2004 and later | high |  | yes | none | verified |
+| Drivers & devices | Remove non-present (ghost) devices (irreversible) | `sto.ghostdevices` | 10 2004 and later | high |  | yes | none | verified |
 | System files | Turn off hibernation (removes hiberfil.sys) | `sto.hibernate.off` | 7 SP1 and later | moderate |  | yes | frees space | verified |
 | System files | Shrink hiberfil.sys to Fast Startup only | `sto.hibernate.reduced` | 10 and later | low |  | yes | frees space | verified |
 | System files | Disable reserved storage | `sto.reserved` | 10 2004 and later | moderate |  | yes | frees space | verified |
@@ -2085,7 +2166,7 @@ Read the folder before you share it.
 |---|---|---|---|---|---|---|---|---|
 | Free space | Wipe free space (cipher /w) (forensic) | `wipe.freespace` | 7 SP1 and later | high |  | yes | none | verified |
 | Free space | Wipe free space on BitLocker volumes (manage-bde -w) (forensic) | `wipe.bitlocker` | 8 and later | high |  | yes | none | verified |
-| Page file | Clear the page file at every shutdown (reboot) | `wipe.pagefile` | 7 SP1 and later | moderate |  | yes | none | inference |
+| Page file | Clear the page file at every shutdown (reboot) | `wipe.pagefile` | 7 SP1 and later | moderate |  | yes | none | verified |
 
 ### Debloat: Microsoft apps (78)
 
@@ -2288,14 +2369,14 @@ Read the folder before you share it.
 | Features on Demand | Windows Fax and Scan | `feat.cap.print.fax.scan` | 10 and later | low |  | yes | frees space | community |
 | Features on Demand | XPS Viewer | `feat.cap.xps.viewer` | 10 and later | low |  | yes | frees space | community |
 | Features on Demand | Windows Media Player Legacy | `feat.cap.media.windowsmediaplayer` | 10 and later | moderate |  | yes | frees space | community |
-| Features on Demand | Internet Explorer 11 (Windows 10) | `feat.cap.browser.internetexplorer` | 10 and later | moderate |  | yes | frees space | community |
+| Features on Demand | Internet Explorer 11 (used by IE mode in Edge) | `feat.cap.browser.internetexplorer` | 10 and later | moderate |  | yes | frees space | community |
 | Features on Demand | Quick Assist (legacy Windows 10 capability) | `feat.cap.app.support.quickassist` | 10 and later | low |  | yes | frees space | community |
 | Features on Demand | Exchange ActiveSync and Internet Mail sync engine | `feat.cap.onecoreuap.onesync` | 10 and later | low |  | yes | frees space | community |
 | Features on Demand | Mixed Reality | `feat.cap.analog.holographic.desktop` | 10 and later | low |  | yes | frees space | community |
 | Features on Demand | VBScript | `feat.cap.vbscript` | 10 and later | moderate |  | yes | frees space | verified |
 | Features on Demand | WMIC command-line tool | `feat.cap.wmic` | 10 and later | low |  | yes | frees space | verified |
 | Features on Demand | Paint (Windows 10 capability) | `feat.cap.microsoft.windows.mspaint` | 10 and later | moderate |  | yes | frees space | community |
-| Optional features | SMB 1.0/CIFS file sharing (reboot) | `feat.opt.smb1protocol` | 8 and later | moderate |  | yes | frees space | community |
+| Optional features | SMB 1.0/CIFS file sharing (reboot) | `feat.opt.smb1protocol` | 8 and later | moderate |  | yes | frees space | verified |
 | Optional features | Windows PowerShell 2.0 engine (reboot) | `feat.opt.microsoftwindowspowershellv2root` | 8 and later | low |  | yes | frees space | verified |
 | Optional features | Work Folders client (reboot) | `feat.opt.workfolders-client` | 8.1 and later | low |  | yes | frees space | community |
 | Optional features | XPS Document Writer (reboot) | `feat.opt.printing-xpsservices-features` | 7 SP1 and later | low |  | yes | frees space | community |
@@ -2310,7 +2391,7 @@ Read the folder before you share it.
 | Optional features | Microsoft Defender Application Guard (reboot) | `feat.opt.windows-defender-applicationguard` | 10 and later | low |  | yes | frees space | verified |
 | Optional features | DirectPlay (reboot) | `feat.opt.directplay` | 8 and later | low |  | yes | frees space | community |
 
-### Debloat: Ads, AI & telemetry (57)
+### Debloat: Ads, AI & telemetry (69)
 
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
@@ -2318,7 +2399,7 @@ Read the folder before you share it.
 | Suggestions & sponsored apps | Turn off tips, suggestions and Start recommendations | `ads.suggestions` | 10 and later | low |  |  | none | community |
 | Suggestions & sponsored apps | Turn off Microsoft account notifications (policy) | `ads.accountnags` | 11 24H2 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Turn off third-party suggestions in Windows Spotlight (policy) | `ads.spotlight` | 10 1607 and later | low |  | yes | none | verified |
-| Suggestions & sponsored apps | Turn off Microsoft consumer experiences (policy) | `ads.consumer` | 10 and later | low |  | yes | less background work | verified |
+| Suggestions & sponsored apps | Turn off Microsoft consumer experiences (policy) | `ads.consumer` | 10 1607 and later | low |  | yes | less background work | verified |
 | Suggestions & sponsored apps | Turn off cloud optimized content (policy) | `ads.cloudcontent` | 11 21H2 and later | low |  | yes | none | verified |
 | Search | Turn off web results in Start search | `ads.bingsearch` | 10 2004 and later | low |  | yes | none | community |
 | Search | Turn off web results in Windows Search (policy) | `ads.websearch.policy` | 10 1803 and later | low |  | yes | none | verified |
@@ -2328,8 +2409,8 @@ Read the folder before you share it.
 | AI & widgets | Stop Microsoft Edge Update installing Copilot (policy) | `ads.copilot.noinstall` | 10 and later | low |  | yes | none | verified |
 | Privacy | Turn off advertising ID | `ads.adid` | 10 and later | low |  |  | none | community |
 | Privacy | Turn off tailored experiences | `ads.tailored` | 10 and later | low |  |  | none | community |
-| Privacy | Stop publishing activity history (policy) | `ads.activityfeed` | 10 and later | low |  | yes | none | community |
-| Privacy | Never ask for feedback | `ads.feedback` | 10 and later | low |  |  | none | community |
+| Privacy | Stop publishing activity history (policy) | `ads.activityfeed` | 10 1709 and later | low |  | yes | none | verified |
+| Privacy | Never ask for feedback | `ads.feedback` | 10 and later | low |  |  | none | verified |
 | Telemetry | Set diagnostic data to Required (policy) | `ads.telemetry.required` | 10 and later | low |  | yes | none | verified |
 | Telemetry | Disable Connected User Experiences and Telemetry service | `ads.diagtrack` | 7 SP1 and later | moderate |  | yes | less background work | community |
 | Telemetry | Disable CEIP and compatibility telemetry tasks | `ads.ceiptasks` | 7 SP1 and later | low |  | yes | less background work | community |
@@ -2351,13 +2432,25 @@ Read the folder before you share it.
 | Privacy | Stop sharing your language list with websites | `ads.privacy.langlist` | 10 and later | low |  |  | none | verified |
 | Privacy | Stop tracking app launches for Start and search | `ads.privacy.applaunch` | 10 and later | low |  |  | none | verified |
 | Search | Turn off search highlights (policy) | `ads.searchhighlights` | 10 20H2 and later | low |  | yes | less background work | verified |
+| Search | Keep Windows Search out of OneDrive, SharePoint and other cloud content (policy) | `ads.cloudsearch` | 10 1709 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Remove website recommendations from Start (policy) | `ads.startsites` | 11 22H2 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Remove the Recommended section from Start (policy) | `ads.startrecommended` | 11 22H2 and later | low |  | yes | none | verified |
-| AI & widgets | Turn off News and interests on the Windows 10 taskbar (policy) | `ads.newsinterests` | 10 to 10 22H2 | low |  | yes | less background work | inference |
-| Telemetry | Turn off the Windows Customer Experience Improvement Program (policy) | `ads.ceip` | 10 2004 and later | low |  | yes | less background work | inference |
+| Suggestions & sponsored apps | Keep Microsoft News, Weather and Solitaire off this PC (policy) (dataloss) | `ads.inboxapps.policy` | 11 24H2 and later | moderate |  | yes | frees space | verified |
+| Suggestions & sponsored apps | Turn off Spotlight in Settings, notifications, the desktop and after updates (policy) | `ads.spotlight.more` | 10 1803 and later | low |  | yes | less background work | verified |
+| Suggestions & sponsored apps | Turn off Windows tips (policy) | `ads.tips.policy` | 10 1607 and later | low |  | yes | less background work | verified |
+| Suggestions & sponsored apps | Turn off Microsoft account content in Windows (policy) | `ads.accountcontent` | 11 21H2 and later | low |  | yes | none | verified |
+| Suggestions & sponsored apps | Turn off Get Started (policy) | `ads.getstarted.policy` | 11 24H2 and later | low |  | yes | none | inference |
+| AI & widgets | Turn off News and interests on the Windows 10 taskbar (policy) | `ads.newsinterests` | 10 to 10 22H2 | low |  | yes | less background work | verified |
+| Telemetry | Turn off the Windows Customer Experience Improvement Program (policy) | `ads.ceip` | 10 2004 and later | low |  | yes | less background work | verified |
+| Telemetry | Limit the logs and memory dumps sent with diagnostic data (policy) | `ads.diaglogs.limit` | 11 21H2 and later | low |  | yes | none | verified |
+| Telemetry | Turn off app usage tracing for compatibility data (policy) | `ads.appinventory` | 11 24H2 and later | low |  | yes | less background work | verified |
 | Privacy | Stop syncing the clipboard across devices (policy) | `ads.cloudclipboard` | 10 1809 and later | low |  | yes | none | verified |
 | Privacy | Stop syncing Windows settings to your Microsoft account (policy) | `ads.settingsync` | 10 and later | low |  | yes | none | verified |
 | Privacy | Stop Store apps running in the background (policy) | `ads.backgroundapps` | 10 1703 and later | moderate |  | yes | less background work | verified |
+| Privacy | Stop sending inking and typing data to Microsoft (policy) | `ads.inking.policy` | 10 1803 and later | low |  | yes | none | verified |
+| Privacy | Never ask for feedback, all accounts (policy) | `ads.feedback.policy` | 10 1607 and later | low |  | yes | none | verified |
+| Privacy | Turn off the advertising ID, all accounts (policy) | `ads.adid.policy` | 10 1607 and later | low |  | yes | none | verified |
+| Privacy | Turn off Windows settings backup for work accounts (policy) | `ads.settingsbackup` | 10 2004 and later | moderate |  | yes | none | verified |
 | Microsoft 365 Apps | Send only required diagnostic data from Office (policy) | `ads.office.diagdata` | 7 SP1 and later | low |  | yes | none | verified |
 | Microsoft 365 Apps | Turn off optional connected experiences in Office (policy) | `ads.office.connected` | 7 SP1 and later | low |  | yes | none | verified |
 | Developer tools | Opt out of PowerShell 7 telemetry | `ads.pwshtelemetry` | 7 SP1 and later | low |  |  | none | verified |
@@ -2365,7 +2458,7 @@ Read the folder before you share it.
 | Developer tools | Turn off the Visual Studio Experience Improvement Program (policy) | `ads.vsceip` | 7 SP1 and later | low |  | yes | none | verified |
 | Microsoft Edge | Stop Edge recreating its desktop shortcut (policy) | `ads.edge.shortcut` | 10 and later | low |  | yes | none | verified |
 | Microsoft Edge | Keep Secure DNS on in Edge (policy) | `ads.edge.securedns` | 10 and later | low |  | yes | none | verified |
-| Google Chrome | Keep Secure DNS on in Chrome (policy) | `ads.chrome.securedns` | 10 and later | low |  | yes | none | inference |
+| Google Chrome | Keep Secure DNS on in Chrome (policy) | `ads.chrome.securedns` | 10 and later | low |  | yes | none | verified |
 | Mozilla Firefox | Turn off Firefox sponsored content and recommendations (policy) | `ads.firefox.ads` | 10 and later | low |  | yes | none | verified |
 | Mozilla Firefox | Turn off Firefox telemetry and studies (policy) | `ads.firefox.telemetry` | 10 and later | low |  | yes | less background work | verified |
 | Brave | Turn off Brave Rewards, Wallet, VPN, Leo and News (policy) | `ads.brave.features` | 10 and later | low |  | yes | less background work | inference |
@@ -2385,6 +2478,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://attack.mitre.org/techniques/T1070/007/
 - https://attack.mitre.org/techniques/T1485/
 - https://attack.mitre.org/techniques/T1490/
+- https://attack.mitre.org/techniques/T1546/011/
 - https://attack.mitre.org/techniques/T1562/004/
 - https://binary.ninja/2026/08/04/ucpd-dynamic-rules.html
 - https://blog.chromium.org/2020/05/a-safer-and-more-private-browsing-DoH.html
@@ -2396,6 +2490,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/GenerativeAI/GenAILocalFoundationalModelSettings.yaml
 - https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/GenerativeAI/HelpMeWriteSettings.yaml
 - https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/BackgroundModeEnabled.yaml
+- https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/DnsOverHttpsMode.yaml
 - https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/PromotionsEnabled.yaml
 - https://community.ccleaner.com/t/i-need-some-guidance-on-using-cc/29929
 - https://community.ccleaner.com/t/wipe-free-space-user-assist-history-and-desktop-shortcuts/39283
@@ -2427,6 +2522,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://github.com/LibreOffice/core
 - https://github.com/LibreOffice/core/tree/master/officecfg/registry
 - https://github.com/MoscaDotTo/Winapp2
+- https://github.com/PowerShell/PowerShell/issues/27358
 - https://github.com/Raphire/Win11Debloat
 - https://github.com/SigmaHQ/sigma/blob/master/rules/windows/process_creation/proc_creation_win_csc_susp_dynamic_compilation.yml
 - https://github.com/The-Virtual-Desktop-Team/Virtual-Desktop-Optimization-Tool
@@ -2464,7 +2560,9 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/archive/blogs/ryanmy/misinformation-and-the-the-prefetch-flag
 - https://learn.microsoft.com/en-us/defender-endpoint/controlled-folder-access-overview
 - https://learn.microsoft.com/en-us/defender-endpoint/enable-controlled-folders
+- https://learn.microsoft.com/en-us/deployedge/edge-ie-mode-faq
 - https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/diagnosticdata
+- https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/userdatasnapshotretentionlimit
 - https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies
 - https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/dnsoverhttpsmode
 - https://learn.microsoft.com/en-us/deployedge/microsoft-edge-update-policies
@@ -2474,14 +2572,18 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/lifecycle/products/windows-81
 - https://learn.microsoft.com/en-us/microsoft-365-apps/companions/overview
 - https://learn.microsoft.com/en-us/microsoft-365-apps/privacy/manage-privacy-controls
+- https://learn.microsoft.com/en-us/microsoftteams/custom-meeting-backgrounds
 - https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders
+- https://learn.microsoft.com/en-us/outlook/troubleshoot/message-body/attachments-issues-outlook
 - https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage
 - https://learn.microsoft.com/en-us/powershell/module/appx/reset-appxpackage
 - https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage
 - https://learn.microsoft.com/en-us/powershell/module/dnsclient/clear-dnsclientcache
 - https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies
 - https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_logging_windows
+- https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe
 - https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_telemetry
+- https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_try_catch_finally
 - https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_windows_powershell_compatibility
 - https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/enable-computerrestore?view=powershell-5.1
 - https://learn.microsoft.com/en-us/powershell/module/mmagent/enable-mmagent
@@ -2490,11 +2592,10 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/powershell/module/storage/repair-volume
 - https://learn.microsoft.com/en-us/powershell/scripting/windows-powershell/wmf/setup/install-configure
 - https://learn.microsoft.com/en-us/powershell/windows/module-compatibility
-- https://learn.microsoft.com/en-us/previous-versions/hh852126(v=technet.10
+- https://learn.microsoft.com/en-us/previous-versions/hh852126(v=technet.10)
 - https://learn.microsoft.com/en-us/previous-versions/powershell/scripting/windows-powershell/wmf/whats-new/release-notes
-- https://learn.microsoft.com/en-us/previous-versions/technet-magazine/dd547078(v=msdn.10
+- https://learn.microsoft.com/en-us/previous-versions/technet-magazine/dd547078(v=msdn.10)
 - https://learn.microsoft.com/en-us/previous-versions/troubleshoot/windows-client/address-disk-space-issues-caused-by-winsxs
-- https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ff793976(v=winembedded.60
 - https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ff793976(v=winembedded.60)
 - https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-1102
 - https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/security-policy-settings/shutdown-clear-virtual-memory-pagefile
@@ -2507,16 +2608,23 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/installing-updates-features-roles/fix-windows-update-errors
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/ip-default-gateway-settings-assigned-incorrectly
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/tcpip-performance-known-issues
+- https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/memory-dump-file-options
+- https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/system-shutdown-stops-responding-issues
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/shell-experience/temp-folder-with-logon-session-id-deleted
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/use-cipher-to-overwrite-deleted-data
+- https://learn.microsoft.com/en-us/typography/fonts/windows_7_font_list
+- https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.clipboard.clearhistory
 - https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptaskstate
 - https://learn.microsoft.com/en-us/visualstudio/ide/visual-studio-experience-improvement-program
 - https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/kernel-live-dump-code-reference
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--set
 - https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder
 - https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/compact-os
 - https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/configure-a-windows-repair-source?view=windows-11
+- https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dism-global-options-for-command-line-syntax
 - https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dism-storage-reserve
+- https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/features-on-demand-non-language-fod
 - https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/net-framework-35-deployment-errors-and-resolution-steps?view=windows-11
 - https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/repair-a-windows-image
 - https://learn.microsoft.com/en-us/windows-server/administration/server-core/what-is-server-core
@@ -2526,35 +2634,64 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/klist
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/lodctr
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/nbtstat
+- https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netcfg
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh
+- https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-advfirewall
+- https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-interface
+- https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-winhttp
+- https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-winsock
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-wlan
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/vssadmin
 - https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection
+- https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/detect-enable-and-disable-smbv1-v2-v3
 - https://learn.microsoft.com/en-us/windows/android/wsa/
 - https://learn.microsoft.com/en-us/windows/client-management/deploy-unified-copilot-app
 - https://learn.microsoft.com/en-us/windows/client-management/manage-notepad
 - https://learn.microsoft.com/en-us/windows/client-management/manage-recall
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-appcompat
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-icm
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-windowsexplorer
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-appdeviceinventory
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-applicationmanagement#removedefaultmicrosoftstorepackages
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#allowwindowstips
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#disableconsumeraccountstatecontent
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#disablegetstarted
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#donotshowfeedbacknotifications
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-feeds
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-notifications
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy#disableadvertisingid
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search#allowcloudsearch
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-settingssync#enablewindowsbackup
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-start
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-storage
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-system#limitdiagnosticlogcollection
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-system#limitdumpcollection
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-textinput#allowlinguisticdatacollection
 - https://learn.microsoft.com/en-us/windows/compatibility/startup-apps
+- https://learn.microsoft.com/en-us/windows/configuration/point-in-time-restore/
+- https://learn.microsoft.com/en-us/windows/configuration/policy-based-inbox-app-removal/policy-based-inbox-app-removal
+- https://learn.microsoft.com/en-us/windows/configuration/windows-backup/
 - https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-monitor
 - https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference
 - https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-resources
 - https://learn.microsoft.com/en-us/windows/desktop/Services/interactive-services
 - https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes
+- https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization
+- https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization
 - https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services
+- https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services#1824-news-and-interests
+- https://learn.microsoft.com/en-us/windows/release-health/release-information
+- https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-26h2
 - https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information
 - https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features
 - https://learn.microsoft.com/en-us/windows/whats-new/removed-features
+- https://learn.microsoft.com/en-us/windows/win32/amsi/dev-audience
 - https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew
+- https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powerrestoredefaultpowerschemes
 - https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/ne-restartmanager-rm_app_type
 - https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmcancelcurrenttask
 - https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist
@@ -2570,6 +2707,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-
 - https://learn.microsoft.com/en-us/windows/win32/rstmgr/guidelines-for-applications
 - https://learn.microsoft.com/en-us/windows/win32/sr/calling-srsetrestorepoint
+- https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times
 - https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-enabled
 - https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_arrays
 - https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_requires
@@ -2587,7 +2725,6 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/windows/client-management/manage-windows-copilot
 - https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-systemrestore
 - https://learn.microsoft.com/windows/client-management/mdm/policy-csp-newsandinterests
-- https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search
 - https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai
 - https://learn.microsoft.com/windows/deployment/do/waas-delivery-optimization-monitor
 - https://learn.microsoft.com/windows/privacy/changes-to-windows-diagnostic-data-collection
@@ -2600,7 +2737,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://manpages.debian.org/trixie/filezilla-common/fzdefaults.xml.5.en.html
 - https://manual.audacityteam.org/man/file_menu_recent_files.html
 - https://microsoft.github.io/MIDI/kb/mmcss-task-settings/
-- https://msdn.microsoft.com/en-us/library/aa384138(v=vs.85
+- https://msdn.microsoft.com/en-us/library/aa384138(v=vs.85)
 - https://msdn.microsoft.com/en-us/library/ff469516.aspx
 - https://msdn.microsoft.com/en-us/library/ff469527.aspx
 - https://msrc.microsoft.com/update-guide/vulnerability/CVE-2025-21420
@@ -2628,6 +2765,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://support.microsoft.com/en-us/onenote/moving-to-onenote-on-windows
 - https://support.microsoft.com/en-us/topic/a255f612-2949-4373-a566-ff6f3f474613
 - https://support.microsoft.com/en-us/topic/update-for-windows-management-framework-5-1-for-windows-7-and-windows-server-2008-r2-918077a1-ebc1-289f-bc04-8cc4546eafd0
+- https://support.microsoft.com/en-us/windows/experience/connectivity-networking/fix-wi-fi-connection-issues-in-windows
 - https://support.microsoft.com/help/3068708
 - https://support.microsoft.com/help/5005357
 - https://support.microsoft.com/help/5062710
@@ -2638,10 +2776,10 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://support.microsoft.com/kb/2563254
 - https://support.microsoft.com/kb/2852386
 - https://support.microsoft.com/kb/299357
-- https://support.microsoft.com/kb/313222
 - https://support.microsoft.com/kb/929852
 - https://support.microsoft.com/office/dba65c49-648d-4d76-9f88-b7bc22a2cc3d
 - https://techcommunity.microsoft.com/blog/askperf/wmi-repository-corruption-or-not/375484
+- https://techcommunity.microsoft.com/blog/coreinfrastructureandsecurityblog/how-to-clean-up-the-winsxs-directory-and-free-up-disk-space-on-windows-server-20/257250
 - https://techcommunity.microsoft.com/blog/filecab/support-ends-for-windows-server-2008-r2-windows-7-8-1/3712704
 - https://techcommunity.microsoft.com/blog/windows-itpro-blog/managing-reserved-storage-in-windows-10-environments/1297070
 - https://techcommunity.microsoft.com/blog/windows-itpro-blog/point-in-time-restore-for-windows-11-is-now-generally-available/4508101
@@ -2650,9 +2788,9 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://techcommunity.microsoft.com/discussions/edgeinsiderenterprise/found-a-bug-in-edge-87-policy/1801503
 - https://techcommunity.microsoft.com/t5/configuration-manager/windows-10-0-18362-145-kb4498523-dism-fails-offline-resetbase/m-p/665329
 - https://technet.microsoft.com/en-us/jj647761
-- https://technet.microsoft.com/en-us/library/dd393137(v=ws.10
+- https://technet.microsoft.com/en-us/library/dd393137(v=ws.10)
 - https://technet.microsoft.com/en-us/library/ff458356.aspx
-- https://technet.microsoft.com/library/dd744582(v=ws.10
+- https://technet.microsoft.com/library/dd744582(v=ws.10)
 - https://technet.microsoft.com/library/hh824822.aspx
 - https://technet.microsoft.com/library/hh831536.aspx
 - https://techshelps.github.io/WinRAR/html/HELPGeneralSettings.htm
@@ -2663,6 +2801,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://winscp.net/eng/docs/ui_cleanup
 - https://www.adobe.com/devnet-docs/acrobatetk/tools/AdminGuide/preferences.html
 - https://www.adobe.com/devnet-docs/acrobatetk/tools/PrefRef/Windows/AVGeneral.html
+- https://www.audacityteam.org/manual/menu-bar/file/
 - https://www.crowdstrike.com/en-us/blog/windows-restart-manager-part-1/
 - https://www.crowdstrike.com/en-us/blog/windows-restart-manager-part-2/
 - https://www.csis.com/csis-tech-blog/acrobat-reader-connector-icons
@@ -2675,6 +2814,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://www.irfanview.net/help/guida/hlp_propertiesx_others_3.htm
 - https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html
 - https://www.levelblue.com/blogs/spiderlabs-blog/windows-search-index-the-forensic-artifact-youve-been-searching-for/
+- https://www.microsoft.com/en-us/download/details.aspx?id=54616
 - https://www.microsoft.com/en-us/security/blog/2024/05/15/threat-actors-misusing-quick-assist-in-social-engineering-attacks-leading-to-ransomware/
 - https://www.microsoft.com/en-us/windows/extended-security-updates
 - https://www.powershellgallery.com/packages/IntuneEnrollmentRepair/1.0.8/Content/IntuneEnrollmentRepair.psm1

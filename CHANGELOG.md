@@ -2,6 +2,50 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.14.1
+
+A second review of the whole script, made as if everything in it were wrong: every function was read again, tried or
+traced, and every claim held against a source. Of the new tests, at least 49 fail against 1.14.0. Two more reviewers
+then tried to break the changes themselves. (REFERENCE.md 9.28)
+
+**Data that was lost or could be.** "Upgrade Discarded Files" can hold your own files; it is high risk now and no longer in
+the Deep cleanup preset. The internet cache items keep attachments opened from classic Outlook, and the item for the new
+Teams keeps your meeting backgrounds. Community rules that delete saved passwords, history or cookies came in as low
+risk; now they are high risk and say what is lost. A community rule that names no file no longer means every file, and a
+rule with an exclusion Fettle cannot read is left out.
+
+**Changes that went nowhere.** Started from a terminal inside another packaged app, Fettle reported settings as changed
+that Windows never saw. It checks this first now and refuses to run or to undo.
+
+**Safer undo.** Undoing an edit of an app's settings file keeps a copy of what you changed since, and so does
+undoing an edit of the hosts file. Ctrl+C in the middle of an item no longer loses the undo of what was done. The items
+an undo cannot bring back are named before the run.
+
+**Security.** More registry values that start programs or switch off a protection are refused. A folder made by another
+account is not trusted, whatever its permissions say. A bug report no longer holds the data of deleted registry values,
+and finds account names in more places. Windows Installer is only given a product code or a package that only
+administrators can change.
+
+**PowerShell 7.** Features, capabilities and apps for new accounts are read through Windows PowerShell, which takes
+seconds; the packaged PowerShell 7 needed over two minutes and then failed. Clipboard history is cleared, and short
+paths work in `-LogRoot`.
+
+**New items.** Twelve policies, none pre-checked: search in cloud content, Windows tips, more of Spotlight, Microsoft
+account content, Get Started, app usage tracing, inking and typing data, feedback, the advertising ID for all accounts,
+diagnostic logs and dumps, settings backup for work accounts, and Microsoft's own way to keep News, Weather and Solitaire
+off a PC.
+
+**Windows releases.** Fettle says so when the Windows it runs on gets no more security updates, by release and edition,
+for Windows 10 and 11 too. Extended Security Updates end a year earlier for Windows 10 Home than for other editions. On
+Windows 7 and 8.1 the window's buttons have signs those versions can draw.
+
+**Command line.** A switch given an empty value, a switch the mode does not use and a `-LogRoot` that cannot be used end
+with exit code 2 and a reason. A dry run says which items a run would skip. `-CloseLockingApps` and `-DeleteAtRestart` are
+accepted with `-Analyze`.
+
+**Faster.** Importing the community rules takes about a third less time in 5.1, checking them 40% less, and the window
+redraws the list with them in an eighth of a second, where it took almost a whole one.
+
 ## 1.14.0
 
 A review of the whole script on Windows 11 26H2, with the catalog held against what Microsoft, Google and Mozilla

@@ -502,7 +502,9 @@ def main():
             errors.append(f'line {flat.count(chr(10), 0, m_.start()) + 1}: L3: [Fettle.Locks]::Finish may reopen programs only through $restart')
     if not re.search(r'if \(-not \$Analyze -and [^\n]*\) \{ (\$null = )?Invoke-FettleLockedFiles \$Ctx \$Item \$stats \}', fn_body('Invoke-FettleItem')):
         errors.append('L4: Invoke-FettleItem must deal with files in use only when it is not analyzing')
-    if not re.search(r'finally \{ (\$null = )?Complete-FettleLockSessions \$Ctx \}', fn_body('Invoke-FettleRun')):
+    # The block may do more, such as saving the journal (1.14.1), but this call must be its own statement in it: a
+    # finally at the function's own level, up to the brace that closes it.
+    if not re.search(r'\n    \} finally \{(?:(?!\n    \}).)*\n        (\$null = )?Complete-FettleLockSessions \$Ctx\r?\n    \}', fn_body('Invoke-FettleRun'), re.S):
         errors.append('L3: Invoke-FettleRun must reopen closed programs in a finally block')
     # S1-S2 (1.5.1, command-line selectors): -Category splits only on a comma with no space after it, so names such as
     # 'Logs, dumps & diagnostics' stay whole; an -Exclude pattern that matches nothing stops -Analyze and -Run before

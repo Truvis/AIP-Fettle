@@ -83,15 +83,31 @@ function Test-ReportFiles([string]$Folder, [string]$What) {
 
 if ($Part -eq 'modes') {
     $r = Invoke-Fettle @('-About'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'SHA-256') '-About'
-    $r = Invoke-Fettle @('-Doctor'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match '0 problem\(s\)') '-Doctor finds no problem on a fresh machine'
+    $r = Invoke-Fettle @('-Doctor'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match '0 problem\(s\)' -and $r.Text -match 'Registry changes made from here reach Windows') '-Doctor finds no problem on a fresh machine'
     $r = Invoke-Fettle @('-RunReport', '-LogRoot', $runs); Assert-E2e ($r.Code -eq 2 -and $r.Text -match 'no finished run') '-RunReport before any run says there is none'
     $r = Invoke-Fettle @('-List', '-MaxRisk', 'low'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'sys\.temp\.user') '-List'
     $r = Invoke-Fettle @('-List', '-All', '-Category', 'Debloat*'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'n/a: ') '-List -All gives the reasons'
     $csvPath = Join-Path $Out 'catalog.csv'
-    $r = Invoke-Fettle @('-ExportCatalog', $csvPath); Assert-E2e ($r.Code -eq 0 -and @(Import-Csv -LiteralPath $csvPath).Count -ge 464) '-ExportCatalog writes every item'
+    $r = Invoke-Fettle @('-ExportCatalog', $csvPath); Assert-E2e ($r.Code -eq 0 -and @(Import-Csv -LiteralPath $csvPath).Count -ge 476) '-ExportCatalog writes every item'
+    $r = Invoke-Fettle @('-ExportCatalog', $csvPath, '-Force'); Assert-E2e ($r.Code -eq 0) '-Force is taken where there is nothing to ask'
+    # Without the mark at its start, Excel reads the file in the PC's own code page (1.14.1).
+    Assert-E2e ((([IO.File]::ReadAllBytes($csvPath))[0..2] -join ',') -eq '239,187,191') 'the catalog file says that it is UTF-8'
     foreach ($bad in @(@('-Run', '-Analyze'), @('-RunReport', '-BugReport'), @('-List', '-RunFolder', 'C:\x'), @('-Analyze', '-Exclude', 'no.such.item'), @('-Analyze', '-Include', 'no.such.item'), @('-Restore', 'C:\no\such\run'), @('-Analyze', '-CatalogPath', 'C:\no\such.json'))) {
         $r = Invoke-Fettle ($bad + $(if (@('-Run', '-RunReport') -notcontains $bad[0]) { @('-LogRoot', $runs) })); Assert-E2e ($r.Code -eq 2) "a wrong command line exits 2: $($bad -join ' ')"
     }
+    # 1.14.1: a value left empty, a switch the mode does not use, and a folder that cannot be one, each with its reason. They
+    # were passed over before, so a run could do other things than the command line said. A blank stands for an empty value:
+    # Windows PowerShell 5.1 drops an empty argument when it starts a program.
+    foreach ($bad in @(@('without a value', '-Analyze', '-Include', ' '), @('without a value', '-Analyze', '-Preset', 'safe', '-Exclude', ' '), @('without a value', '-Analyze', '-LogRoot', ' '),
+            @('does not apply to this mode', '-About', '-Include', 'sys.temp.user'), @('does not apply to this mode', '-Doctor', '-AgeHours', '5'),
+            @('only apply to -Run, -Analyze and the window', '-List', '-DeleteAtRestart'), @('not a folder path', '-Analyze', '-LogRoot', 'a|b'), @('run folder', '-Analyze', '-Include', 'sys.temp.user', '-LogRoot', "$env:SystemRoot\win.ini\x"))) {
+        $r = Invoke-Fettle $bad[1..($bad.Count - 1)]
+        Assert-E2e ($r.Code -eq 2 -and ($r.Text -replace '\s+', ' ') -match [regex]::Escape($bad[0])) "a wrong command line exits 2 and says why: $($bad[1..($bad.Count - 1)] -join ' ')"
+    }
+    # Allowed, and said that they do nothing here or that a run would skip something.
+    $r = Invoke-Fettle @('-Analyze', '-Include', 'log.eventlogs', '-CloseLockingApps', '-DeleteAtRestart', '-LogRoot', $runs)
+    $said = $r.Text -replace '\s+', ' '
+    Assert-E2e ($r.Code -eq 0 -and $said -match 'act only with -Run' -and $said -match 'skips them without -AcknowledgeForensic') 'a dry run says which switches act only with -Run, and what a run would skip'
     $before = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Force).Count
     $r = Invoke-Fettle @('-Analyze', '-Include', '*', '-AcknowledgeForensic', '-LogRoot', $runs)
     $dir = Get-NewestRun 'analyze'; $rep = Read-Report $dir
