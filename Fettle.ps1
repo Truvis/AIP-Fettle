@@ -587,7 +587,7 @@ Set-StrictMode -Off
 #   $script:RiskRank       orders the four risk levels so -MaxRisk and the window's risk box can compare them.
 #   $script:PumpWatch      throttles Invoke-FettlePump, which keeps the window responsive during long work.
 #   $script:ProcCounter    numbers the stdout and stderr capture files of Invoke-FettleProcess within a run.
-$script:FettleVersion = '1.14.2'
+$script:FettleVersion = '1.14.3'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:RiskRank = @{ safe = 0; low = 1; moderate = 2; high = 3 }
 $script:PumpWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -11104,9 +11104,19 @@ function Invoke-FettleHandler_WindowsUpdateReset { param($Ctx, $Item, $HArgs, [b
     } finally { Start-FettleServices $Ctx $again }
 }
 
+# The types of event log that Invoke-FettleHandler_EventLogs never clears, by their names in .NET's EventLogType, which
+# are Administrative, Operational, Analytical and Debug. Until 1.14.2 the first was 'Analytic', the word Microsoft's
+# pages use for such a log and no name of the type, so only debug logs were left out (1.14.3). The lint checks that
+# every name here is one of the four.
+#   Source:  https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.eventing.reader.eventlogtype
+$script:FettleEventLogTypesKept = @('Analytical', 'Debug')
+
 # Invoke-FettleHandler_EventLogs: Clears event logs with wevtutil cl, archiving each one first unless
 #   -NoEventLogArchive is given.
-#   What:    Every log that has records, except Analytic and Debug logs, narrowed by args.only and args.exclude. Each
+#   What:    Every log that has records, except analytic and debug logs ($script:FettleEventLogTypesKept), narrowed by
+#            args.only and args.exclude. Get-WinEvent leaves these two types out itself when asked with a wildcard, as
+#            for every log; a log that args.only names in full it returns whatever its type, so the check here is the
+#            only one then (1.14.3). Each
 #            archive is <run folder>\evtx\<log name>.evtx. Elevated, that folder is limited to administrators and the
 #            EventLog service (which writes the archives), because the Security log's archive is in it. An archive takes
 #            most of the space the log gave up, so only the difference counts as freed (1.14.0).
@@ -11118,7 +11128,8 @@ function Invoke-FettleHandler_WindowsUpdateReset { param($Ctx, $Item, $HArgs, [b
 function Invoke-FettleHandler_EventLogs { param($Ctx, $Item, $HArgs, [bool]$Analyze, $Stats)
     # With args.only, ask for those logs alone: listing every log takes over a second (1.12.0).
     $ask = [string[]]@($(if ($HArgs.only) { $HArgs.only } else { '*' }))
-    $logs = @(Get-WinEvent -ListLog $ask -ErrorAction SilentlyContinue | Where-Object { $_.RecordCount -gt 0 -and @('Analytic', 'Debug') -notcontains [string]$_.LogType })
+    # LogType is an EventLogType; as text it is its name, in Windows PowerShell 5.1 and in PowerShell 7 (1.14.3).
+    $logs = @(Get-WinEvent -ListLog $ask -ErrorAction SilentlyContinue | Where-Object { $_.RecordCount -gt 0 -and $script:FettleEventLogTypesKept -notcontains [string]$_.LogType })
     if ($HArgs.only) { $logs = @($logs | Where-Object { @($HArgs.only) -contains $_.LogName }) }
     if ($HArgs.exclude) { $logs = @($logs | Where-Object { @($HArgs.exclude) -notcontains $_.LogName }) }
     $wev = Resolve-FettleSystemTool 'wevtutil.exe'
@@ -16916,6 +16927,49 @@ function Invoke-FettleSelfTest {
     $wmiSt = New-FettleStats; $wmiErr = $null; $wmiProcs = $script:ProcCounter
     try { Invoke-FettleHandler_WmiSalvage -Ctx $null -Item $null -HArgs $null -Analyze $true -Stats $wmiSt } catch { $wmiErr = $_.Exception.Message }
     Assert-That ($null -eq $wmiErr -and $wmiSt.Changed -eq 1 -and $script:ProcCounter -eq $wmiProcs) "WMI repository analyze starts no program ($wmiErr)"
+    # 1.14.3: the event logs handler leaves analytic and debug logs alone (REFERENCE.md 9.30). Until 1.14.2 it compared
+    # a log's type with 'Analytic', and the name in .NET is Analytical. Get-WinEvent and the search for wevtutil are
+    # stand-ins, as in the 1.12 block above, so this runs everywhere and reads no log. The stand-in returns every log
+    # whose name matches, of any type, as the cmdlet does for a log named in full: only the handler's own check is
+    # tried. Each log's size is another power of two, so the bytes of a dry run without archives say which logs it
+    # would clear. The types are given as text and, where .NET has the type, as its values.
+    & {
+        $elType = 'System.Diagnostics.Eventing.Reader.EventLogType' -as [type]
+        if ($elType) {
+            $elNames = @([enum]::GetNames($elType)); $elDebug = [enum]::Parse($elType, 'Debug')
+            Assert-That (($elNames -join ' ') -ceq 'Administrative Operational Analytical Debug' -and [string]$elType::Analytical -ceq 'Analytical' -and "$elDebug" -ceq 'Debug') "the types of event log have the names Fettle compares with ($($elNames -join ' '))"
+            Assert-That (@($script:FettleEventLogTypesKept | Where-Object { $elNames -cnotcontains $_ }).Count -eq 0 -and $script:FettleEventLogTypesKept.Count -eq 2) "every type of event log that is never cleared is a name of .NET's EventLogType ($($script:FettleEventLogTypesKept -join ' '))"
+        }
+        $elSeen = [System.Collections.Generic.List[string]]::new()
+        $elLogs = @()
+        function Resolve-FettleSystemTool($Name) { return $Name }
+        ${function:local:Get-WinEvent} = { param($ListLog, $ErrorAction)
+            $elSeen.Add(@($ListLog) -join '|')
+            foreach ($l in $elLogs) { if (@(@($ListLog) | Where-Object { $l.LogName -like $_ }).Count) { $l } }
+        }
+        $elCtx = [pscustomobject]@{ RunDir = $null; EventLogArchive = $false; Cancel = $false; Pump = $null }
+        $elForms = @(@{ Name = 'as text'; Of = { param($n) $n } })
+        if ($elType) { $elForms += @{ Name = 'as .NET gives them'; Of = { param($n) [enum]::Parse($elType, $n) } } }
+        foreach ($form in $elForms) {
+            $elLogs = @(
+                [pscustomobject]@{ LogName = 'Application'; LogType = (& $form.Of 'Administrative'); RecordCount = 9; FileSize = 1 },
+                [pscustomobject]@{ LogName = 'Fettle-Test/Operational'; LogType = (& $form.Of 'Operational'); RecordCount = 9; FileSize = 2 },
+                [pscustomobject]@{ LogName = 'Fettle-Test/Analytic'; LogType = (& $form.Of 'Analytical'); RecordCount = 9; FileSize = 4 },
+                [pscustomobject]@{ LogName = 'Fettle-Test/Debug'; LogType = (& $form.Of 'Debug'); RecordCount = 9; FileSize = 8 },
+                [pscustomobject]@{ LogName = 'Fettle-Test/Empty'; LogType = (& $form.Of 'Operational'); RecordCount = 0; FileSize = 16 },
+                [pscustomobject]@{ LogName = 'Fettle-Test/Unread'; LogType = (& $form.Of 'Operational'); RecordCount = $null; FileSize = 32 },
+                [pscustomobject]@{ LogName = 'Security'; LogType = (& $form.Of 'Administrative'); RecordCount = 9; FileSize = 64 })
+            # As the item log.eventlogs asks: every log but Security.
+            $elSt = New-FettleStats; $elErr = $null; $elSeen.Clear()
+            try { Invoke-FettleHandler_EventLogs -Ctx $elCtx -Item $null -HArgs ([pscustomobject]@{ exclude = @('Security') }) -Analyze $true -Stats $elSt } catch { $elErr = $_.Exception.Message }
+            Assert-That ($null -eq $elErr -and $elSt.Changed -eq 2 -and $elSt.Bytes -eq 3 -and ($elSeen -join ' ') -eq '*') "of every log, the two ordinary ones with records would be cleared, and no analytic or debug log (types $($form.Name): $($elSt.Changed) logs, sizes $($elSt.Bytes), $elErr)"
+            # Named in full, an analytic or debug log comes back from Get-WinEvent, and is left alone all the same.
+            $elOnly = @('Fettle-Test/Analytic', 'Fettle-Test/Debug', 'Fettle-Test/Operational')
+            $elSt = New-FettleStats; $elErr = $null; $elSeen.Clear()
+            try { Invoke-FettleHandler_EventLogs -Ctx $elCtx -Item $null -HArgs ([pscustomobject]@{ only = $elOnly }) -Analyze $true -Stats $elSt } catch { $elErr = $_.Exception.Message }
+            Assert-That ($null -eq $elErr -and $elSt.Changed -eq 1 -and $elSt.Bytes -eq 2 -and ($elSeen -join ' ') -eq ($elOnly -join '|')) "an analytic or debug log that args.only names is left alone too (types $($form.Name): $($elSt.Changed) logs, sizes $($elSt.Bytes), $elErr)"
+        }
+    }
     # 1.5.3: without a Features on Demand list, a capability item fails with the reason the snapshot recorded and
     # the matching fix (1.5.2 said "need elevation" and gave the needs-admin fix even when elevated; REFERENCE.md
     # 9.10, W6). The cache is filled in by hand or left to the not-elevated branch, so no query runs.

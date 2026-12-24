@@ -1383,6 +1383,15 @@ def resolve_run_file(recorded, run_folder):
     return out if out and is_strict_ancestor(rf, out) else None
 
 
+# --- 1.14.3: event logs -------------------------------------------------------------------------------------
+# The names of .NET's System.Diagnostics.Eventing.Reader.EventLogType, in the order of their values 0 to 3
+# (https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.eventing.reader.eventlogtype). A log's LogType,
+# as Get-WinEvent -ListLog gives it, is one of them. "Analytic" is the word for such a log, not the name.
+EVENT_LOG_TYPES = ('Administrative', 'Operational', 'Analytical', 'Debug')
+# The types Invoke-FettleHandler_EventLogs never clears (mirror of $script:FettleEventLogTypesKept).
+EVENT_LOG_TYPES_KEPT = ('Analytical', 'Debug')
+
+
 # --- 1.5: files in use (mirrors of the pure functions in the engine's "Files in use" region) -----------------
 # Lower-case image names Fettle never asks to close (mirror of $script:FettleNeverClose).
 NEVER_CLOSE = (
