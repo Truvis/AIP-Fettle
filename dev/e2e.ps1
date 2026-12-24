@@ -418,6 +418,20 @@ if ($Part -eq 'system') {
     $x = Invoke-Items 'sto.ghostdevices,sto.drivers.old'
     foreach ($i in $x.Report.items) { Write-Host ('      {0} {1}, {2} s' -f $i.id, (Format-Item $i), $i.seconds) }
     Assert-E2e (@($x.Report.items | Where-Object { $_.status -eq 'failed' }).Count -eq 0) "old drivers and devices that are gone ($(Format-Item $x.By['sto.drivers.old']); $(Format-Item $x.By['sto.ghostdevices']))"
+
+    # --- a reset that Explorer keeps in the registry (1.14.2): below Windows 11, Explorer is stopped once more after the
+    # item, so the copy Windows started again cannot write the old state back; from Windows 11 on it is stopped once, as
+    # before. Last in this part: it ends Explorer.
+    $tray = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\TrayNotify'
+    if (-not (Test-Path -LiteralPath $tray)) { [void](New-Item -Path $tray -Force) }
+    Set-ItemProperty -LiteralPath $tray -Name 'IconStreams' -Value ([byte[]](1, 2, 3, 4)) -Type Binary
+    $build = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
+    $x = Invoke-Items 'exp.trayicons'
+    $shell = @($x.Log -split "`n" | Where-Object { $_ -match 'Explorer' } | ForEach-Object { $_.Trim() })
+    foreach ($l in $shell) { Write-Host "      $l" }
+    $stops = @($shell | Where-Object { $_ -match 'Explorer stopped' }).Count
+    $want = $(if ($build -lt 22000) { 2 } else { 1 })
+    Assert-E2e ($x.By['exp.trayicons'].status -eq 'done' -and ([int]$x.By['exp.trayicons'].regValues + [int]$x.By['exp.trayicons'].regKeys) -ge 1 -and $stops -eq $want) "the notification area icons are reset, and Explorer is stopped $want time(s) on build $build ($stops; $(Format-Item $x.By['exp.trayicons']))"
 }
 
 if ($Part -eq 'removals') {
