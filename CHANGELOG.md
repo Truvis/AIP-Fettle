@@ -18,8 +18,9 @@ cleared, and is now left alone, as the handler's comment says. Nothing else chan
 as .NET gives them, and fails with the old name put back. The lint holds the list of types against the four names
 .NET has; three planted bugs, the old name among them, prove that it notices.
 
-**Not run on Windows here.** The self-test ran in PowerShell 7 on Linux; the runners run it in Windows PowerShell 5.1
-and PowerShell 7.
+**Run on the runners only.** The self-test passed in Windows PowerShell 5.1 and PowerShell 7 on Windows Server 2022
+and 2025, and in PowerShell 7 on Linux. No Windows 10 or 11 PC was within reach, and no test clears a real analytic
+log.
 
 ## 1.14.2
 
