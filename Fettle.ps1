@@ -14817,7 +14817,11 @@ function Invoke-FettleSelfTest {
         $prov = Find-FettleAppx $apCtx 'Fettle.Hub' '150.0.0.0'; $apCtx.Cache.AppxProv = @()
         Assert-That ($prov.Prov.Count -eq 1 -and $prov.Prov[0].Version -eq '18.1903.0.0' -and $prov.Left.Count -eq 1) "what new accounts get stays when it may be the newer one ($($prov.Prov.Count), $($prov.Left.Count))"
         $apCtx.Cache.Appx = $pkgs; $st = New-FettleStats
-        Invoke-FettleAppx $apCtx $null ([pscustomobject]@{ type = 'appx'; name = 'Fettle.Hub'; below = '150.0.0.0' }) $true $st
+        & {
+            # Linux has no Appx commands, and PowerShell 7 cannot load them on Windows Server 2022.
+            ${function:local:Test-FettleCmdParam} = { param($Command, $Parameter) return $true }
+            Invoke-FettleAppx $apCtx $null ([pscustomobject]@{ type = 'appx'; name = 'Fettle.Hub'; below = '150.0.0.0' }) $true $st
+        }
         Assert-That ($st.Messages[0] -like 'new accounts may still get it*Access is denied*') "a list of new accounts' apps that cannot be read is told ($($st.Messages[0]))"
 
         ${function:local:Get-FettleUninstallEntries} = { param($Ctx) foreach ($p in @('Fettle Corporation', 'Someone Else')) { [pscustomobject]@{ DisplayName = 'Fettle App'; Publisher = $p; Scope = 'Machine'; Key = 'x'; Uninstall = ''; Quiet = ('"{0}" /q' -f $script:FettleScriptPath); Msi = $false } } }
