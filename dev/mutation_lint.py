@@ -117,6 +117,16 @@ def m_wmic_offered_on_windows_10(d):
     item(d, 'feat.cap.wmic')['os']['min'] = 10240
 
 
+def m_live_tiles_on_windows_11(d):
+    """1.14.4: an item for Windows 10 alone must not reach Windows 11, which has no live tiles."""
+    item(d, 'ads.livetiles')['os']['max'] = None
+
+
+def m_legacy_copilot_on_windows_10(d):
+    """As before 1.14.4: offered on Windows 10, where the Copilot app replaced what the item turns off."""
+    item(d, 'ads.copilot.legacy')['os']['min'] = 19044
+
+
 def m_unknown_edition(d):
     item(d, 'ads.widgets')['editions'] = ['Home']
 
@@ -331,6 +341,8 @@ MUTANTS = [
     (m_text_below_other_field, 'ads.cloudcontent: textBelow takes name, description and notes'),
     (m_text_below_never_shown, 'feat.cap.wmic: textBelow is never shown'),
     (m_wmic_offered_on_windows_10, 'feat.cap.wmic'),
+    (m_live_tiles_on_windows_11, 'catalogRelevance ads.livetiles'),
+    (m_legacy_copilot_on_windows_10, 'catalogRelevance ads.copilot.legacy'),
     (m_unknown_edition, "unknown edition 'Home'"),
     (m_env_path_write, 'not in the environment allowlist'),
     (m_env_dword, 'HKCU\\Environment values must be String'),
@@ -1756,7 +1768,7 @@ STATIC_MUTANTS = [
      'Clear-DnsClientCache called from invoke-fettlehandler_hostsreset'),
     ('Windows 8 host let through', lambda t: _sub_once(t, 'if ($hostBuild -eq 9200)', 'if ($hostBuild -eq 9201)'),
      'host floor check'),
-    ('stale item count in the help', lambda t: _sub_once(t, '476 items in 14 categories', '441 items in 13 categories'),
+    ('stale item count in the help', lambda t: _sub_once(t, '478 items in 14 categories', '441 items in 13 categories'),
      'help says 441 items in 13 categories'),
     ('-in operator PowerShell 2.0 cannot parse', lambda t: _sub_once(t, "Where-Object { @('failed', 'partial') -contains $_.status }", "Where-Object { $_.status -in @('failed', 'partial') }"),
      '-in/-notin need PowerShell 3.0'),
