@@ -1744,7 +1744,7 @@ The eleven capability items are the finding of 9.29 for WMIC and VBScript again:
 
 **The chart of the catalog** in the README is drawn again from the catalog, in the same layout and colours; the type is Inter, since the container it was made in has no Segoe UI.
 
-**Results.** `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py`: 0 errors. `ps_audit.py`: 0 errors, 85 review notes. `mutation_lint.py`: 292/292, two of them new (live tiles on Windows 11, the legacy Copilot item on Windows 10). `-SelfTest` on Linux (Ubuntu 24.04, PowerShell 7.4.6): 1398 passed, 0 failed.
+**Results.** `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py`: 0 errors. `ps_audit.py`: 0 errors, 85 review notes. `mutation_lint.py`: 292/292, two of them new (live tiles on Windows 11, the legacy Copilot item on Windows 10). `-SelfTest`: 1994 passed, 0 failed, on Windows Server 2022 (build 20348.6019) and on 2025 (build 26100.34034), in Windows PowerShell 5.1 and in PowerShell 7.6.11, and 1398 on Linux (Ubuntu 24.04, PowerShell 7.4.6 and 7.6.10); 44 more than 1.14.3 in each. `e2e.ps1`: 192/192 on each runner. The check of the fix for an Explorer that did not restart took the Windows 10 wording on Windows Server 2022 (build 20348) and the unchanged one on 2025, each as it should.
 
 ## 10. Relevance: what Fettle shows on a given PC
 
