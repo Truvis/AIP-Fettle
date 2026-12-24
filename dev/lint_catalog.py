@@ -463,6 +463,63 @@ def counted_twice(items):
     return {frozenset((a, b)) for a in bins for b in bins if a != b}
 
 
+def check_readme(ps1, items, cats, issues, n_cases):
+    """The numbers README.md gives, held against the catalog, the known issues and the corpus.
+
+    Finding (1.14.1): the README's category table said 57 items where the catalog had 69, and its counts of evidence,
+    corpus cases and planted bugs were those of 1.11, because nothing compared them.
+    Decision: only a README beside the checked Fettle.ps1 is read, so the copies mutation_lint makes stay without one.
+    A sentence that is gone is an error too: whoever rewrites it updates the pattern here, or the number goes unwatched.
+    """
+    path = os.path.join(os.path.dirname(os.path.abspath(ps1)), 'README.md')
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding='utf-8') as fh:
+        raw = fh.read()
+    text = ' '.join(raw.split())
+    with open(ps1, encoding='utf-8-sig') as fh:
+        version = re.search(r"\$script:FettleVersion = '([^']+)'", fh.read()).group(1)
+    ev = Counter(i['evidence'] for i in items)
+    n = len(items)
+    for what, pattern, want in (
+            ('the version', r'Version (\S+) \xb7 Windows PowerShell', (version,)),
+            ('the version of the results', r'\| Result for (\S+) \|', (version,)),
+            ('items and categories', r'embedded in `Fettle\.ps1`: (\d+) items in (\d+) categories', (n, len(cats))),
+            ('items per Windows', r'How many of the (\d+) items', (n,)),
+            ('evidence', r'\((\d+) verified, (\d+) community, (\d+) inference\)', (ev['verified'], ev['community'], ev['inference'])),
+            ('items without an official page', r'The (\d+) items that no official page documents', (sum(1 for i in items if not i['sources']),)),
+            ('ATT&CK', r'(\d+) items are mapped to MITRE ATT&CK', (sum(1 for i in items if i['attack']),)),
+            ('known issues', r'\*\* (\d+) known issues', (len(issues),)),
+            ('corpus cases', r'a shared corpus of (\d+) test cases', (n_cases,)),
+            ('the chart', r'stacked bar chart of the (\d+) catalog items', (n,))):
+        m = re.search(pattern, text)
+        if not m:
+            err(f'README.md: the sentence with {what} is not found; update it or the pattern in check_readme')
+        elif m.groups() != tuple(str(w) for w in want):
+            err(f'README.md: {what} says {", ".join(m.groups())}, but it is {", ".join(str(w) for w in want)}')
+    # Every row of the two tables by category: "| name | items | what |" and "| name | safe | low | moderate | high | total |".
+    for cat in [c['name'] if isinstance(c, dict) else c for c in cats]:
+        risks = Counter(i['risk'] for i in items if i['category'] == cat)
+        total = sum(risks.values())
+        for what, pattern, want in (
+                ('What it does', r'^\| %s \| (\d+) \| [^|]+\|$', (total,)),
+                ('the chart as a table', r'^\| %s \| (\d+) \| (\d+) \| (\d+) \| (\d+) \| (\d+) \|$',
+                 (risks['safe'], risks['low'], risks['moderate'], risks['high'], total))):
+            m = re.search(pattern % re.escape(cat), raw, re.M)
+            if not m or m.groups() != tuple(str(w) for w in want):
+                err(f'README.md: {what}: the row of {cat} should say {", ".join(str(w) for w in want)}')
+    # Items per Windows release and edition, counted as the engine does before it looks at what is installed.
+    for label, builds in (('Windows 11 24H2, 25H2 and 26H2', (26100, 26200, 26300)), ('Windows 11 23H2', (22631,)),
+                          ('Windows 10 22H2', (19045,)), ('Windows 8.1', (9600,)), ('Windows 7 SP1', (7601,))):
+        for build in builds:
+            want = tuple(str(sum(1 for i in items if ref.applicability(i, {
+                'build': build, 'edition': e, 'appxAvailable': build >= 9200, 'resetAvailable': build >= 19041})[0]))
+                for e in ('Core', 'Professional', 'Enterprise'))
+            m = re.search(r'^\| %s \| (\d+) \| (\d+) \| (\d+) \|$' % re.escape(label), raw, re.M)
+            if not m or m.groups() != want:
+                err(f'README.md: the row of {label} should say {", ".join(want)} (build {build})')
+
+
 def main():
     """Loads the catalog and the corpus, runs every check (schema, item rules, guardrails, the shared corpus
     through the reference, the engine lists that must match it), prints a summary and returns 1 on any
@@ -1100,6 +1157,8 @@ def main():
 
     # 4. report
     by_cat = Counter(i['category'] for i in items)
+    if path.lower().endswith('.ps1'):
+        check_readme(ps1, items, cats, issues, n_cases)
     print(f'catalog: {len(items)} items in {len(cats)} categories; {len(issues)} known issues; reference corpus {passed}/{n_cases} pass')
     for cat in cats:
         sub = [i for i in items if i['category'] == cat]
