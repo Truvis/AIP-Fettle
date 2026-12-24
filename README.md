@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.14.2 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.14.3 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
 ![The Fettle window in its Light theme, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report and Run report beside the count of 12 selected; 262 of 501 items apply to this PC; the tree's two sections, File cleanup with 3.75 GB and OS cleanup with 91.2 MB, and their categories with what each would free, System cleanup 3.47 GB; on the right the Selection report: 12 items, 3.56 GB to free measured on 6 items, 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.46 GB; and at the bottom At least 3.56 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
@@ -49,8 +49,9 @@ them. [Quick start](#quick-start) does the same by hand and suggests a safe orde
 
 ## New in 1.14
 
-Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2, and a third, 1.14.2, for Windows 10 22H2.
-[CHANGELOG.md](CHANGELOG.md) has the rest, and `REFERENCE.md` 9.27 to 9.29 the reason and the source of each change.
+Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2, and a third, 1.14.2, for Windows 10 22H2;
+1.14.3 fixes one comparison that the third saw in passing. [CHANGELOG.md](CHANGELOG.md) has the rest, and
+`REFERENCE.md` 9.27 to 9.30 the reason and the source of each change.
 
 - **Harder to lose something by accident.** Upgrade Discarded Files, which can hold your own files, is high risk and
   out of the Deep cleanup preset. Attachments opened from classic Outlook and your Teams meeting backgrounds are kept.
@@ -172,7 +173,7 @@ Windows 10 has no `Reset-AppxPackage`, so the three items that reset an app are 
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
 - **Tested against a reference.** A Python reference implementation and a shared corpus of 894 test cases hold the
-  PowerShell engine to the same answers, a mutation test plants 287 bugs to prove the checks catch them, and every
+  PowerShell engine to the same answers, a mutation test plants 290 bugs to prove the checks catch them, and every
   pull request runs items for real, undo included, on Windows Server 2022 and 2025.
 
 ## Screenshots
@@ -570,7 +571,7 @@ effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.14.2): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.14.3): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -591,12 +592,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.14.2 |
+| Tool | What it does | Result for 1.14.3 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, the numbers in this README against the catalog, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 894/894 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
-| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 84 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 287 bugs, each in a copy of its own, and checks that the right check catches each (three to four minutes) | 287/287 caught |
+| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 85 review notes on possible output leaks |
+| `mutation_lint.py` | Plants 290 bugs, each in a copy of its own, and checks that the right check catches each (three to four minutes) | 290/290 caught |
 | `e2e.ps1` | End-to-end tests: starts Fettle as a user does, plants data, runs items for real, reads the reports, undoes the run, and works the window. **It changes the machine it runs on**, so it stops without `-Disposable`; meant for the hosted runners | 191/191 checks pass on Windows Server 2022 and on 2025 |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |

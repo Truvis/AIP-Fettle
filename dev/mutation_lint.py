@@ -1975,6 +1975,13 @@ PS_LINT_MUTANTS = [
      '$script:FettleSizePartOf must list'),
     ('a size overlap that is none', lambda t: _sub_once(t, "@('sys.recyclebin.user|sys.recyclebin.all')", "@('sys.recyclebin.user|sys.recyclebin.all', 'sys.temp.user|sys.temp.allusers')"),
      '$script:FettleSizePartOf must list'),
+    # 1.14.3: as until 1.14.2, when the EventLogs handler compared a log's type with a name .NET does not have.
+    ("an event log type by the word 'Analytic'", lambda t: _sub_once(t, "$script:FettleEventLogTypesKept = @('Analytical', 'Debug')", "$script:FettleEventLogTypesKept = @('Analytic', 'Debug')"),
+     "$script:FettleEventLogTypesKept: 'Analytic' is no name of .NET's EventLogType"),
+    ('analytic logs no longer left alone', lambda t: _sub_once(t, "$script:FettleEventLogTypesKept = @('Analytical', 'Debug')", "$script:FettleEventLogTypesKept = @('Debug')"),
+     '$script:FettleEventLogTypesKept and fettle_ref.EVENT_LOG_TYPES_KEPT differ'),
+    ('the event logs handler with a list of its own', lambda t: _sub_once(t, '$script:FettleEventLogTypesKept -notcontains [string]$_.LogType', "@('Analytic', 'Debug') -notcontains [string]$_.LogType"),
+     "the EventLogs handler must compare a log's type, as text, with $script:FettleEventLogTypesKept"),
 ]
 
 

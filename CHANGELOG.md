@@ -2,6 +2,25 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.14.3
+
+One fix, for a line that the review of 1.14.2 saw in passing and left alone because it is the same on Windows 11.
+(REFERENCE.md 9.30)
+
+**Analytic event logs are left alone by the handler itself.** "Clear event logs" leaves analytic and debug logs out.
+Its own check compared a log's type with `Analytic`, and the name of that type in .NET is `Analytical`, so the check
+only ever matched debug logs. The two event log items of the catalog cleared no analytic log all the same: asked for
+every log, `Get-WinEvent` leaves both types out before the check is reached. The check is the only one for a log
+that a catalog of your own (`-CatalogPath`) names in full under `only`; an analytic log named there was archived and
+cleared, and is now left alone, as the handler's comment says. Nothing else changes, on any Windows.
+
+**Checks.** The self-test runs the handler as a dry run over stand-ins for seven logs, with their types as text and
+as .NET gives them, and fails with the old name put back. The lint holds the list of types against the four names
+.NET has; three planted bugs, the old name among them, prove that it notices.
+
+**Not run on Windows here.** The self-test ran in PowerShell 7 on Linux; the runners run it in Windows PowerShell 5.1
+and PowerShell 7.
+
 ## 1.14.2
 
 A review for Windows 10 22H2. Six reviewers read the whole script and the catalog for what fails, is wrongly shown or

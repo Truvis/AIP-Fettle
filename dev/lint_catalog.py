@@ -1095,6 +1095,22 @@ def main():
             if must not in never:
                 err(f'$script:FettleNeverClose must list {must}')
 
+    # 1.14.3: the types of event log the EventLogs handler never clears are names of .NET's EventLogType, and the
+    # handler compares a log's type, as text, with that list and no other. Until 1.14.2 it had 'Analytic' for
+    # Analytical, which no log's type equals.
+    kept = ps_list(ps_text, 'FettleEventLogTypesKept')
+    if kept is None:
+        err('could not read $script:FettleEventLogTypesKept from the .ps1')
+    else:
+        for k in kept:
+            if k not in ref.EVENT_LOG_TYPES:
+                err(f"$script:FettleEventLogTypesKept: '{k}' is no name of .NET's EventLogType "
+                    f"({', '.join(ref.EVENT_LOG_TYPES)})")
+        if tuple(kept) != ref.EVENT_LOG_TYPES_KEPT:
+            err('$script:FettleEventLogTypesKept and fettle_ref.EVENT_LOG_TYPES_KEPT differ')
+    if '$script:FettleEventLogTypesKept -notcontains [string]$_.LogType' not in ps_text:
+        err("the EventLogs handler must compare a log's type, as text, with $script:FettleEventLogTypesKept")
+
     # 3f. 1.7.0: app history fixtures. Each entry must be removed (gone) or left (kept) by the item's actions, as the
     # self-test checks on Windows; this replays the same expectations against the catalog.
     hist_items = {i['id']: i for i in items if i['id'] in hist_case_ids
