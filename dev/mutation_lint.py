@@ -396,7 +396,7 @@ def corpus_failures():
             bad.append(k['id'])
     cx = c['context']
     cctx = ref.Context(cx['windir'], cx['systemdrive'], cx['programfiles'], cx['programfilesx86'], cx['programdata'],
-                       cx['usersroot'], cx['profiles'], cx['fixedDrives'], cx['oneDriveDirs'])
+                       cx['usersroot'], cx['profiles'], cx['fixedDrives'], cx['oneDriveDirs'], cx['appDataDirs'])
     for key, prefix, fn in (
             ('cases', 'path', lambda k: ref.check_root(cctx, k['root'], k['recurse'], k['patterns'], k['origin'],
                                                        k.get('allowProtectedRoot', False), k.get('allowSystemPath', False))),
@@ -738,17 +738,32 @@ def lm_word_no_boundary():
     return 'redaction_rules', mutant
 
 
-def lm_underscore_joins_words():
+def _with_account_edges(start, end):
+    """A mutant that runs redaction_rules() with other ends for an account name."""
     orig = ref.redaction_rules
 
     def mutant(facts):
-        saved = (ref.WORD_START, ref.WORD_END)
-        ref.WORD_START, ref.WORD_END = r'(?<![\w-])', r'(?![\w-])'
+        saved = (ref.ACCOUNT_START, ref.ACCOUNT_END)
+        ref.ACCOUNT_START, ref.ACCOUNT_END = start, end
         try:
             return orig(facts)
         finally:
-            ref.WORD_START, ref.WORD_END = saved
+            ref.ACCOUNT_START, ref.ACCOUNT_END = saved
     return 'redaction_rules', mutant
+
+
+def lm_underscore_joins_words():
+    return _with_account_edges(r'(?<!\w)', r'(?!\w)')
+
+
+def lm_hyphen_joins_account():
+    """The rule as before 1.14.1: pytest-of-<account> keeps the name."""
+    return _with_account_edges(ref.WORD_START, ref.WORD_END)
+
+
+def lm_email_needs_at_sign():
+    """The pattern as before 1.14.1: an address with %40 for the @ stays."""
+    return _with_const('EMAIL_PATTERN', ref.EMAIL_PATTERN.replace('(?:@|%40)', '@'), 'redaction_rules')
 
 
 def lm_path_no_boundary():
@@ -1526,6 +1541,8 @@ LOGIC_MUTANTS = [
     (lm_users_rule_keeps_nothing, 'public-default-kept'),
     (lm_word_no_boundary, 'computer-boundary'),
     (lm_underscore_joins_words, 'account-after-underscore'),
+    (lm_hyphen_joins_account, 'account-between-hyphens'),
+    (lm_email_needs_at_sign, 'email-in-address'),
     (lm_path_no_boundary, 'path-boundary'),
     (lm_no_min_length, 'short-and-empty-needles-ignored'),
     (lm_json_reencodes_everything, 'json-unchanged-verbatim'),
@@ -1710,7 +1727,7 @@ STATIC_MUTANTS = [
      'Clear-DnsClientCache called from invoke-fettlehandler_hostsreset'),
     ('Windows 8 host let through', lambda t: _sub_once(t, 'if ($hostBuild -eq 9200)', 'if ($hostBuild -eq 9201)'),
      'host floor check'),
-    ('stale item count in the help', lambda t: _sub_once(t, '464 items in 14 categories', '441 items in 13 categories'),
+    ('stale item count in the help', lambda t: _sub_once(t, '476 items in 14 categories', '441 items in 13 categories'),
      'help says 441 items in 13 categories'),
     ('-in operator PowerShell 2.0 cannot parse', lambda t: _sub_once(t, "Where-Object { @('failed', 'partial') -contains $_.status }", "Where-Object { $_.status -in @('failed', 'partial') }"),
      '-in/-notin need PowerShell 3.0'),
@@ -1787,7 +1804,7 @@ STATIC_MUTANTS = [
      'L3: Complete-FettleLockSession must not reopen programs'),
     ('reopen forced elsewhere', lambda t: _sub_once(t, '[void][Fettle.Locks]::Finish([int]$prep.Session, $false)', '[void][Fettle.Locks]::Finish([int]$prep.Session, $true)'),
      'L3: [Fettle.Locks]::Finish may reopen programs only through $restart'),
-    ('closed programs not reopened after an error', lambda t: _sub_once(t, '    } finally { $null = Complete-FettleLockSessions $Ctx }', '    }\r\n    $null = Complete-FettleLockSessions $Ctx'),
+    ('closed programs not reopened after an error', lambda t: _sub_once(t, '        $null = Complete-FettleLockSessions $Ctx\r\n    }\r\n', '    }\r\n    $null = Complete-FettleLockSessions $Ctx\r\n'),
      'L3: Invoke-FettleRun must reopen closed programs in a finally block'),
     ('files in use handled during analyze', lambda t: _sub_once(t, 'if (-not $Analyze -and $status -ne', 'if ($status -ne'),
      'L4: Invoke-FettleItem must deal with files in use only when it is not analyzing'),

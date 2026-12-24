@@ -51,7 +51,7 @@ MAKER_SOURCE_HOSTS = {
     'support.audacityteam.org', 'support.brave.app', 'support.google.com', 'support.hp.com', 'support.lenovo.com',
     'support.mozilla.org', 'support.norton.com', 'support.wildtangent.com', 'the.earth.li', 'us.msi.com',
     'wiki.filezilla-project.org', 'wiki.videolan.org', 'winscp.net', 'www.acer.com', 'www.adobe.com',
-    'www.amd.com', 'www.asus.com', 'www.dell.com', 'www.expressvpn.com', 'www.ghisler.ch', 'www.hp.com',
+    'www.amd.com', 'www.asus.com', 'www.audacityteam.org', 'www.dell.com', 'www.expressvpn.com', 'www.ghisler.ch', 'www.hp.com',
     'www.intel.com', 'www.irfanview.com', 'www.irfanview.net', 'www.jetbrains.com', 'www.lg.com', 'www.mcafee.com',
     'www.nvidia.com', 'www.rarlab.com', 'www.samsung.com', 'www.voidtools.com', 'www.xnview.com'
 }
@@ -186,7 +186,7 @@ def ps_deny_table(ps_text):
     out = []
     for line in m.group(1).splitlines():
         line = line.strip()
-        if not line:
+        if not line or line.startswith('#'):
             continue
         e = re.fullmatch(r"@\{ Id = '([^']+)'; Key = '([^']+)'; Sub = \$(true|false); Names = (\$null|@\(([^)]*)\)); Mode = '(\w+)' \}", line)
         if not e:
@@ -480,7 +480,7 @@ def main():
     hist_case_ids = {c['id'] for c in corpus.get('appHistoryCases', [])}
     c = corpus['context']
     cctx = ref.Context(c['windir'], c['systemdrive'], c['programfiles'], c['programfilesx86'], c['programdata'],
-                       c['usersroot'], c['profiles'], c['fixedDrives'], c['oneDriveDirs'])
+                       c['usersroot'], c['profiles'], c['fixedDrives'], c['oneDriveDirs'], c['appDataDirs'])
     passed = 0
     for case in corpus['cases']:
         got = ref.check_root(cctx, case['root'], case['recurse'], case['patterns'], case['origin'],
@@ -891,6 +891,12 @@ def main():
         for i in pr.get('ids', []) + pr.get('add', []):
             if i not in idset:
                 err(f'preset {pr["id"]}: unknown item {i}')
+        # An item a preset adds is ticked without a word, so none may cost data or a way back (1.14.1: 'deep' added
+        # sto.cleanmgr.upgradediscarded, whose files Windows itself says can be personal).
+        for i in pr.get('add', []):
+            bad = sorted({'dataloss', 'irreversible'} & set(next((x['flags'] for x in items if x['id'] == i), [])))
+            if bad:
+                err(f'preset {pr["id"]} adds {i}, which is {" and ".join(bad)}')
         for cat in pr.get('categories', []):
             if cat not in cats:
                 err(f'preset {pr["id"]}: unknown category {cat}')

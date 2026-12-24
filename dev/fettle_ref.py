@@ -74,7 +74,7 @@ class Context:
     def __init__(self, windir='C:\\Windows', systemdrive='C:', programfiles='C:\\Program Files',
                  programfilesx86='C:\\Program Files (x86)', programdata='C:\\ProgramData',
                  usersroot='C:\\Users', profiles=('C:\\Users\\bob',), fixed_drives=('C:\\',),
-                 onedrive_dirs=()):
+                 onedrive_dirs=(), appdata_dirs=()):
         """The defaults describe a typical PC (Windows on C:, one profile C:\\Users\\bob). Every path is
         normalized here, once."""
         self.windir = norm(windir)
@@ -86,9 +86,19 @@ class Context:
         self.profiles = [norm(p) for p in profiles]
         self.fixed_drives = [norm(d) for d in fixed_drives]
         self.onedrive_dirs = [norm(d) for d in onedrive_dirs]
+        # AppData folders moved out of the profile by policy (1.14.1).
+        self.appdata_dirs = [d for d in map(norm, appdata_dirs) if not any(is_under(d, p) for p in self.profiles)]
 
     # --- zones -------------------------------------------------------------
     def deny_zones(self):
+        """Folders nothing may delete in: Windows' own, and the keys and sign-ins in each profile."""
+        return (self.machine_deny_zones() + [norm(p + x) for p in self.profiles for x in self.USER_SECRETS]
+                + [norm(a + '\\Microsoft\\' + x) for a in self.appdata_dirs for x in self.SECRET_DIRS])
+
+    SECRET_DIRS = ('Protect', 'Crypto', 'Credentials', 'Vault', 'SystemCertificates')
+
+    def machine_deny_zones(self):
+        """The deny zones outside the profiles, which are protected roots as well (see system_roots)."""
         w, sd, pd = self.windir, self.systemdrive, self.programdata
         return [norm(x) for x in (
             w + '\\System32', w + '\\SysWOW64', w + '\\WinSxS', w + '\\Installer', w + '\\servicing',
@@ -96,6 +106,12 @@ class Context:
             pd + '\\Microsoft\\Windows Defender', pd + '\\Microsoft\\Crypto',
             sd + '\\System Volume Information', sd + '\\Recovery', sd + '\\Boot',
         )]
+
+    # Keys, credentials and certificates in a profile (New-FettleGuard, 1.14.1).
+    USER_SECRETS = ('\\AppData\\Roaming\\Microsoft\\Protect', '\\AppData\\Roaming\\Microsoft\\Crypto',
+                    '\\AppData\\Roaming\\Microsoft\\Credentials', '\\AppData\\Roaming\\Microsoft\\Vault',
+                    '\\AppData\\Roaming\\Microsoft\\SystemCertificates', '\\AppData\\Local\\Microsoft\\Credentials',
+                    '\\AppData\\Local\\Microsoft\\Vault', '\\.ssh')
 
     def system_path_listed(self, root, patterns):
         """Mirror of Test-FettleSystemPathListed: whether an item with allowSystemPath may work here."""
@@ -133,7 +149,7 @@ class Context:
                                            norm(self.windir + '\\ServiceProfiles')]
         for sp in self.service_profiles():
             roots += [norm(sp + s) for s in self.APPDATA_SUBDIRS]
-        return roots + self.deny_zones()
+        return roots + self.machine_deny_zones()
 
     # user-data roots: documents the person created. winapp2 may never touch files directly in them.
     USER_DATA_SUBDIRS = ('Documents', 'Desktop', 'Pictures', 'Music', 'Videos', 'Downloads', 'Favorites',
@@ -159,7 +175,7 @@ class Context:
         out = self.user_data_roots()
         for p in self.profiles:
             out += [norm(p + '\\' + s) for s in self.APPDATA_ROOTS]
-        return out
+        return out + self.appdata_dirs
 
     def is_user_root(self, path):
         """True for user-data roots (profile root, Documents, Desktop, ..., OneDrive*, Public folders)."""
@@ -371,9 +387,9 @@ EDITION_NAMES = {
     'ultimate': 'Ultimate', 'ultimaten': 'Ultimate N', 'professionalwmc': 'Pro with Media Center', 'coreconnected': 'Windows 8.1 with Bing',
 }
 BUILD_NAMES = {
-    7601: 'Windows 7 SP1', 9200: 'Windows 8', 9600: 'Windows 8.1', 10240: 'Windows 10 1507', 14393: 'Windows 10 1607',
-    15063: 'Windows 10 1703', 16299: 'Windows 10 1709', 17134: 'Windows 10 1803', 17763: 'Windows 10 1809', 18362: 'Windows 10 1903', 19041: 'Windows 10 2004',
-    19042: 'Windows 10 20H2', 19044: 'Windows 10 21H2', 19045: 'Windows 10 22H2', 22000: 'Windows 11 21H2', 22621: 'Windows 11 22H2',
+    7601: 'Windows 7 SP1', 9200: 'Windows 8', 9600: 'Windows 8.1', 10240: 'Windows 10 1507', 10586: 'Windows 10 1511', 14393: 'Windows 10 1607',
+    15063: 'Windows 10 1703', 16299: 'Windows 10 1709', 17134: 'Windows 10 1803', 17763: 'Windows 10 1809', 18362: 'Windows 10 1903',
+    18363: 'Windows 10 1909', 19041: 'Windows 10 2004', 19042: 'Windows 10 20H2', 19043: 'Windows 10 21H1', 19044: 'Windows 10 21H2', 19045: 'Windows 10 22H2', 22000: 'Windows 11 21H2', 22621: 'Windows 11 22H2',
     22631: 'Windows 11 23H2', 26100: 'Windows 11 24H2', 26200: 'Windows 11 25H2',
     26300: 'Windows 11 26H2', 28000: 'Windows 11 26H1',
 }
@@ -664,8 +680,8 @@ def files_probe_fs(root, action):
 # case-insensitive regexes; counters name result counters (locked, denied, refused). First match wins.
 
 _HEX_RE = re.compile(r'(?i)\b0x([0-9a-f]{1,8})\b')
-_KW_CODE_RE = re.compile(r'(?i)\b(?:exited with|exit code|exit|code|error)\s*:?\s*(-?\d{1,10})\b')
-_NEG_HRESULT_RE = re.compile(r'(?<![\w.])-(\d{10})\b')
+_KW_CODE_RE = re.compile(r'(?i)\b(?:exited with|exit code|exit|code|error)\s*:?\s*(-?[0-9]{1,10})\b')
+_NEG_HRESULT_RE = re.compile(r'(?<![\w.])-([0-9]{10})\b')
 
 
 def code_value(s):
@@ -676,7 +692,7 @@ def code_value(s):
     m = re.fullmatch(r'0[xX]([0-9a-fA-F]{1,8})', s)
     if m:
         return int(m.group(1), 16)
-    if re.fullmatch(r'-?\d{1,10}', s):
+    if re.fullmatch(r'-?[0-9]{1,10}', s):
         n = int(s)
         if n < 0:
             n += 1 << 32
@@ -740,11 +756,14 @@ def fix_hint(issues, text, exit_code=None, tool=None, counters=None):
 # ignored, and so are repeats (case-insensitive; the first token wins). Needles that contain a backslash
 # are also matched with doubled backslashes, the way they appear inside JSON text.
 
-EMAIL_PATTERN = r'[\w.%+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}'
+EMAIL_PATTERN = r"[\w.%+-]+(?:'[\w.%+-]+)*(?:@|%40)[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}"
 PATH_END = r'''(?=[\\/:*?"<>|\s'),;\]]|\.(?![\w-])|$)'''
 # A whole word, where an underscore ends one: programs name their tasks Tool_<account>.
 WORD_START = r'(?<![^\W_]|-)'
 WORD_END = r'(?![^\W_]|-)'
+# For an account a hyphen ends the word too: pytest-of-<account> (1.14.1).
+ACCOUNT_START = r'(?<![^\W_])'
+ACCOUNT_END = r'(?![^\W_])'
 SID_PATTERNS = [r'(?<=S-1-5-21-)\d+-\d+-\d+', r'(?<=S-1-12-1-)\d+-\d+-\d+-\d+']
 USERS_KEEP = r'''(?!(?:Public|Default|Default User|All Users)(?:[\\/"'\s]|$))'''
 USER_NAME = r'''[^\\/:*?"<>|\s),;\]]+'''
@@ -797,12 +816,20 @@ def redaction_rules(facts):
         add(p.get('short'), tok, 'path')
     for i, a in enumerate(facts.get('accounts') or []):
         tok = '<ACCOUNT>' if i == 0 else '<ACCOUNT%d>' % (i + 1)
-        add(a, tok, 'word')
+        add(a, tok, 'account')
         if a is not None:
             bare = str(a).strip()
             bare = bare[bare.rfind('\\') + 1:]
             if bare.lower() not in GENERIC_ACCOUNTS:
-                add(bare, tok, 'word')
+                add(bare, tok, 'account')
+    others = 0
+    for p in facts.get('profiles') or []:
+        if p is None or p.get('current'):
+            continue
+        others += 1
+        bare = leaf_name(p.get('path') or '')
+        if bare and len(bare) >= 3 and bare.lower() not in GENERIC_ACCOUNTS:
+            add(bare, '<PROFILE%d>' % others, 'account')
     for c in facts.get('computers') or []:
         add(c, '<COMPUTER>', 'word')
     for d in facts.get('domains') or []:
@@ -811,7 +838,8 @@ def redaction_rules(facts):
     rules = [(re.compile(EMAIL_PATTERN, re.I), '<EMAIL>')]
     for n, tok, kind, _ in sorted(lits, key=lambda x: (-len(x[0]), x[3])):
         esc = re.escape(n)
-        pat = esc + PATH_END if kind == 'path' else WORD_START + esc + WORD_END
+        pat = (esc + PATH_END if kind == 'path' else ACCOUNT_START + esc + ACCOUNT_END if kind == 'account'
+               else WORD_START + esc + WORD_END)
         rules.append((re.compile(pat, re.I), tok))
     for p in SID_PATTERNS:
         rules.append((re.compile(p, re.I), '<ID>'))
@@ -1234,6 +1262,25 @@ REG_VALUE_DENY = [
     ('powershell-logging', 'SOFTWARE\\Policies\\Microsoft\\PowerShellCore\\Transcription', False, ['EnableTranscripting'], 'weaken'),
     ('cmdline-audit', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit', False,
      ['ProcessCreationIncludeCmdLine_Enabled'], 'weaken'),
+    ('amsi-provider', 'SOFTWARE\\Microsoft\\AMSI', True, None, 'all'),
+    ('firewall-policy', 'SOFTWARE\\Policies\\Microsoft\\WindowsFirewall', True, None, 'all'),
+    ('smartscreen-policy', 'SOFTWARE\\Policies\\Microsoft\\Windows\\System', False, ['EnableSmartScreen'], 'weaken'),
+    ('defender-cloud', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Spynet', False, ['SpynetReporting'], 'off'),
+    ('exploit-guard-off', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\Network Protection', False,
+     ['EnableNetworkProtection'], 'off'),
+    ('exploit-guard-off', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\Controlled Folder Access', False,
+     ['EnableControlledFolderAccess'], 'off'),
+    ('defender-exclusions', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\ASROnlyExclusions', True,
+     None, 'write'),
+    ('virtualization-security', 'SOFTWARE\\Policies\\Microsoft\\Windows\\DeviceGuard', False,
+     ['EnableVirtualizationBasedSecurity', 'LsaCfgFlags', 'HypervisorEnforcedCodeIntegrity'], 'off'),
+    ('update-server', 'SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate', True,
+     ['WUServer', 'WUStatusServer', 'UpdateServiceUrlAlternate', 'UseWUServer', 'AcceptTrustedPublisherCerts', 'NoAutoUpdate'], 'write'),
+    ('browser-extension', 'SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist', False, None, 'write'),
+    ('browser-extension', 'SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist', False, None, 'write'),
+    ('app-shim', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\InstalledSDB', True, None, 'write'),
+    ('app-shim', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Custom', True, None, 'write'),
+    ('event-channel', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WINEVT', True, None, 'all'),
 ]
 
 
