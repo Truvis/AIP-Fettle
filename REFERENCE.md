@@ -1607,6 +1607,52 @@ All 4,544 items are the same, byte for byte, before and after the importer was r
 - The redesigned Windows Search keeps a history of its own, which no item clears yet: the test PC does not have it.
 - Image and text generation by apps (`LetAppsAccessSystemAIModels`) has a policy in the templates of 26H2 and no page at Microsoft, so there is no item for it.
 
+### 9.29 Fettle 1.14.2: a review for Windows 10 22H2
+
+Versions 1.13.1 to 1.14.1 were reviewed and run on Windows 11 26H2 and on the runners with Windows Server 2022 and 2025; 9.27 ends with "Not tested: Windows 10". The brief for this one: make sure everything works on Windows 10, fit what a Windows 10 PC is shown and may run to Windows 10, and change nothing on Windows 11. Six reviewers read 1.14.1 for Windows 10 22H2 (build 19045, Windows PowerShell 5.1.19041, .NET Framework 4.8), each with one part: the policy items, Store apps and features, the places where Windows keeps what the items clean, the engine, the run with its journal and diagnostics, and the window. A finding counted only with a trace through the code and, for a fact about Windows, a page of Microsoft's that says it. Each was then checked again before anything changed. Changed code carries "(1.14.2)".
+
+**Nothing was found that fails on Windows 10.** No cmdlet, parameter, .NET or Win32 call, tool switch, font or glyph that build 19045 lacks is used without a guard. What was found are items shown or hidden wrongly there, texts that only fit Windows 11, and one order of steps.
+
+**What Windows 10 is offered.**
+
+- `feat.cap.vbscript` and `feat.cap.wmic` start at build 22000, not 10240. The capability `WMIC~~~~` is listed as "Availability: Windows 11, version 22H2 and later", and no VBScript capability is listed at all [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/features-on-demand-non-language-fod]; Microsoft announced VBScript as a feature on demand for "future releases of Windows" in October 2023 [VERIFIED: https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features]. On Windows 10 both are parts of Windows that cannot be removed this way. The list of capabilities is only read by Analyze or Run, so until then both items stood in the list as "checked when you analyze". The gate is 22000 and not the release each capability came with (22621, 26100), so that no Windows 11 release changes.
+- `ads.cloudcontent` starts at build 19042 (Windows 10 20H2), not 22000. Microsoft's pages disagree: the policy page says "Windows 11, version 21H2 [10.0.22000] and later" [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#disablecloudoptimizedcontent], while "What's new in MDM for Windows 10, version 20H2" has "Policy CSP: Added the following nodes: Experience/DisableCloudOptimizedContent" [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/new-in-windows-mdm-enrollment-management], and `CloudContent.admx` of the Administrative Templates for Windows 10 22H2 defines `DisableCloudOptimizedContent` under the same key with the same value [VERIFIED: https://www.microsoft.com/en-us/download/details.aspx?id=104677, the file unpacked and read]. The templates of the release itself are followed. That build 19045 acts on the value was not tried [INFERENCE].
+- `ads.newsinterests` starts at build 18363: "News and interests requires a device running at least Windows 10 (version 1909 or later)" [VERIFIED: https://support.microsoft.com/en-gb/topic/basic-tasks-using-a-screen-reader-with-news-and-interests-a0904adf-3dab-4dfb-8a27-82bc58506a1e].
+- `exp.startlayout` starts at build 15063: "Windows 10, version 1507 through the release of version 1607 uses a database for the Tile image information. This is called the Tile Data Layer database. (The feature was deprecated in Windows 10 1703.)" [VERIFIED: https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/troubleshoot-start-menu-errors]. That the key the item deletes is where 1703 and later keep the layout stays an inference, as before.
+- The three `rep.appreset.*` items were and are hidden on Windows 10: "Starting at Windows 10 Insider Preview Build 20215 you get access to the Reset-AppxPackage PowerShell Cmdlet" [VERIFIED: https://learn.microsoft.com/en-us/powershell/module/appx/reset-appxpackage]. The numbers in the README and in section 10 counted them for Windows 10 all the same; they no longer do, and the corpus has Windows 10 22H2 Enterprise as a context of its own.
+
+**What Windows 10 is told.** An item can carry `textBelow`: `{ build; name; description; notes }`, the texts it shows on a Windows below that build (`Set-FettleItemText`, mirrored by `item_text()` in `dev/fettle_ref.py`). The lint allows build 22000 only, and refuses a text that equals the item's own, a text that is never shown, and one that would change what a build from 22000 on shows. Two items with one text each were not an option: they would raise the number of items that every Windows is shown.
+
+- `bloat.ms.screensketch` is "Snip & Sketch" below Windows 11. Snipping Tool became part of that Store package only in build 21354 ("It has been packaged together with Snip & Sketch", https://blogs.windows.com/windows-insider/2021/04/07/announcing-windows-10-insider-preview-build-21354/); on Windows 10 it is a program of its own, which stays [INFERENCE: Microsoft has withdrawn its lists of the apps of each Windows 10 version, so no page pairs the package with the name].
+- `bloat.ms.windowssoundrecorder` is "Voice Recorder": "Windows Voice Recorder: A pre-installed app that's used to record sounds" [VERIFIED: https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-10-11-n-february-2023, Windows 10 tab].
+- `sto.restorepoints.old` and `sto.restorepoints.all` leave out the sentence on point-in-time restore: "It requires Windows 11, version 24H2 or later" [VERIFIED: https://support.microsoft.com/en-us/windows/experience/backup-recovery/recovery-options-in-windows].
+- `ads.cloudcontent` says "Windows 10 20H2 and later" and notes that the policy page names Windows 11 only.
+- A startup item and the Doctor's note on many startup apps say "Task Manager > Startup" (`Get-FettleStartupTabName`): "On the Startup tab in Task Manager" for Windows 10 and "On the Startup apps tab in Task Manager" for Windows 11 [VERIFIED: https://support.microsoft.com/en-us/topic/how-to-perform-a-clean-boot-in-windows-da2f9573-6eec-00ad-2f8a-a97a1807f3dd]. Another page of Microsoft's says "Startup apps" for both; the one that tells them apart is followed.
+- About and the Settings window say "high contrast theme" (`Get-FettleContrastName`): "Settings > Ease of Access > High contrast" on Windows 10, "Settings > Accessibility > Contrast themes" on Windows 11 [VERIFIED: https://support.microsoft.com/en-us/windows/change-color-contrast-in-windows-fedc744c-90ac-69df-aed5-c8a90125e696].
+
+**The order of a reset that Explorer keeps in the registry.** `Invoke-FettleRun` stops Explorer once before the items flagged `explorer`, and again only when an item found files in use. Windows starts Explorer again within seconds, and a registry action never counts as in use, so `exp.trayicons` and `exp.startlayout`, which on Windows 10 clear registry keys only, could run under an Explorer that had already read the old state and writes it back when it ends at sign-out: the item said done and nothing was reset. Below build 22000 Explorer is now stopped once more after the last of these items when one of them deleted keys or values. [INFERENCE: nobody saw this happen. The order "delete, then end Explorer" follows from the reason this code gives for stopping Explorer at all, and Microsoft documents neither store.] From build 22000 on nothing changes, as asked; whether the same holds there for the items that are registry only on Windows 11 too was not looked into.
+
+**The notice after Extended Security Updates.** `Get-FettleSupportState` returns their last day as `Esu`, and `Format-FettleSupportText` names it: "Windows 10 22H2 Home has had no security updates since October 14, 2025, or since October 12, 2027 if this PC was enrolled in Extended Security Updates." Until 1.14.1 it would have given the first day alone from October 13, 2027, which is wrong for an enrolled PC ("Both enrollment options provide extended security updates through October 12, 2027", https://www.microsoft.com/en-us/windows/extended-security-updates). Only Windows 10 22H2, LTSB 2016 and LTSC 2021 have such a day in the tables. The dates for builds 19044 and 19045 were read again on the lifecycle pages on December 24, 2026 and are right.
+
+**Windows 10 1507 and 1511.** `Test-FettleAppxSystem` takes a package under the Windows folder for a system app below build 14393, not only below 10240: `SignatureKind` came with 1607 [VERIFIED: https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.package.signaturekind]. [INFERENCE: not tried on those builds.]
+
+**Windows 11 is as it was.** A script loads 1.14.1 and 1.14.2 without their entry points and asks each, with its own `Update-FettleApplicability`, for 7 builds from 22000 to 28000, 10 editions, with and without `Reset-AppxPackage`: 140 contexts. In all of them every item's applicability, reason and reason code, the support state and the support notice on four days up to 2032 are the same, and so is every field of every item but the build numbers of the five gates above. The code changes are a build below 22000 (the contrast name, the tab name, the second stop of Explorer), a build below 14393, or a day that no Windows 11 release has. What does change on Windows 11 is the version number and the SHA-256.
+
+**Found right for Windows 10, so that it need not be read again.** All 14 icon glyphs of the window are in Segoe MDL2 Assets, which is the fallback where Segoe Fluent Icons is missing; the window makes no DWM call and needs nothing of .NET Framework 4.8.1. `FileDispositionInfoEx` falls back where it is missing. RedirectionGuard is asked for from build 22000 only. Every `pnputil`, DISM, `powercfg`, `netcfg` and `compact` switch an item uses exists from the build its item starts at. Every policy value offered on build 19045 has the key, name and data of the Windows 10 22H2 templates, and the 14 other items hidden there are documented for Windows 11 only. Every Appx, DISM and capability cmdlet is there or asked for first. The screenshots of the window from Windows Server 2022, which has the fonts and the window frame of Windows 10, show no missing glyph and no clipped text.
+
+**Not changed.** The known issue `explorer-not-restarted` says "choose Run new task", which is in the File menu of Windows 10's Task Manager: no page of Microsoft's was found that says so. `feat.opt.internet-explorer-optional-amd64` cannot show on a 32-bit Windows 10, whose feature presumably has another name: no page names it, and the capability item covers Internet Explorer there. `Microsoft.Windows.SecHealthUI`, the Windows Security app of Windows 10, is not on the list of protected apps by name; it is kept out as a system app. Seen in passing and the same on Windows 11, so left alone here: `Invoke-FettleHandler_EventLogs` leaves out logs of the type `Analytic`, and the name in .NET is `Analytical`.
+
+**Still to be tried on a Windows 10 22H2 PC.** None was within reach of this review.
+
+- `-SelfTest`, `-Doctor`, `-List -All` and a dry run of every item, as for 1.13.1 (9.23), elevated and not.
+- `Get-WindowsCapability -Online -Name WMIC*` and `-Name VBSCRIPT*` return nothing.
+- On Enterprise or Education, the Group Policy editor shows "Turn off cloud optimized content" under Windows Components, Cloud Content.
+- Run `sys.thumbcache` and `exp.trayicons` together, sign out and in: the choices of the notification area are back to their defaults, and the log has "Explorer stopped" twice.
+- The window in a dark theme (`-Theme Graphite`): the title bar, maximized and restored, and Settings after a change of theme. The screenshots from the runners are all of the Light theme.
+- The Start menu names "Snip & Sketch" and "Voice Recorder" for the two packages.
+
+**Results.** `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py`: 0 errors. `ps_audit.py`: 0 errors, 84 review notes. `mutation_lint.py`: 287/287, five of them new (four for `textBelow`, one that offers WMIC on Windows 10 again). `-SelfTest` on Linux (Ubuntu 24.04, PowerShell 7.4.6): 1348 passed, 0 failed, 25 more than 1.14.1 there.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
@@ -1624,9 +1670,10 @@ Applicable items per Windows context, before checking what is installed (the sam
 
 | Context | Build | EditionID | Applicable | Hidden by build, edition or host |
 |---|---|---|---|---|
-| Windows 10 22H2 Home | 19045 | Core | 444 of 476 | 18 not for this Windows version, 14 not for this edition |
-| Windows 10 22H2 Pro | 19045 | Professional | 454 of 476 | 18 not for this Windows version, 4 not for this edition |
-| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 458 of 476 | 18 not for this Windows version |
+| Windows 10 22H2 Home | 19045 | Core | 439 of 476 | 22 not for this Windows version, 15 not for this edition |
+| Windows 10 22H2 Pro | 19045 | Professional | 449 of 476 | 22 not for this Windows version, 5 not for this edition |
+| Windows 10 22H2 Enterprise | 19045 | Enterprise | 454 of 476 | 22 not for this Windows version |
+| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 454 of 476 | 22 not for this Windows version |
 | Windows 11 23H2 Home | 22631 | Core | 446 of 476 | 20 not for this edition, 10 not for this Windows version |
 | Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 445 of 476 | 27 not for this edition, 4 not for this Windows version |
 | Windows 11 24H2 Pro | 26100 | Professional | 463 of 476 | 9 not for this edition, 4 not for this Windows version |
@@ -1636,7 +1683,7 @@ Applicable items per Windows context, before checking what is installed (the sam
 | Windows 11 25H2 Education | 26200 | Education | 472 of 476 | 4 not for this Windows version |
 | Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 471 of 476 | 4 not for this Windows version, 1 not for this edition |
 | Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 297 of 476 | 166 not available in this PowerShell host, 9 not for this edition, 4 not for this Windows version |
-| Windows 10 22H2 Pro without Reset-AppxPackage | 19045 | Professional | 451 of 476 | 21 not for this Windows version, 4 not for this edition |
+| Windows 10 22H2 Pro, named for having no Reset-AppxPackage (no Windows 10 has it; 9.29) | 19045 | Professional | 449 of 476 | 22 not for this Windows version, 5 not for this edition |
 | Windows 7 SP1 Home Premium | 7601 | HomePremium | 196 of 476 | 280 not for this Windows version |
 | Windows 7 SP1 Professional | 7601 | Professional | 196 of 476 | 280 not for this Windows version |
 | Windows 8.1 | 9600 | Core | 207 of 476 | 269 not for this Windows version |
@@ -1996,7 +2043,7 @@ Read the folder before you share it.
 | Usage tracking | Shellbags (folder view settings) (forensic) | `exp.shellbags` | 7 SP1 and later | low |  |  | none | community |
 | Usage tracking | MUICache (forensic) | `exp.muicache` | 7 SP1 and later | low |  |  | none | community |
 | Shell layout | Reset notification area icon cache | `exp.trayicons` | 7 SP1 and later | low |  |  | none | inference |
-| Shell layout | Reset Start menu layout (irreversible) | `exp.startlayout` | 10 and later | moderate |  |  | none | inference |
+| Shell layout | Reset Start menu layout (irreversible) | `exp.startlayout` | 10 1703 and later | moderate |  |  | none | inference |
 | Shell layout | Reset taskbar pins (irreversible) | `exp.taskbarpins` | 7 SP1 and later | moderate |  |  | none | inference |
 | Session data | Clipboard and clipboard history | `exp.clipboard` | 7 SP1 and later | low |  |  | none | verified |
 | Session data | Notification history database (forensic) | `exp.notifications` | 10 and later | low |  | yes | none | inference |
@@ -2373,8 +2420,8 @@ Read the folder before you share it.
 | Features on Demand | Quick Assist (legacy Windows 10 capability) | `feat.cap.app.support.quickassist` | 10 and later | low |  | yes | frees space | community |
 | Features on Demand | Exchange ActiveSync and Internet Mail sync engine | `feat.cap.onecoreuap.onesync` | 10 and later | low |  | yes | frees space | community |
 | Features on Demand | Mixed Reality | `feat.cap.analog.holographic.desktop` | 10 and later | low |  | yes | frees space | community |
-| Features on Demand | VBScript | `feat.cap.vbscript` | 10 and later | moderate |  | yes | frees space | verified |
-| Features on Demand | WMIC command-line tool | `feat.cap.wmic` | 10 and later | low |  | yes | frees space | verified |
+| Features on Demand | VBScript | `feat.cap.vbscript` | 11 21H2 and later | moderate |  | yes | frees space | verified |
+| Features on Demand | WMIC command-line tool | `feat.cap.wmic` | 11 21H2 and later | low |  | yes | frees space | verified |
 | Features on Demand | Paint (Windows 10 capability) | `feat.cap.microsoft.windows.mspaint` | 10 and later | moderate |  | yes | frees space | community |
 | Optional features | SMB 1.0/CIFS file sharing (reboot) | `feat.opt.smb1protocol` | 8 and later | moderate |  | yes | frees space | verified |
 | Optional features | Windows PowerShell 2.0 engine (reboot) | `feat.opt.microsoftwindowspowershellv2root` | 8 and later | low |  | yes | frees space | verified |
@@ -2400,7 +2447,7 @@ Read the folder before you share it.
 | Suggestions & sponsored apps | Turn off Microsoft account notifications (policy) | `ads.accountnags` | 11 24H2 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Turn off third-party suggestions in Windows Spotlight (policy) | `ads.spotlight` | 10 1607 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Turn off Microsoft consumer experiences (policy) | `ads.consumer` | 10 1607 and later | low |  | yes | less background work | verified |
-| Suggestions & sponsored apps | Turn off cloud optimized content (policy) | `ads.cloudcontent` | 11 21H2 and later | low |  | yes | none | verified |
+| Suggestions & sponsored apps | Turn off cloud optimized content (policy) | `ads.cloudcontent` | 10 20H2 and later | low |  | yes | none | verified |
 | Search | Turn off web results in Start search | `ads.bingsearch` | 10 2004 and later | low |  | yes | none | community |
 | Search | Turn off web results in Windows Search (policy) | `ads.websearch.policy` | 10 1803 and later | low |  | yes | none | verified |
 | AI & widgets | Disable Widgets (policy) | `ads.widgets` | 11 21H2 and later | low |  | yes | less background work | verified |
@@ -2440,7 +2487,7 @@ Read the folder before you share it.
 | Suggestions & sponsored apps | Turn off Windows tips (policy) | `ads.tips.policy` | 10 1607 and later | low |  | yes | less background work | verified |
 | Suggestions & sponsored apps | Turn off Microsoft account content in Windows (policy) | `ads.accountcontent` | 11 21H2 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Turn off Get Started (policy) | `ads.getstarted.policy` | 11 24H2 and later | low |  | yes | none | inference |
-| AI & widgets | Turn off News and interests on the Windows 10 taskbar (policy) | `ads.newsinterests` | 10 to 10 22H2 | low |  | yes | less background work | verified |
+| AI & widgets | Turn off News and interests on the Windows 10 taskbar (policy) | `ads.newsinterests` | 10 1909 to 10 22H2 | low |  | yes | less background work | verified |
 | Telemetry | Turn off the Windows Customer Experience Improvement Program (policy) | `ads.ceip` | 10 2004 and later | low |  | yes | less background work | verified |
 | Telemetry | Limit the logs and memory dumps sent with diagnostic data (policy) | `ads.diaglogs.limit` | 11 21H2 and later | low |  | yes | none | verified |
 | Telemetry | Turn off app usage tracing for compatibility data (policy) | `ads.appinventory` | 11 24H2 and later | low |  | yes | less background work | verified |

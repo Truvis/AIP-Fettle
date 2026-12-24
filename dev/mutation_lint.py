@@ -93,6 +93,30 @@ def m_os_max_below_supported(d):
     item(d, 'ads.newsinterests')['os']['max'] = 7600
 
 
+def m_text_below_other_build(d):
+    """1.14.2: a text for Windows below 26100 would change what Windows 11 23H2 shows."""
+    item(d, 'bloat.ms.screensketch')['textBelow']['build'] = 26100
+
+
+def m_text_below_same_text(d):
+    it = item(d, 'bloat.ms.windowssoundrecorder')
+    it['textBelow']['name'] = it['name']
+
+
+def m_text_below_other_field(d):
+    item(d, 'ads.cloudcontent')['textBelow']['sources'] = ['https://learn.microsoft.com/en-us/windows/']
+
+
+def m_text_below_never_shown(d):
+    """An item that starts at Windows 11 has no older Windows to show another text on."""
+    item(d, 'feat.cap.wmic')['textBelow'] = {'build': 22000, 'name': 'WMIC'}
+
+
+def m_wmic_offered_on_windows_10(d):
+    """As before 1.14.2: Windows 10 has no WMIC Feature on Demand."""
+    item(d, 'feat.cap.wmic')['os']['min'] = 10240
+
+
 def m_unknown_edition(d):
     item(d, 'ads.widgets')['editions'] = ['Home']
 
@@ -302,6 +326,11 @@ MUTANTS = [
     (m_community_source, 'sys.temp.user: source is not an official page'),
     (m_forum_source, 'sys.temp.windows: source is not an official page'),
     (m_os_max_below_supported, 'below Windows 7 SP1'),
+    (m_text_below_other_build, 'bloat.ms.screensketch: textBelow needs a build'),
+    (m_text_below_same_text, "bloat.ms.windowssoundrecorder: a text in textBelow must be a text other than the item's own"),
+    (m_text_below_other_field, 'ads.cloudcontent: textBelow takes name, description and notes'),
+    (m_text_below_never_shown, 'feat.cap.wmic: textBelow is never shown'),
+    (m_wmic_offered_on_windows_10, 'feat.cap.wmic'),
     (m_unknown_edition, "unknown edition 'Home'"),
     (m_env_path_write, 'not in the environment allowlist'),
     (m_env_dword, 'HKCU\\Environment values must be String'),

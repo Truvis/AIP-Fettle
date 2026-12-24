@@ -438,6 +438,17 @@ def os_family(build):
     return 'Windows 7'
 
 
+TEXT_FIELDS = ('name', 'description', 'notes')
+
+
+def item_text(item, build):
+    """Mirror of Set-FettleItemText (1.14.2): the name, description and notes an item shows on a build. textBelow
+    gives other texts for a Windows below its build; a build of 0, one that could not be read, gets the item's own."""
+    tb = item.get('textBelow') or {}
+    older = 0 < build < int(tb.get('build', 0))
+    return {f: tb[f] if older and tb.get(f) is not None else item.get(f) for f in TEXT_FIELDS}
+
+
 def applicability(item, ctx):
     """ctx: {'build': int, 'edition': str, 'appxAvailable': bool, 'resetAvailable': bool}. Returns (applicable, code, why)."""
     os_ = item.get('os') or {}

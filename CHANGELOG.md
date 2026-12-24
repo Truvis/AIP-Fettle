@@ -2,6 +2,33 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.14.2
+
+A review for Windows 10 22H2. Six reviewers read the whole script and the catalog for what fails, is wrongly shown or
+is wrongly worded there, and each point was held against a page of Microsoft's or traced in the code before anything
+changed. Nothing was found that fails on Windows 10. Nothing changes on Windows 11: for every Windows 11 release and
+edition, what applies, why not, and every text are the same as in 1.14.1. No item was added or removed.
+(REFERENCE.md 9.29)
+
+**What Windows 10 is offered.** "VBScript" and "WMIC command-line tool" are Features on Demand of Windows 11 only; on
+Windows 10 they were listed until an Analyze found them missing, and are hidden there now. "Turn off cloud optimized
+content" was hidden on Windows 10, whose policy templates have it since 20H2; Enterprise and Education are offered it
+now. "News and interests" starts at Windows 10 1909, the first version with that feature, and "Reset Start menu layout"
+at 1703, where Windows 10 began to keep the layout in the place the item clears.
+
+**What Windows 10 is told.** The package Microsoft.ScreenSketch is Snip & Sketch on Windows 10, where Snipping Tool is
+a program of its own that stays, and Microsoft.WindowsSoundRecorder is Voice Recorder. The two restore point items no
+longer speak of point-in-time restore, which needs Windows 11 24H2. Task Manager's tab is called Startup there, and the
+contrast theme a high contrast theme. An item can now carry other texts for a Windows below a build (`textBelow`).
+
+**Fixed for Windows 10.** After a reset of the notification area icons, the Start layout or another setting that
+Explorer keeps in the registry, Explorer is stopped once more below Windows 11, so that the copy Windows had started
+again in the meantime cannot write the old state back. Once Extended Security Updates have ended, the notice names
+their last day too, and no longer says a PC that was enrolled had no updates since October 14, 2025. On Windows 10
+1507 and 1511 a system app is recognised by its folder.
+
+**Not done on a Windows 10 PC.** None was within reach: the changes ran in the self-test and on Windows Server 2022.
+
 ## 1.14.1
 
 A second review of the whole script, made as if everything in it were wrong: every function was read again, tried or

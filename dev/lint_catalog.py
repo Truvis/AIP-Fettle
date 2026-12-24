@@ -73,7 +73,10 @@ def official_source(url):
 ITEM_KEYS = {'id', 'category', 'group', 'name', 'description', 'kind', 'risk', 'default', 'admin', 'perf', 'flags',
              'attack', 'os', 'editions', 'closeApps', 'services', 'detect', 'actions', 'sources', 'evidence', 'notes'}
 # 1.7.0: keys an item may leave out. closePolicy 'skip' means Fettle never closes the item's closeApps programs.
-OPTIONAL_ITEM_KEYS = {'closePolicy'}
+OPTIONAL_ITEM_KEYS = {'closePolicy', 'textBelow'}
+# 1.14.2: textBelow gives an item other texts on a Windows below a build (Set-FettleItemText). The build is 22000:
+# what Windows 11 shows stays the item's own text. A text equal to the item's own says nothing and is an error.
+TEXT_BELOW_BUILDS = {22000}
 # 1.7.0: app history items clear an app's own history lists. They are the items with closePolicy skip; those with
 # files or registry actions have fixtures in the corpus (appHistoryCases). Each sits in Applications, in a group named
 # after its app, which starts the item's name.
@@ -513,7 +516,7 @@ def check_readme(ps1, items, cats, issues, n_cases):
                           ('Windows 10 22H2', (19045,)), ('Windows 8.1', (9600,)), ('Windows 7 SP1', (7601,))):
         for build in builds:
             want = tuple(str(sum(1 for i in items if ref.applicability(i, {
-                'build': build, 'edition': e, 'appxAvailable': build >= 9200, 'resetAvailable': build >= 19041})[0]))
+                'build': build, 'edition': e, 'appxAvailable': build >= 9200, 'resetAvailable': build >= 22000})[0]))
                 for e in ('Core', 'Professional', 'Enterprise'))
             m = re.search(r'^\| %s \| (\d+) \| (\d+) \| (\d+) \|$' % re.escape(label), raw, re.M)
             if not m or m.groups() != want:
@@ -839,6 +842,17 @@ def main():
         for fl in it['flags']:
             if fl not in ENUMS['flags']:
                 err(f'{iid}: unknown flag {fl!r}')
+        if 'textBelow' in it:
+            tb = it['textBelow']
+            texts = set(tb) - {'build'} if isinstance(tb, dict) else set()
+            if not isinstance(tb, dict) or tb.get('build') not in TEXT_BELOW_BUILDS:
+                err(f'{iid}: textBelow needs a build, one of {sorted(TEXT_BELOW_BUILDS)}')
+            elif not texts or texts - set(ref.TEXT_FIELDS):
+                err(f'{iid}: textBelow takes name, description and notes, at least one')
+            elif any(not isinstance(tb[f], str) or not tb[f].strip() or tb[f] == it[f] for f in texts):
+                err(f'{iid}: a text in textBelow must be a text other than the item\'s own')
+            elif (it['os']['min'] or 0) >= tb['build'] or ref.item_text(it, tb['build']) != {f: it[f] for f in ref.TEXT_FIELDS}:
+                err(f'{iid}: textBelow is never shown, or changes the text from build {tb["build"]} on')
         for t in it['attack']:
             if not ATTACK_RE.match(t):
                 err(f'{iid}: bad ATT&CK id {t!r}')
