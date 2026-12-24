@@ -4,7 +4,7 @@
 
 Version 1.14.1 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
-![The Fettle window in its Light theme, not elevated, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report beside the count of 12 selected; the tree's two sections, File cleanup with 3.19 GB and OS cleanup with 7.1 MB, and their categories with what each would free, System cleanup 3.06 GB; on the right the Selection report: 12 items, 3.12 GB to free measured on 4 items, 2 measured only as administrator and 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.05 GB; and at the bottom At least 3.12 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
+![The Fettle window in its Light theme, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report and Run report beside the count of 12 selected; 262 of 501 items apply to this PC; the tree's two sections, File cleanup with 3.75 GB and OS cleanup with 91.2 MB, and their categories with what each would free, System cleanup 3.47 GB; on the right the Selection report: 12 items, 3.56 GB to free measured on 6 items, 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.46 GB; and at the bottom At least 3.56 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
 <sub>Captured on Windows 11; see [About the screenshots](#about-the-screenshots).</sub>
 
@@ -31,6 +31,7 @@ them. [Quick start](#quick-start) does the same by hand and suggests a safe orde
 ## Contents
 
 - [Run it now](#run-it-now)
+- [New in 1.14](#new-in-114)
 - [What it does](#what-it-does)
 - [Why use Fettle](#why-use-fettle)
 - [Screenshots](#screenshots)
@@ -42,8 +43,31 @@ them. [Quick start](#quick-start) does the same by hand and suggests a safe orde
 - [When something goes wrong](#when-something-goes-wrong)
 - [What is in this repository](#what-is-in-this-repository)
 - [Development](#development)
+- [Limits and ideas](#limits-and-ideas)
 - [About the screenshots](#about-the-screenshots)
 - [Third-party rules and licence](#third-party-rules-and-licence)
+
+## New in 1.14
+
+Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2. [CHANGELOG.md](CHANGELOG.md) has the rest, and
+`REFERENCE.md` 9.27 and 9.28 the reason and the source of each change.
+
+- **Harder to lose something by accident.** Upgrade Discarded Files, which can hold your own files, is high risk and
+  out of the Deep cleanup preset. Attachments opened from classic Outlook and your Teams meeting backgrounds are kept.
+  Community rules that delete saved passwords, history or cookies are high risk and say what is lost.
+- **21 new items, none pre-checked.** The Copilot desktop app, and policies for Gemini in Chrome, Firefox's sponsored
+  content and telemetry, web and cloud results in Search, Spotlight, tips, account notifications, the advertising ID,
+  inking and typing data, feedback, and Microsoft News, Weather and Solitaire.
+- **It says when it cannot work.** Started from a terminal inside another packaged app, where Windows keeps registry
+  changes in a private copy, Fettle refuses to run or to undo and says where to start it instead.
+- **It says when Windows is out of support,** by release and edition, for Windows 10 and 11 too.
+- **A safer undo.** Undoing an edit of an app's settings or of the hosts file keeps a copy of what you changed since,
+  and Ctrl+C in the middle of an item keeps the undo of what was already done.
+- **Stricter guardrails.** Every drive root is protected, more registry values that start programs or switch off a
+  protection are refused, and Windows Installer only gets a product code or a package that only administrators can
+  change.
+- **Faster.** The list with the community rules redraws in about an eighth of a second, where it took almost a whole
+  one, and loading the rules takes about a third less time in Windows PowerShell 5.1.
 
 ## What it does
 
@@ -72,7 +96,7 @@ storage, and removing apps, features, services and startup entries. A third sect
 | Debloat: Microsoft apps | 78 | Consumer and promotional, retired, utilities, AI and widgets, Xbox |
 | Debloat: Third-party & OEM | 102 | Sponsored Store apps, Dell, HP, Lenovo, ASUS, Acer, MSI, Samsung and LG apps, trialware |
 | Debloat: Optional features | 28 | Features on Demand, optional features |
-| Debloat: Ads, AI & telemetry | 57 | Suggestions and sponsored apps, Search, AI and widgets, telemetry, browser and Office policies |
+| Debloat: Ads, AI & telemetry | 69 | Suggestions and sponsored apps, Copilot, Recall and other AI features, widgets, web results in Search, telemetry and privacy, and policies for Edge, Chrome, Firefox, Brave and Office |
 
 At start-up Fettle also offers your enabled startup apps (those from the Store too), enabled scheduled tasks outside `\Microsoft\`, and Store
 apps the catalog does not describe.
@@ -80,12 +104,12 @@ apps the catalog does not describe.
 **Community rules.** Settings can download `winapp2.ini`, the community cleaning rules that CCleaner and BleachBit
 can also use, and show them in a third section: 4,068 rules for the caches, logs and history of other apps. They are
 sorted by kind (Web browsers, Applications, Internet, Multimedia, Utilities, Games, Windows), then by app, and a long
-list is split by first letter. Only the rules for apps found on this PC are listed (113 on the test PC); **Show items
+list is split by first letter. Only the rules for apps found on this PC are listed (112 on the test PC); **Show items
 that do not apply here** lists them all. Fettle downloads the file only when you ask, checks that it is whole before
 it replaces the copy it has, and remembers whether you want the rules shown. `-Winapp2 <path>` uses a copy of your
 own instead. The rules run under stricter guardrails than Fettle's own items, and a rule that would also delete
-unsaved work (Office's AutoRecover copies among them), bookmarks or an app's library is marked high risk and "loses
-data", so Fettle names it before the run.
+unsaved work (Office's AutoRecover copies among them), saved passwords, history, cookies, bookmarks or an app's
+library is marked high risk and "loses data", so Fettle names it before the run.
 
 **App history.** Twenty items, all off by default, clear the recent-file and history lists that 7-Zip, WinRAR,
 PuTTY, WinSCP, FileZilla, Everything, MPC-HC, MPC-BE, GIMP, the JetBrains IDEs, Adobe Acrobat, VLC, Notepad++,
@@ -103,14 +127,27 @@ entries written in their own format. Fettle cleared it, and each app still start
 Windows build or edition, when the app it belongs to is not installed, or when there is nothing to clean or every
 value is already set. The window says how many items apply and why the rest are hidden.
 
+How many of the 476 items a Windows version and edition can use, before Fettle looks at what is installed:
+
+| Windows | Home | Pro | Enterprise, Education |
+|---|---:|---:|---:|
+| Windows 11 24H2, 25H2 and 26H2 | 445 | 463 | 472 |
+| Windows 11 23H2 | 446 | 460 | 466 |
+| Windows 10 22H2 | 444 | 454 | 458 |
+| Windows 8.1 | 207 | 207 | 207 |
+| Windows 7 SP1 | 196 | 196 | 196 |
+
+The editions differ because Windows ignores some policies on Home or Pro; Fettle does not offer an item there, since it
+would do nothing. The long-term (LTSC) editions get what Enterprise gets, one item less on IoT Enterprise LTSC 2024.
+
 ## Why use Fettle
 
 - **One file you can read.** No installer, service, driver, updater or account. `Fettle.ps1` is the engine, the
   window, the catalog, the known-issues table and the self-test. Check its SHA-256 and you know exactly what runs.
 - **Official sources.** Each catalog entry links the official pages it is based on: Microsoft's documentation, the
   maker's own pages for the app or device it is about, or MITRE ATT&CK, never forums, blogs or other cleaners. The 29
-  items that no official page documents say so, and what they rest on. Each item rates its own evidence (146
-  verified, 285 community, 24 inference), and `REFERENCE.md` holds the research behind every item.
+  items that no official page documents say so, and what they rest on. Each item rates its own evidence (179
+  verified, 277 community, 20 inference), and `REFERENCE.md` holds the research behind every item.
 - **Dry run first, by design.** `-Analyze`, or the window's **Analyze (dry run)** button, reports what a run would
   delete or change, and how much, without changing anything on the PC (it writes only its own log and report).
   The window measures everything it shows the same way once it opens (or with **Measure space**), so each item and
@@ -130,8 +167,9 @@ value is already set. The window says how many items apply and why the rest are 
   prints its fix.
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
-- **Tested against a reference.** A Python reference implementation and a shared corpus of 761 test cases hold the
-  PowerShell engine to the same answers, and a mutation test plants 262 bugs to prove the checks catch them.
+- **Tested against a reference.** A Python reference implementation and a shared corpus of 894 test cases hold the
+  PowerShell engine to the same answers, a mutation test plants 282 bugs to prove the checks catch them, and every
+  pull request runs items for real, undo included, on Windows Server 2022 and 2025.
 
 ## Screenshots
 
@@ -140,7 +178,7 @@ value is already set. The window says how many items apply and why the rest are 
 Typing in **Filter** expands every match. The details pane shows the item's risk, flags (here `forensic` and
 `irreversible` in red), the ATT&CK technique it overlaps with, what it does, and its sources.
 
-![The Fettle window filtered on "event log": File cleanup, Logs, dumps & diagnostics and Event logs open on two items, and the Clear event logs item selected, marked high risk, admin, irreversible and forensic, mapped to ATT&CK T1070.001](docs/images/window-forensic.png)
+![The Fettle window filtered on "event log": File cleanup, Logs, dumps & diagnostics and Event logs open on two items, and the Clear event logs item selected, marked high risk, needs admin, forensic and irreversible, mapped to ATT&CK T1070.001; its details say each log is exported first and that Windows writes System event 104 for every cleared log](docs/images/window-forensic.png)
 
 ### App history: one group per app
 
@@ -148,7 +186,7 @@ With **Show items that do not apply here** ticked, every item appears, and the o
 with the reason. Each app whose history Fettle clears has its own group under Applications. The VLC item says
 which entries it removes from VLC's settings file and what stays, and that a run skips it while VLC is open.
 
-![The Fettle window with hidden items shown: Applications lists one group per app, from Microsoft Teams to VLC, and the VLC recent media item is selected, with its details on the right](docs/images/window-apps.png)
+![The Fettle window with hidden items shown, 239 of 501 of them: Applications lists one group per app, from Microsoft Teams to VLC, and the VLC recent media item is selected, with its details on the right: what it removes from vlc-qt-interface.ini, what stays, the link to the file, and that it is skipped while VLC runs](docs/images/window-apps.png)
 
 ### Community rules from winapp2.ini
 
@@ -156,7 +194,7 @@ With the community rules shown in Settings, the third section lists the `winapp2
 PC, by kind and then by app. The details pane shows each rule's file rules in plain words and names its source. A
 rule that would also delete unsaved work is high risk and marked `dataloss`, and the run confirmation names it.
 
-![The Fettle window with the Community rules section open below File cleanup and OS cleanup: Web browsers with 23 rules and Applications with 14, open on the Adobe group and the rules for Claude, GIMP, HandBrake, LibreOffice, Microsoft Office, OneDrive, To Do and Notepad++. The Notepad++ backups and unsaved files rule is selected and marked high risk and dataloss, and its details say it also deletes Notepad++ unsaved files and that the run confirmation names it](docs/images/window-winapp2.png)
+![The Fettle window with the Community rules section open below File cleanup and OS cleanup: 112 rules and 5.26 GB, Web browsers with 23 rules and Applications with 14, open on the Adobe group and the rules for Claude, GIMP, HandBrake, LibreOffice, Microsoft Office, OneDrive, To Do and Notepad++, each with its size. The Notepad++ backups and unsaved files rule is selected and marked high risk and dataloss, and its details say it also deletes Notepad++ unsaved files and that the run confirmation names it](docs/images/window-winapp2.png)
 
 ### How much space each part frees, and a report on it
 
@@ -172,7 +210,7 @@ opens the item's details, which lead back to the report. **Selection report** do
 and the panel starts with it. **Copy** puts the report on the clipboard as text that pastes into a spreadsheet, and
 **Save as CSV** writes it to a file.
 
-![The Fettle window after the measure at opening, not elevated: the tree open on File cleanup 3.19 GB, System cleanup 3.06 GB and Temporary files 3.05 GB, with each item's size beside its name, the current user temp folder 3.05 GB, and the items that need an administrator saying so; System cleanup is clicked, and the right panel reports on its 22 items: all apply to this PC, 10 selected, 3.06 GB to free measured on 7 items, 4 measured only as administrator, 11 counted only when they run, the selected ones at least 3.05 GB, and the table starts with the current user temp folder, Store app temporary data and Thumbnail cache](docs/images/window-report.png)
+![The Fettle window after the measure at opening: the tree open on File cleanup 3.75 GB, System cleanup 3.47 GB and Temporary files 3.46 GB, with each item's size beside its name, the current user temp folder 3.46 GB; System cleanup is clicked, and the right panel reports on its 22 items: all apply to this PC, 10 selected, 3.47 GB to free measured on 11 items, 11 counted only when they run, the selected ones at least 3.47 GB, and the table starts with the temp folders of all user profiles, the current user temp folder, the Delivery Optimization cache and the Thumbnail cache](docs/images/window-report.png)
 
 ### A report on what a run did
 
@@ -197,15 +235,15 @@ resolved to the folders that exist. Each is a link that opens it in File Explore
 selected in its folder, and Empty your Recycle Bin opens the Recycle Bin. An item that works on more than 12 places
 lists the first 12 and says so; What it does, further down, gives every path.
 
-![The Fettle window with the current user temp folder item selected: beside its name in the tree, 3.05 GB; in its details, Space: 3.05 GB to free in 3947 files, as last measured, then Locations on this PC with the link C:\Users\ClaudeWin11\AppData\Local\Temp, the last measure, partial with 14 files denied, and how to fix that](docs/images/window-item.png)
+![The Fettle window with the current user temp folder item selected: beside its name in the tree, 3.46 GB; in its details, Space: 3.46 GB to free in 31588 files, as last measured, then Locations on this PC with the link C:\Users\ClaudeWin11\AppData\Local\Temp, the last measure, what it does and its source at Microsoft](docs/images/window-item.png)
 
 ### A dry run
 
 **Analyze (dry run)** walks the selected items and changes nothing. Each item shows what a run would do, here how
-many files and how much space, and the log underneath records every step. This window was not elevated, so the
-items that need an administrator were skipped, and each item that could not read everything names its fix.
+many files and how much space, and the log underneath records every step. This window was elevated, so the items that need an
+administrator are in it too; without elevation they are skipped and say so, and **Restart as administrator** appears.
 
-![The Fettle window after Analyze on the Safe cleanup preset, not elevated: each item shows its size and its result, the current user temp folder 3.05 GB, partial, 3947 files with 14 denied and the fix, the Windows temp folder skipped because it needs elevation, Store app temporary data done, 40 files, 5.9 MB; File cleanup and Temporary files show 3.19 GB and 3.05 GB; the details say Last analyze; the log lists 12 items and 3.12 GB in total and the space by category; and the bottom bar says At least 3.12 GB to free](docs/images/window-analyze.png)
+![The Fettle window after Analyze on the Safe cleanup preset: each item of Temporary files shows its size and its result, the current user temp folder done, 31588 files, 3.46 GB, the Windows temp folder done, 8 files, 454 KB, Store app temporary data done, 17 files, 1.5 MB; the details say Last analyze; the log lists 12 items and 3.56 GB in total and the space by category; the status line names the report; and the bottom bar says At least 3.56 GB to free](docs/images/window-analyze.png)
 
 ### Settings and About
 
@@ -217,8 +255,8 @@ everyday command lines and the licence, and copies it all for a bug report, with
 `%LOCALAPPDATA%` and `%USERPROFILE%`.
 
 <p>
-<img src="docs/images/settings.png" width="44%" alt="The Settings dialog in the Light theme: Safety copies before a run (restore point, registry backup, event log archive, all ticked), Programs and files in use (close running apps, ask programs holding files to close, and delete files in use at the next restart, greyed because the window is not elevated), Files and apps (keep files newer than 24 hours, remove apps for all users and new users, and Measure space when Fettle opens, ticked), Community rules (winapp2.ini) with its box not ticked, not downloaded yet, and Download latest, Appearance (theme Light), and OK and Cancel">
-<img src="docs/images/about.png" width="54%" alt="The About Fettle dialog: the broom logo, version 1.11.0, Copyright 2026 TRUValue Information Security, the MIT licence, links to the project and its issues, and a text box with the catalog, the SHA-256, the folders written with %LOCALAPPDATA%, the settings file and the community rules file, PowerShell and Windows, the theme, the everyday command lines and the licence, with Copy and Close buttons">
+<img src="docs/images/settings.png" width="44%" alt="The Settings dialog in the Light theme: Safety copies before a run (restore point, registry backup, event log archive, all ticked), Programs and files in use (close running apps, ask programs holding files to close, and delete files still in use at the next restart, none ticked), Files and apps (keep files newer than 24 hours, remove apps for all users and new users, and Measure space when Fettle opens, ticked), Community rules (winapp2.ini) with its box not ticked, not downloaded yet, and Download latest, Appearance (theme Light), and OK and Cancel">
+<img src="docs/images/about.png" width="54%" alt="The About Fettle dialog: the broom logo, version 1.14.1, Copyright 2026 TRUValue Information Security, the MIT licence, links to the project and its issues, and a text box with the catalog, the SHA-256, the folders written with %LOCALAPPDATA%, the settings file and the community rules file, PowerShell and Windows, the theme, the everyday command lines and the licence, with Copy and Close buttons">
 </p>
 
 ### Themes
@@ -235,10 +273,11 @@ text meets the WCAG 2.2 contrast of 4.5 to 1, and icons, outlines and the focus 
 
 `-Doctor` changes nothing on the PC; it only creates its run folder when that is missing, and deletes the test file and
 the test registry key it makes. It checks the conditions behind Fettle's known problems and prints a fix for each
-warning or failure. Here it runs without elevation, so it says how to run it as administrator, and it finds little
-free space on C:, so it says how to free some.
+warning or failure. Here it was started from a terminal inside another packaged app, so it says that changes made from
+there would not reach Windows, and where to start Fettle instead. It also found no restore point, and says how to turn
+System Protection on.
 
-![Windows PowerShell running Fettle.ps1 -Doctor: the catalog loads 455 items, Fettle's version and SHA-256, the Windows build, then a list of checks, all OK except two warnings, each with its fix: not running as administrator, and C: is 8% free](docs/images/doctor.png)
+![Windows PowerShell running Fettle.ps1 -Doctor: the catalog loads 476 items, Fettle's version and SHA-256, the Windows build, then a list of checks. One failed: changes made from here would not reach Windows, because Fettle was started from inside a packaged app; one is a warning: no restore points exist. Each has its fix](docs/images/doctor.png)
 
 ### What the catalog covers
 
@@ -272,10 +311,10 @@ free space on C:, so it says how to free some.
 
 ### The development checks
 
-The four checks in `dev/` run without PowerShell. The image is their real output for 1.11.0, in Git Bash on the
-Windows test PC; the table under [Development](#development) says what each one checks and has the results for 1.14.1.
+The four checks in `dev/` run without PowerShell. The image is their real output for 1.14.1, in Git Bash on the
+Windows test PC; the table under [Development](#development) says what each one checks.
 
-![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 264 of 265 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
+![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 894 of 894 reference cases passing; ps_static_check 0 errors; ps_audit 84 review notes and no errors; mutation_lint 282 of 282 planted bugs caught](docs/images/dev-checks.png)
 
 ## Quick start
 
@@ -477,7 +516,8 @@ the downloaded rules in `...\Fettle\winapp2.ini`.
   `Fettle.ps1`; anything else is refused, also from a catalog you load yourself.
 - **Undo journal.** Registry values and keys, service start types, scheduled tasks, the hosts file, the page file
   setting, Local Group Policy and a few more are journaled per run; `-Restore` replays them in reverse. An elevated
-  run also keeps a protected copy of its journal that only administrators can change. **Deleted files, removed apps,
+  run also keeps a protected copy of its journal that only administrators can change. Undoing an edit of an app's settings
+  file or of the hosts file first keeps a copy of the file as it is now, so nothing you changed since is lost. **Deleted files, removed apps,
   app resets and a few repairs (the firewall, TCP/IP, Winsock and power plan resets among them) cannot be undone;** the
   question before a run names those you selected. A restore point is made first when a run changes settings or apps, unless one
   is under 24 hours old.
@@ -549,7 +589,7 @@ python3 -I dev/mutation_lint.py
 
 | Tool | What it does | Result for 1.14.1 |
 |---|---|---|
-| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 894/894 corpus cases pass |
+| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, the numbers in this README against the catalog, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 894/894 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 84 review notes on possible output leaks |
 | `mutation_lint.py` | Plants 282 bugs, each in a copy of its own, and checks that the right check catches each (two to three minutes) | 282/282 caught |
@@ -578,20 +618,36 @@ python3 -I dev/package.py
 gh release create v<version> dist/Fettle-<version>.zip dist/Fettle-<version>.zip.sha256 dist/Fettle.ps1 dist/SHA256SUMS --target main --title "Fettle <version>" --notes-file dist/release-notes-<version>.md
 ```
 
+## Limits and ideas
+
+What is known to be missing or untested, so you can judge it, or help:
+
+- **Tested on:** Windows 11 26H2, and Windows Server 2022 and 2025 for real runs with undo. On Windows 10 22H2 the
+  self-test and a dry run of every item last ran for 1.13.1; Windows 7 SP1 and 8.1 were only read against the
+  documentation. Reports from those are the most useful of all.
+- **Not tried:** display scaling other than 100%, a second monitor, the Windows contrast themes and the speech of a
+  screen reader with 1.14.1.
+- **No item yet** for the history the redesigned Windows Search keeps, because the test PC does not have it, nor for
+  the policy on image and text generation by apps in 26H2, because Microsoft has no page on it yet.
+- **Widgets on Windows 11:** a driver of Windows lists the values behind Widgets and News and interests, so Windows
+  may refuse those two items; this was not tried. Fettle would say so, with the fix.
+
+An idea, a missing app or a wrong claim is welcome as an [issue](https://github.com/Truvis/AIP-Fettle/issues). An item
+needs an official page that documents it, or a clear note on what it rests on. For a bug, attach what `-BugReport`
+makes, after you have read it.
+
 ## About the screenshots
 
-The image of a run's report is of 1.13.0, from the end-to-end test on a hosted Windows Server 2025 machine. The other
-window images are captures of Fettle on the Windows 11 test PC (Enterprise, build 26300), in Windows
-PowerShell 5.1 without elevation, at 100% display scaling, in the Light theme (`-Theme Light`) except the theme
-gallery, whose nine views were switched in Settings. The opening, report, item, dry-run, Settings and About images
-are of 1.11.0. The filter, app history, Community rules and theme images are of 1.10.1, from before items showed
-their sizes and the right panel its reports. Each is Fettle's own window only. Its run folders were sent outside
-the user profile with `-LogRoot`, which is the path in the log of the 1.11.0 window images; the About image was
-taken without it, so it shows the default folder. The Community rules image was taken with the rules downloaded
-from Settings and shown, the Settings image before any were downloaded, and the others with them hidden. The
-counts, sizes, paths and installed apps are that PC's. The `-Doctor` and development-check images are the real
-console output of the same PC, drawn as images with the colours the console prints. The catalog chart counts the
-embedded catalog.
+The image of a run's report is of 1.13.0, from the end-to-end test on a hosted Windows Server 2025 machine; that view
+has not changed since. All others are of 1.14.1 on the Windows 11 test PC (Enterprise, build 26300), in Windows
+PowerShell 5.1, elevated, at 100% display scaling, in the Light theme (`-Theme Light`) except the theme gallery, whose
+nine views were started with `-Theme <name>`. Each is Fettle's own window only. Its run folders were sent outside the
+user profile with `-LogRoot`, which is the path in the log; the About image was taken without it, so it shows the
+default folder. The Community rules image was taken with `-Winapp2` and version 261121 of the rules, the others with
+the rules hidden. The counts, sizes, paths and installed apps are that PC's; the total of items differs by a few
+between images because the startup apps and tasks Fettle finds there changed in between. The `-Doctor` and
+development-check images are the real console output of the same PC, drawn as images with the colours the console
+prints. The catalog chart counts the embedded catalog.
 
 ## Third-party rules and licence
 
