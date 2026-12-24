@@ -415,10 +415,12 @@ def main():
         errors.append('F1: without SafeFs, an elevated Invoke-FettleFilesInRoot must skip roots that others can write to')
     rj = fn_body('Restore-FettleJournal')
     for need, why in (('Test-FettleJournalEntry', 'check every entry'), ('Read-FettleVerifiedBytes', 'check backups against their SHA-256'),
-                      ('Get-FettleAnchoredJournal', 'replay only the protected journal when elevated'),
+                      ('Get-FettleRestoreJournal', 'find the journal in one place'),
                       ('Test-FettleRegExportHeaders', 'check what a .reg backup writes'), ('Resolve-FettleRunFile', 'keep backups inside the run folder')):
         if need not in rj:
             errors.append(f'F2: Restore-FettleJournal must call {need} ({why})')
+    if 'Get-FettleAnchoredJournal' not in fn_body('Get-FettleRestoreJournal'):
+        errors.append('F2: Get-FettleRestoreJournal must call Get-FettleAnchoredJournal (replay only the protected journal when elevated)')
     if re.search(r'(?i)(?<![\w-])Copy-Item(?![\w-])', rj):
         errors.append('F2: Restore-FettleJournal must not copy backups with Copy-Item; write checked bytes instead')
     ic = fn_body('Invoke-FettleCommand')

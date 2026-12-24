@@ -45,8 +45,8 @@ ENUMS = {
 MICROSOFT_SOURCE_HOSTS = {'devblogs.microsoft.com', 'learn.microsoft.com', 'msrc.microsoft.com', 'support.microsoft.com',
                           'techcommunity.microsoft.com', 'www.microsoft.com'}
 MAKER_SOURCE_HOSTS = {
-    'blog.chromium.org', 'chromeenterprise.google', 'docs.gimp.org', 'docs.npmjs.com', 'download.lenovo.com',
-    'ftp.hp.com', 'handbrake.fr', 'help.dropbox.com', 'help.libreoffice.org', 'help.opera.com', 'help.vivaldi.com',
+    'blog.chromium.org', 'chromeenterprise.google', 'chromium.googlesource.com', 'docs.gimp.org', 'docs.npmjs.com', 'download.lenovo.com',
+    'firefox-admin-docs.mozilla.org', 'ftp.hp.com', 'handbrake.fr', 'help.dropbox.com', 'help.libreoffice.org', 'help.opera.com', 'help.vivaldi.com',
     'manual.audacityteam.org', 'news.samsung.com', 'npp-user-manual.org', 'pip.pypa.io', 'pkg.go.dev',
     'support.audacityteam.org', 'support.brave.app', 'support.google.com', 'support.hp.com', 'support.lenovo.com',
     'support.mozilla.org', 'support.norton.com', 'support.wildtangent.com', 'the.earth.li', 'us.msi.com',
@@ -93,7 +93,7 @@ SYSTEM_TOOLS = {'certutil.exe', 'dism.exe', 'netsh.exe', 'nbtstat.exe', 'netcfg.
 # adds each (so a rename there fails the lint).
 WINAPP2_CATEGORIES = ('winapp2: Web browsers', 'winapp2: Applications', 'winapp2: Internet', 'winapp2: Multimedia',
                       'winapp2: Utilities', 'winapp2: Games', 'winapp2: Windows', 'winapp2: Other')
-RUNTIME_CATEGORIES = {'Startup apps': "foreach ($c in @('Startup apps'))",
+RUNTIME_CATEGORIES = {'Startup apps': "$Catalog.Categories.Add('Startup apps')",
                       **{c: "$script:Winapp2Categories = @(" + ', '.join(f"'{x}'" for x in WINAPP2_CATEGORIES) + ")"
                          for c in WINAPP2_CATEGORIES}}
 # Mirror of $script:FettleSystemValueAllow: the only values allowed under a RegDeny root (with allowSystemKey).
@@ -321,6 +321,10 @@ def check_action(item, a, ctx):
             re.compile(a.get('match', ''))
         except re.error as e:
             err(f'{iid}: bad win32 regex: {e}')
+        try:
+            re.compile(a.get('publisher', ''))
+        except re.error as e:
+            err(f'{iid}: bad win32 publisher regex: {e}')
     elif t == 'cleanmgr':
         if not a.get('handler'):
             err(f'{iid}: cleanmgr without handler')

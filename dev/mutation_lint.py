@@ -738,6 +738,19 @@ def lm_word_no_boundary():
     return 'redaction_rules', mutant
 
 
+def lm_underscore_joins_words():
+    orig = ref.redaction_rules
+
+    def mutant(facts):
+        saved = (ref.WORD_START, ref.WORD_END)
+        ref.WORD_START, ref.WORD_END = r'(?<![\w-])', r'(?![\w-])'
+        try:
+            return orig(facts)
+        finally:
+            ref.WORD_START, ref.WORD_END = saved
+    return 'redaction_rules', mutant
+
+
 def lm_path_no_boundary():
     return _with_const('PATH_END', '', 'redaction_rules')
 
@@ -1027,8 +1040,13 @@ def lm_deny_write_blocks_deletes():
 
 
 def lm_deny_weaken_allows_delete():
-    table = [(i, k, s, n, 'zero' if m == 'weaken' else m) for i, k, s, n, m in ref.REG_VALUE_DENY]
-    return _with_const('REG_VALUE_DENY', table, 'reg_value_denied')
+    """No row counts a delete as turning the protection off."""
+    orig = ref.reg_value_denied
+
+    def mutant(full, name, kind, value):
+        got = orig(full, name, kind, value)
+        return None if (kind or '').lower() == 'delete' and got in ('powershell-logging', 'cmdline-audit', 'asr-off') else got
+    return 'reg_value_denied', mutant
 
 
 def lm_deny_zero_only_int():
@@ -1057,6 +1075,28 @@ def lm_deny_weaken_zero_only():
 def _without_rule(rid):
     """reg_value_denied() without the rows of one rule."""
     return _with_const('REG_VALUE_DENY', [r for r in ref.REG_VALUE_DENY if r[0] != rid], 'reg_value_denied')
+
+
+def lm_guard_only_listed_drives():
+    """check_root() as before 1.14.0: only the fixed drives the guard lists are protected."""
+    orig = ref.check_root
+
+    def mutant(ctx, root, *args, **kw):
+        got = orig(ctx, root, *args, **kw)
+        r = ref.norm(root)
+        listed = [ref.norm(d).lower() for d in ctx.fixed_drives]
+        return None if got and r and len(r) == 3 and r.lower() not in listed else got
+    return 'check_root', mutant
+
+
+def lm_multisession_not_enterprise():
+    orig = ref.applicability
+
+    def mutant(item, ctx):
+        if ctx['edition'] == 'ServerRdsh' and item.get('editions'):
+            return (False, 'edition', 'not for Enterprise multi-session')
+        return orig(item, ctx)
+    return 'applicability', mutant
 
 
 def lm_deny_no_certificates():
@@ -1106,7 +1146,7 @@ def _case_sensitive(full, name, kind, value):
         if names is not None and not any(ref.fnmatchcase(name or '', n) for n in names):
             continue
         if (mode == 'all' or (mode == 'write' and not delete) or (mode == 'nonzero' and not delete and not zero)
-                or (mode == 'zero' and zero) or (mode == 'weaken' and (delete or zero))):
+                or (mode == 'off' and (delete or zero)) or (mode == 'weaken' and (delete or zero))):
             return rid
     return None
 
@@ -1485,6 +1525,7 @@ LOGIC_MUTANTS = [
     (lm_email_after_literals, 'email-before-domain'),
     (lm_users_rule_keeps_nothing, 'public-default-kept'),
     (lm_word_no_boundary, 'computer-boundary'),
+    (lm_underscore_joins_words, 'account-after-underscore'),
     (lm_path_no_boundary, 'path-boundary'),
     (lm_no_min_length, 'short-and-empty-needles-ignored'),
     (lm_json_reencodes_everything, 'json-unchanged-verbatim'),
@@ -1525,9 +1566,12 @@ LOGIC_MUTANTS = [
     (lm_deny_hkcr_unmapped, 'deny:classes-hkcr'),
     (lm_deny_write_blocks_deletes, 'deny:run-delete'),
     (lm_deny_weaken_allows_delete, 'deny:sbl-delete'),
+    (lm_deny_weaken_allows_delete, 'deny:asr-delete'),
     (lm_deny_zero_only_int, 'deny:asr-double-zero'),
     (lm_deny_weaken_zero_only, 'deny:scriptblock-two'),
     (lm_deny_no_certificates, 'deny:root-certificate'),
+    (lm_guard_only_listed_drives, 'path:unlisted-drive-root'),
+    (lm_multisession_not_enterprise, 'edition-multisession'),
     (lm_deny_no_journal, 'deny:undo-journal-hash'),
     (lm_system_path_switch_enough, 'path:system-path-drivers'),
     (lm_hku_sid_counts_as_a_level, 'reg:HKU\\S-1-5-21-1111111111-2222222222-3333333333-1001\\Environment'),
@@ -1666,7 +1710,7 @@ STATIC_MUTANTS = [
      'Clear-DnsClientCache called from invoke-fettlehandler_hostsreset'),
     ('Windows 8 host let through', lambda t: _sub_once(t, 'if ($hostBuild -eq 9200)', 'if ($hostBuild -eq 9201)'),
      'host floor check'),
-    ('stale item count in the help', lambda t: _sub_once(t, '455 items in 14 categories', '441 items in 13 categories'),
+    ('stale item count in the help', lambda t: _sub_once(t, '464 items in 14 categories', '441 items in 13 categories'),
      'help says 441 items in 13 categories'),
     ('-in operator PowerShell 2.0 cannot parse', lambda t: _sub_once(t, "Where-Object { @('failed', 'partial') -contains $_.status }", "Where-Object { $_.status -in @('failed', 'partial') }"),
      '-in/-notin need PowerShell 3.0'),
@@ -1683,7 +1727,7 @@ STATIC_MUTANTS = [
     ('a mode left out of the exclusivity check', lambda t: _sub_once(t, ", $RunReport.IsPresent, $About.IsPresent)", ", $RunReport.IsPresent)"),
      '-About is missing from $modes'),
     # 1.4 review findings: each rule must notice its fix being undone
-    ('files engine deletes by path again', lambda t: _sub_once(t, '[Fettle.SafeFs]::Delete($full, $rootFinal, $false, $false)', '[Fettle.SafeFs]::Delete($full, $null, $false, $false)'),
+    ('files engine deletes by path again', lambda t: _sub_once(t, '[Fettle.SafeFs]::Delete($full, $rootFinal, $false, $false, $keepAfter)', '[Fettle.SafeFs]::Delete($full, $null, $false, $false, $keepAfter)'),
      'F1: Invoke-FettleFilesInRoot must delete files through'),
     ('undo replays entries unchecked', lambda t: _sub_once(t, '$why = Test-FettleJournalEntry $e $Ctx.WinDir $requireHash', '$why = $null'),
      'F2: Restore-FettleJournal must call Test-FettleJournalEntry'),
@@ -1729,7 +1773,7 @@ STATIC_MUTANTS = [
      "L1: Close-FettleLockHolders must stop when it cannot list Fettle's own processes"),
     ('console programs closable', lambda t: _sub_once(t, "if ($type -ne 1 -and $type -ne 2) { return 'unknown-type' }", "if ($type -ne 1 -and $type -ne 2 -and $type -ne 0) { return 'unknown-type' }"),
      'L1: Get-FettleHolderVerdict may clear only'),
-    ('shutdown started outside its function', lambda t: _sub_once(t, '    $Stats.LockedFiles = $left\r\n    if ($freed -gt 0) {', '    $Stats.LockedFiles = $left\r\n    $null = [Fettle.Locks]::BeginShutdown(0)\r\n    if ($freed -gt 0) {'),
+    ('shutdown started outside its function', lambda t: _sub_once(t, '    $Stats.LockedFiles = $left\r\n    # Also when', '    $Stats.LockedFiles = $left\r\n    $null = [Fettle.Locks]::BeginShutdown(0)\r\n    # Also when'),
      'L1: [Fettle.Locks]::BeginShutdown is called from invoke-fettlelockedretry'),
     ('queued before the path check', lambda t: _sub_once(t, 'if (fin == null || !string.Equals(fin, want, StringComparison.OrdinalIgnoreCase)) { return Redirected; }', ''),
      'L2: SafeFs.QueueDeleteAtRestart must check the final path'),
@@ -1737,7 +1781,7 @@ STATIC_MUTANTS = [
      'L2: Add-FettleRestartDeletes must refuse without elevation'),
     ('queued where others can write', lambda t: _sub_once(t, 'if (Test-FettleUserWritablePath $Ctx ([string]$f.Path) $cache) { $writable++; $left.Add($f); continue }', ''),
      'L2: Add-FettleRestartDeletes must refuse without elevation'),
-    ('restart delete queued elsewhere', lambda t: _sub_once(t, '    $Stats.LockedFiles = $left\r\n    if ($freed -gt 0) {', '    $Stats.LockedFiles = $left\r\n    $null = [Fettle.SafeFs]::QueueDeleteAtRestart([string]$f.Path)\r\n    if ($freed -gt 0) {'),
+    ('restart delete queued elsewhere', lambda t: _sub_once(t, '    $Stats.LockedFiles = $left\r\n    # Also when', '    $Stats.LockedFiles = $left\r\n    $null = [Fettle.SafeFs]::QueueDeleteAtRestart([string]$f.Path)\r\n    # Also when'),
      'L1: [Fettle.SafeFs]::QueueDeleteAtRestart is called from invoke-fettlelockedretry'),
     ('programs reopened from an elevated run', lambda t: _sub_once(t, '$restart = -not $Ctx.IsAdmin', '$restart = $true'),
      'L3: Complete-FettleLockSession must not reopen programs'),

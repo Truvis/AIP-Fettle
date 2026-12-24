@@ -88,7 +88,7 @@ if ($Part -eq 'modes') {
     $r = Invoke-Fettle @('-List', '-MaxRisk', 'low'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'sys\.temp\.user') '-List'
     $r = Invoke-Fettle @('-List', '-All', '-Category', 'Debloat*'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'n/a: ') '-List -All gives the reasons'
     $csvPath = Join-Path $Out 'catalog.csv'
-    $r = Invoke-Fettle @('-ExportCatalog', $csvPath); Assert-E2e ($r.Code -eq 0 -and @(Import-Csv -LiteralPath $csvPath).Count -ge 455) '-ExportCatalog writes every item'
+    $r = Invoke-Fettle @('-ExportCatalog', $csvPath); Assert-E2e ($r.Code -eq 0 -and @(Import-Csv -LiteralPath $csvPath).Count -ge 464) '-ExportCatalog writes every item'
     foreach ($bad in @(@('-Run', '-Analyze'), @('-RunReport', '-BugReport'), @('-List', '-RunFolder', 'C:\x'), @('-Analyze', '-Exclude', 'no.such.item'), @('-Analyze', '-Include', 'no.such.item'), @('-Restore', 'C:\no\such\run'), @('-Analyze', '-CatalogPath', 'C:\no\such.json'))) {
         $r = Invoke-Fettle ($bad + $(if (@('-Run', '-RunReport') -notcontains $bad[0]) { @('-LogRoot', $runs) })); Assert-E2e ($r.Code -eq 2) "a wrong command line exits 2: $($bad -join ' ')"
     }
@@ -691,7 +691,7 @@ if (@('window', 'controls') -contains $Part) {
         $null = Wait-For { $analyze.Current.IsEnabled } 60 'the analysis stops'
         $t2 = $sw.Elapsed.TotalSeconds
         Assert-E2e (($t2 - $t1) -lt 10) ('Cancel answers: pressed after {0:N1} s, stopped {1:N1} s later' -f $t1, ($t2 - $t1))
-        $rep = Read-Report (Get-NewestRun 'analyze'); Assert-E2e ($rep.cancelled -and @($rep.items | Where-Object { $_.status -eq 'cancelled' }).Count -gt 0) "Cancel stops the analysis, and the report says so ($(& $text 'TxtStatus'))"
+        $rep = Read-Report (Get-NewestRun 'analyze'); Assert-E2e ($rep.cancelled -and (& $text 'TxtStatus') -match '^Analyze stopped by Cancel' -and @($rep.items | Where-Object { $_.status -eq 'cancelled' }).Count -gt 0) "Cancel stops the analysis, and the report says so ($(& $text 'TxtStatus'))"
 
         # Settings: a theme, an option, and the community rules, downloaded
         $items = [int]([regex]::Match((& $text 'TxtHeaderSub'), '(\d+) items').Groups[1].Value)
@@ -718,9 +718,23 @@ if (@('window', 'controls') -contains $Part) {
         Push-Button (Find-Id $main 'BtnOpenRuns')
         Push-Button (Find-Id $main 'BtnAbout'); $null = Wait-For { Find-Id $main 'BtnAboutCopy' } 20 'About opens'
         Push-Button (Find-Id $main 'BtnAboutCopy'); Assert-E2e ([bool](Wait-For { (& $text 'TxtAboutHint') -match '^Copied' } 10 'About answers')) 'About copies its text'
-        Push-Button (Find-Id $main 'BtnAboutClose')
+        # Told to close with About open, both go; before 1.14.0 Fettle stayed behind without a window.
         [void][E2e.Native]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-        Assert-E2e ($p.WaitForExit(30000)) 'the window closes'
+        Assert-E2e ($p.WaitForExit(30000)) 'the window closes, and an open dialog with it'
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
+        # Closing the window at the second question of a run is no answer to it. Windows reports it as No, which used to
+        # start the run without its forensic items.
+        $before = Get-NewestRun 'run'
+        $p = Start-Process -FilePath $ps51 -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogRoot "{1}" -Include sys.temp.user,exp.runmru' -f $fettle, $runs) -PassThru -RedirectStandardOutput $log
+        $main = Wait-For { @(Get-Windows | Where-Object { Find-Id $_ 'BtnRunReport' })[0] } 90 'the window opens again'
+        if ($main) {
+            $null = Wait-For { (& $idle) -and (& $text 'TxtStatus') -match 'Measure space finished' } 240 'the second window is ready'
+            Push-Button (Find-Id $main 'BtnRun'); Send-Command (Wait-Box 'Run 2 item') 1
+            if (Wait-Box 'forensic artifacts') { [void][E2e.Native]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+            Assert-E2e ($p.WaitForExit(30000)) 'the window closes at a question of a run'
+            Assert-E2e ((Get-NewestRun 'run') -eq $before -and [IO.File]::Exists((Join-Path ([IO.Path]::GetTempPath()) 'fettle-e2e\window.tmp')) -and (Get-Value $mru 'a') -eq 'notepad\1') 'and nothing runs'
+        }
     }
     elseif ($main) {
         $idle = { (Find-Id $main 'BtnAnalyze').Current.IsEnabled }

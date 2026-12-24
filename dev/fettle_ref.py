@@ -198,7 +198,7 @@ def check_root(ctx, root, recurse, patterns, origin='catalog', allow_protected_r
             return 'system-path'
     # 2. protected roots and their ancestors
     protected = [p for p in ctx.protected_roots()]
-    hit = any(_key(r) == _key(p) for p in protected) or ctx.is_user_root(r) \
+    hit = len(r) == 3 or any(_key(r) == _key(p) for p in protected) or ctx.is_user_root(r) \
         or any(is_strict_ancestor(r, p) for p in protected)
     if hit:
         # a deny zone that the action was explicitly allowed into is still a protected root
@@ -270,7 +270,9 @@ REG_PROTECTED = (
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion', 'HKLM\\SOFTWARE\\Classes', 'HKCU\\Software\\Classes',
     'HKLM\\SOFTWARE\\Policies', 'HKCU\\Software\\Policies', 'HKLM\\SOFTWARE\\WOW6432Node', 'HKU\\.DEFAULT\\Software',
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer',
-    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer')
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer',
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce')
 HIVES = {'HKEY_CURRENT_USER': 'HKCU', 'HKEY_LOCAL_MACHINE': 'HKLM', 'HKEY_USERS': 'HKU', 'HKEY_CLASSES_ROOT': 'HKCR',
          'HKCU': 'HKCU', 'HKLM': 'HKLM', 'HKU': 'HKU', 'HKCR': 'HKCR'}
 
@@ -322,7 +324,7 @@ def check_regkey(path):
         return 'registry-too-shallow'
     for _rid, key, subtree, _names, mode in REG_VALUE_DENY:
         rk = key.lower()
-        if mode in ('all', 'weaken') and (k == rk or rk.startswith(k + '\\') or (subtree and k.startswith(rk + '\\'))):
+        if mode in ('all', 'weaken', 'off') and (k == rk or rk.startswith(k + '\\') or (subtree and k.startswith(rk + '\\'))):
             return 'registry-value-denied'
     return None
 
@@ -364,6 +366,7 @@ EDITION_NAMES = {
     'professional': 'Pro', 'professionaln': 'Pro N', 'professionaleducation': 'Pro Education', 'professionalworkstation': 'Pro for Workstations',
     'enterprise': 'Enterprise', 'enterprisen': 'Enterprise N', 'enterprises': 'Enterprise LTSC',
     'education': 'Education', 'educationn': 'Education N', 'iotenterprise': 'IoT Enterprise', 'iotenterprises': 'IoT Enterprise LTSC',
+    'serverrdsh': 'Enterprise multi-session',
     'starter': 'Starter', 'homebasic': 'Home Basic', 'homepremium': 'Home Premium', 'homepremiumn': 'Home Premium N',
     'ultimate': 'Ultimate', 'ultimaten': 'Ultimate N', 'professionalwmc': 'Pro with Media Center', 'coreconnected': 'Windows 8.1 with Bing',
 }
@@ -372,6 +375,7 @@ BUILD_NAMES = {
     15063: 'Windows 10 1703', 16299: 'Windows 10 1709', 17134: 'Windows 10 1803', 17763: 'Windows 10 1809', 18362: 'Windows 10 1903', 19041: 'Windows 10 2004',
     19042: 'Windows 10 20H2', 19044: 'Windows 10 21H2', 19045: 'Windows 10 22H2', 22000: 'Windows 11 21H2', 22621: 'Windows 11 22H2',
     22631: 'Windows 11 23H2', 26100: 'Windows 11 24H2', 26200: 'Windows 11 25H2',
+    26300: 'Windows 11 26H2', 28000: 'Windows 11 26H1',
 }
 
 
@@ -428,7 +432,9 @@ def applicability(item, ctx):
         why, code = f"only up to {format_build(os_['max'])}", 'os'
     if not why and item.get('editions'):
         # PowerShell -like "$e*": case-insensitive prefix match
-        if not any(ctx['edition'].lower().startswith(e.lower()) for e in item['editions']):
+        # Enterprise multi-session is Enterprise under a server's EditionID.
+        have = 'enterprise' if ctx['edition'].lower() == 'serverrdsh' else ctx['edition'].lower()
+        if not any(have.startswith(e.lower()) for e in item['editions']):
             need = ', '.join(edition_name(e) for e in item['editions'])
             why, code = f"not for {edition_name(ctx['edition'])} edition (needs {need})", 'edition'
     rng = item.get('osVersionRange')
@@ -736,8 +742,9 @@ def fix_hint(issues, text, exit_code=None, tool=None, counters=None):
 
 EMAIL_PATTERN = r'[\w.%+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}'
 PATH_END = r'''(?=[\\/:*?"<>|\s'),;\]]|\.(?![\w-])|$)'''
-WORD_START = r'(?<![\w-])'
-WORD_END = r'(?![\w-])'
+# A whole word, where an underscore ends one: programs name their tasks Tool_<account>.
+WORD_START = r'(?<![^\W_]|-)'
+WORD_END = r'(?![^\W_]|-)'
 SID_PATTERNS = [r'(?<=S-1-5-21-)\d+-\d+-\d+', r'(?<=S-1-12-1-)\d+-\d+-\d+-\d+']
 USERS_KEEP = r'''(?!(?:Public|Default|Default User|All Users)(?:[\\/"'\s]|$))'''
 USER_NAME = r'''[^\\/:*?"<>|\s),;\]]+'''
@@ -1165,7 +1172,7 @@ def reg_export_problem(text, key):
 # --- 1.4: registry values no catalog item may write (mirror of $script:FettleRegValueDeny) ---------------
 # (rule, key below the hive with WOW6432Node removed, subtree, value names or None for all, mode)
 # Modes: all = any write or delete; write = any write, deletes allowed; nonzero = writing anything but 0;
-# zero = writing 0; weaken = writing 0 or deleting.
+# off = writing 0 or deleting; weaken = writing anything but the DWord 1, or deleting.
 REG_VALUE_DENY = [
     ('ifeo', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options', True, None, 'all'),
     ('silent-process-exit', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SilentProcessExit', True, None, 'all'),
@@ -1207,15 +1214,24 @@ REG_VALUE_DENY = [
     ('wer-debugger', 'SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\Hangs', True, None, 'write'),
     ('uac', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', False,
      ['EnableLUA', 'ConsentPromptBehaviorAdmin', 'ConsentPromptBehaviorUser', 'PromptOnSecureDesktop', 'FilterAdministratorToken',
-      'LocalAccountTokenFilterPolicy', 'EnableInstallerDetection', 'EnableSecureUIAPaths', 'EnableVirtualization'], 'write'),
+      'LocalAccountTokenFilterPolicy', 'EnableInstallerDetection', 'EnableSecureUIAPaths', 'EnableVirtualization',
+      'TypeOfAdminApprovalMode'], 'write'),
+    ('user-shell', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', False, ['Shell'], 'write'),
+    ('screen-saver', 'Control Panel\\Desktop', False, ['SCRNSAVE.EXE'], 'write'),
+    ('office-test', 'SOFTWARE\\Microsoft\\Office test\\Special\\Perf', True, None, 'write'),
     ('defender-disable', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender', True, ['Disable*'], 'nonzero'),
     ('defender-exclusions', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Exclusions', True, None, 'write'),
-    ('asr-off', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules', False, None, 'zero'),
+    ('asr-off', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules', False, None, 'off'),
+    ('asr-off', 'SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR', False,
+     ['ExploitGuard_ASR_Rules'], 'off'),
     ('defender-settings', 'SOFTWARE\\Microsoft\\Windows Defender', True, None, 'all'),
     ('always-install-elevated', 'SOFTWARE\\Policies\\Microsoft\\Windows\\Installer', False, ['AlwaysInstallElevated'], 'nonzero'),
     ('powershell-logging', 'SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging', False, ['EnableScriptBlockLogging'], 'weaken'),
     ('powershell-logging', 'SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging', False, ['EnableModuleLogging'], 'weaken'),
     ('powershell-logging', 'SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\Transcription', False, ['EnableTranscripting'], 'weaken'),
+    ('powershell-logging', 'SOFTWARE\\Policies\\Microsoft\\PowerShellCore\\ScriptBlockLogging', False, ['EnableScriptBlockLogging'], 'weaken'),
+    ('powershell-logging', 'SOFTWARE\\Policies\\Microsoft\\PowerShellCore\\ModuleLogging', False, ['EnableModuleLogging'], 'weaken'),
+    ('powershell-logging', 'SOFTWARE\\Policies\\Microsoft\\PowerShellCore\\Transcription', False, ['EnableTranscripting'], 'weaken'),
     ('cmdline-audit', 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit', False,
      ['ProcessCreationIncludeCmdLine_Enabled'], 'weaken'),
 ]
@@ -1289,7 +1305,7 @@ def reg_value_denied(full, name, kind, value):
         if names is not None and not any(fnmatchcase((name or '').lower(), n.lower()) for n in names):
             continue
         if (mode == 'all' or (mode == 'write' and not delete) or (mode == 'nonzero' and not delete and not zero)
-                or (mode == 'zero' and zero) or (mode == 'weaken' and not one)):
+                or (mode == 'off' and (delete or zero)) or (mode == 'weaken' and not one)):
             return rid
     return None
 
