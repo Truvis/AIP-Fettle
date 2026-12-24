@@ -5,7 +5,7 @@ A short summary of each version. REFERENCE.md section 9 has the full account of 
 ## 1.14.0
 
 A review of the whole script on Windows 11 26H2, with the catalog held against what Microsoft, Google and Mozilla
-document today. Nine items are new, none of them pre-checked. (REFERENCE.md 9.26)
+document today. Nine items are new, none of them pre-checked. (REFERENCE.md 9.27)
 
 **Items that did harm or were wrong.** "Microsoft 365 Copilot (Office hub)" was pre-checked; from version 150 on that
 package belongs to the Copilot desktop app, and removing it hid Copilot and left it installed. Fettle removes older
@@ -33,6 +33,13 @@ so were Firefox profiles that profiles.ini no longer names.
 **The window.** Re-check this PC finds new startup apps, tasks and apps. Text on a selected row is readable in the contrast
 theme, reports open at the top, errors in Settings stay in view, and an unexpected error is shown and does not close the
 window. After Cancel the status says how far the run came.
+
+## 1.13.4
+
+"Rebuild font cache" failed now and then, with "stop failed", when Windows started the font cache service again right
+after Fettle stopped it. Nothing was damaged, and running it again worked. Fettle now stops such a service again, up to
+five times, before it gives up, and then says why. The same goes for the other items that stop a service, and for "Reset
+Windows Update components" and its undo. (REFERENCE.md 9.26)
 
 ## 1.13.3
 

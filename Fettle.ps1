@@ -4611,9 +4611,25 @@ function Wait-FettleService($Ctx, $Service, [string]$Status, [int]$Seconds = 60,
 
 # Stop-FettleService: Stops a service, with the ones that depend on it, and waits at most a minute. Throws when it does
 #   not stop.
+#   Why:     Windows starts some services whenever a program needs them, the font cache for any that draws text. One that
+#            runs again right after the stop is stopped again, five times at most: "Rebuild font cache" failed now and
+#            then (1.13.4, REFERENCE.md 9.26).
+#   In:      $Ctx; $Service, from Get-Service.
+#   Notes:   any other error, such as a service that may not be stopped, is thrown at once. A service can still be started
+#            after the stop: what it holds open then counts as in use.
 function Stop-FettleService($Ctx, $Service) {
-    Stop-Service -InputObject $Service -Force -NoWait -ErrorAction Stop
-    if (-not (Wait-FettleService $Ctx $Service 'Stopped')) { throw "service $($Service.Name) did not stop within a minute" }
+    $w = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($try in 1..5) {
+        Stop-Service -InputObject $Service -Force -NoWait -ErrorAction Stop
+        # One that is not stopped after two seconds is still stopping, or runs again.
+        do { if (Wait-FettleService $Ctx $Service 'Stopped' 2) { return } }
+        while ([string]$Service.Status -eq 'StopPending' -and $w.Elapsed.TotalSeconds -lt 60 -and -not $Ctx.Cancel)
+        if ($Ctx.Cancel) { throw "service $($Service.Name) had not stopped yet when Cancel was pressed" }
+        if ($w.Elapsed.TotalSeconds -ge 60) { throw "service $($Service.Name) did not stop within a minute" }
+        # A service that is only just starting takes no stop yet.
+        if ([string]$Service.Status -eq 'StartPending') { [void](Wait-FettleService $Ctx $Service 'Running' 10) }
+    }
+    throw "service $($Service.Name) starts again each time it is stopped; close other programs and try again"
 }
 
 # Stop-FettleItemServices: Stops the running services an item lists under "services" before its actions run, and adds
@@ -14771,10 +14787,13 @@ function Invoke-FettleSelfTest {
             switch ($Name) {
                 'FettleA' { return (& $svcOf 'FettleA' @('FettleDep')) }
                 'FettleB' { return (& $svcOf 'FettleB' @()) }
+                { $_ -like 'FettleBack*' } { return (& $svcOf $Name @()) }
                 'FettleUser_*' { return @((& $svcOf 'FettleUser_1a' @()), (& $svcOf 'FettleUser_2b' @())) }
             }
         }
-        ${function:local:Stop-Service} = { param($InputObject, [switch]$Force, [switch]$NoWait, $ErrorAction) $did.Add("stop $($InputObject.Name)"); if ($InputObject.Name -eq 'FettleB') { throw 'will not stop' }; $InputObject.Status = 'Stopped' }
+        ${function:local:Stop-Service} = { param($InputObject, [switch]$Force, [switch]$NoWait, $ErrorAction) $did.Add("stop $($InputObject.Name)"); if ($InputObject.Name -eq 'FettleB') { throw 'will not stop' }
+            # A service Windows starts again at once still runs after its stop: after the first two, or after all of them.
+            $InputObject.Status = if ($InputObject.Name -eq 'FettleBackForGood' -or ($InputObject.Name -eq 'FettleBackTwice' -and $did.Count -le 2)) { 'Running' } elseif ($InputObject.Name -eq 'FettleStuck') { 'StopPending' } else { 'Stopped' } }
         ${function:local:Get-CimInstance} = { param($ClassName, $Filter, $Property, $ErrorAction)
             if ($ClassName -eq 'Win32_OptionalFeature') { $did.Add('asked CIM'); return [pscustomobject]@{ Name = 'FettleFeature'; InstallState = 2 } }
             if ($Filter -like '*FettleUser_1a*') { return [pscustomobject]@{ ProcessId = 11 } }
@@ -14788,6 +14807,17 @@ function Invoke-FettleSelfTest {
         try { Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @('FettleA', 'FettleB') }) $false (New-FettleStats) $back } catch { $why = $_.Exception.Message }
         Assert-That ($why -eq 'will not stop' -and ($did -join ',') -ceq 'stop FettleA,stop FettleB') "a service that will not stop ends the item ($why)"
         Assert-That (($back -join ',') -ceq 'FettleA,FettleDep,FettleB') "every service touched before the failure is listed for restart ($($back -join ','))"
+        $tries = @(& {
+            # Without the two seconds between the tries.
+            ${function:local:Wait-FettleService} = { param($Ctx, $Service, $Status, $Seconds, [switch]$NoCancel) return ([string]$Service.Status -eq $Status) }
+            foreach ($n in @('FettleBackTwice', 'FettleBackForGood')) {
+                $did.Clear(); $back.Clear(); $why = ''
+                try { Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @($n) }) $false (New-FettleStats) $back } catch { $why = $_.Exception.Message }
+                '{0} {1} {2}' -f $did.Count, ($back -join ','), $why
+            }
+        })
+        Assert-That ($tries[0] -ceq '3 FettleBackTwice ') "a service that starts again by itself is stopped again ($($tries[0]))"
+        Assert-That ($tries[1] -like '5 FettleBackForGood *FettleBackForGood starts again*') "and after five tries its item says why it failed ($($tries[1]))"
         $did.Clear(); $back.Clear()
         Stop-FettleItemServices $svcCtx ([pscustomobject]@{ services = @('FettleUser_*') }) $false (New-FettleStats) $back
         Assert-That (($did -join ',') -ceq 'stop FettleUser_1a' -and ($back -join ',') -ceq 'FettleUser_1a') "another session's per-user service is left running ($($did -join ','))"
@@ -14802,6 +14832,8 @@ function Invoke-FettleSelfTest {
         $wait.Restart()
         Assert-That (-not (Wait-FettleService $cancelled $stuck 'Stopped' 60) -and $wait.Elapsed.TotalSeconds -lt 30) 'Cancel ends the wait for a service'
         Assert-That (Wait-FettleService $cancelled (& $svcOf 'FettleA' @()) 'Running' 1 -NoCancel) 'a service that runs needs no wait'
+        $did.Clear(); $why = ''; $wait.Restart(); try { Stop-FettleService $cancelled $stuck } catch { $why = $_.Exception.Message }
+        Assert-That ($why -like '*when Cancel was pressed' -and $did.Count -eq 1 -and $wait.Elapsed.TotalSeconds -lt 30) "Cancel ends the stop of a service that hangs ($why; $($did.Count))"
 
         # 1.14.0: packages told apart by version, apps told apart by publisher, a list of new accounts' apps that cannot be
         # read, and an uninstaller with a success code of its own.

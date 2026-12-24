@@ -546,6 +546,29 @@ if ($Part -eq 'account') {
 }
 
 if ($Part -eq 'broad') {
+    # --- a service Windows starts again at once, as it does for any program that draws text: the item stops it again
+    $comeback = Join-Path $Out 'comeback.ps1'; $seen = Join-Path $Out 'comeback.txt'
+    [IO.File]::WriteAllText($comeback, @'
+param([string]$Out)
+Add-Type -AssemblyName System.ServiceProcess
+$s = New-Object ServiceProcess.ServiceController 'FontCache'
+[IO.File]::WriteAllText($Out, 'watching')
+$until = (Get-Date).AddSeconds(90)
+while ((Get-Date) -lt $until) {
+    $s.Refresh()
+    if ($s.Status -eq 'Stopped') { try { $s.Start(); [IO.File]::WriteAllText($Out, 'started it again'); break } catch { } }
+    Start-Sleep -Milliseconds 1
+}
+'@)
+    Start-Service -Name FontCache
+    $watcher = Start-Process -FilePath $ps51 -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Out "{1}"' -f $comeback, $seen) -PassThru -WindowStyle Hidden
+    foreach ($n in 1..60) { if ([IO.File]::Exists($seen)) { break }; Start-Sleep -Milliseconds 500 }
+    $x = Invoke-Items 'rep.fontcache'
+    if (-not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force }
+    $did = [IO.File]::ReadAllText($seen)
+    $x.Log -split "`n" | Select-String 'service' | ForEach-Object { Write-Host "      $("$_".Trim())" }
+    Assert-E2e ($did -eq 'started it again' -and @('done', 'partial') -contains $x.By['rep.fontcache'].status -and (Get-Service -Name FontCache).Status -eq 'Running') "a service that starts again by itself does not fail its item (another process $did; $(Format-Item $x.By['rep.fontcache']))"
+
     # Left out: DISM and SFC repairs, component cleanup and Disk Cleanup take many minutes and test Windows, not Fettle.
     $r = Invoke-Fettle @('-Run', '-Include', '*', '-Exclude', 'wu.*,rep.dism,rep.sfc,rep.store,rep.diskscan,sto.optimize,*.cleanmgr.*,feat.*', '-MaxRisk', 'low', '-Force', '-AcknowledgeForensic', '-LogRoot', $runs)
     $dir = Get-NewestRun 'run'; $rep = Read-Report $dir
