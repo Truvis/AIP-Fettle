@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.14.1 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.14.2 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
 ![The Fettle window in its Light theme, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report and Run report beside the count of 12 selected; 262 of 501 items apply to this PC; the tree's two sections, File cleanup with 3.75 GB and OS cleanup with 91.2 MB, and their categories with what each would free, System cleanup 3.47 GB; on the right the Selection report: 12 items, 3.56 GB to free measured on 6 items, 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.46 GB; and at the bottom At least 3.56 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
@@ -49,8 +49,8 @@ them. [Quick start](#quick-start) does the same by hand and suggests a safe orde
 
 ## New in 1.14
 
-Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2. [CHANGELOG.md](CHANGELOG.md) has the rest, and
-`REFERENCE.md` 9.27 and 9.28 the reason and the source of each change.
+Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2, and a third, 1.14.2, for Windows 10 22H2.
+[CHANGELOG.md](CHANGELOG.md) has the rest, and `REFERENCE.md` 9.27 to 9.29 the reason and the source of each change.
 
 - **Harder to lose something by accident.** Upgrade Discarded Files, which can hold your own files, is high risk and
   out of the Deep cleanup preset. Attachments opened from classic Outlook and your Teams meeting backgrounds are kept.
@@ -66,6 +66,9 @@ Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2. [CHANGEL
 - **Stricter guardrails.** Every drive root is protected, more registry values that start programs or switch off a
   protection are refused, and Windows Installer only gets a product code or a package that only administrators can
   change.
+- **Windows 10 is shown what fits Windows 10** (1.14.2). Two Features on Demand that only Windows 11 has are no
+  longer offered there, one policy that Windows 10 has is, and apps and tabs carry the names Windows 10 gives them:
+  Snip & Sketch, Voice Recorder, Task Manager's Startup tab. Nothing changes on Windows 11.
 - **Faster.** The list with the community rules redraws in about an eighth of a second, where it took almost a whole
   one, and loading the rules takes about a third less time in Windows PowerShell 5.1.
 
@@ -133,12 +136,13 @@ How many of the 476 items a Windows version and edition can use, before Fettle l
 |---|---:|---:|---:|
 | Windows 11 24H2, 25H2 and 26H2 | 445 | 463 | 472 |
 | Windows 11 23H2 | 446 | 460 | 466 |
-| Windows 10 22H2 | 444 | 454 | 458 |
+| Windows 10 22H2 | 439 | 449 | 454 |
 | Windows 8.1 | 207 | 207 | 207 |
 | Windows 7 SP1 | 196 | 196 | 196 |
 
 The editions differ because Windows ignores some policies on Home or Pro; Fettle does not offer an item there, since it
 would do nothing. The long-term (LTSC) editions get what Enterprise gets, one item less on IoT Enterprise LTSC 2024.
+Windows 10 has no `Reset-AppxPackage`, so the three items that reset an app are not counted there.
 
 ## Why use Fettle
 
@@ -168,7 +172,7 @@ would do nothing. The long-term (LTSC) editions get what Enterprise gets, one it
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
 - **Tested against a reference.** A Python reference implementation and a shared corpus of 894 test cases hold the
-  PowerShell engine to the same answers, a mutation test plants 282 bugs to prove the checks catch them, and every
+  PowerShell engine to the same answers, a mutation test plants 287 bugs to prove the checks catch them, and every
   pull request runs items for real, undo included, on Windows Server 2022 and 2025.
 
 ## Screenshots
@@ -566,7 +570,7 @@ effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.14.1): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.14.2): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -587,13 +591,13 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.14.1 |
+| Tool | What it does | Result for 1.14.2 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, the numbers in this README against the catalog, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 894/894 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 84 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 282 bugs, each in a copy of its own, and checks that the right check catches each (two to three minutes) | 282/282 caught |
-| `e2e.ps1` | End-to-end tests: starts Fettle as a user does, plants data, runs items for real, reads the reports, undoes the run, and works the window. **It changes the machine it runs on**, so it stops without `-Disposable`; meant for the hosted runners | 191/191 checks pass on Windows Server 2022 and on 2025 |
+| `mutation_lint.py` | Plants 287 bugs, each in a copy of its own, and checks that the right check catches each (three to four minutes) | 287/287 caught |
+| `e2e.ps1` | End-to-end tests: starts Fettle as a user does, plants data, runs items for real, reads the reports, undoes the run, and works the window. **It changes the machine it runs on**, so it stops without `-Disposable`; meant for the hosted runners | 192/192 checks pass on Windows Server 2022 and on 2025 |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |
 | `logo.py` | Draws the logo: the outline and the icon in `Fettle.ps1` (`--write`) and `docs/images/logo.svg`. `ps_static_check.py` checks that `Fettle.ps1` holds what it draws | |
@@ -623,8 +627,10 @@ gh release create v<version> dist/Fettle-<version>.zip dist/Fettle-<version>.zip
 What is known to be missing or untested, so you can judge it, or help:
 
 - **Tested on:** Windows 11 26H2, and Windows Server 2022 and 2025 for real runs with undo. On Windows 10 22H2 the
-  self-test and a dry run of every item last ran for 1.13.1; Windows 7 SP1 and 8.1 were only read against the
-  documentation. Reports from those are the most useful of all.
+  self-test and a dry run of every item last ran for 1.13.1. For 1.14.2 the whole script was read for Windows 10 22H2
+  and held against Microsoft's pages, and it ran on Windows Server 2022, which shares its code paths and fonts, but
+  not on a Windows 10 PC (`REFERENCE.md` 9.29 lists what is still to be tried there). Windows 7 SP1 and 8.1 were only
+  read against the documentation. Reports from those are the most useful of all.
 - **Not tried:** display scaling other than 100%, a second monitor, the Windows contrast themes and the speech of a
   screen reader with 1.14.1.
 - **No item yet** for the history the redesigned Windows Search keeps, because the test PC does not have it, nor for
