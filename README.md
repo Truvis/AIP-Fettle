@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.14.3 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.14.4 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
 ![The Fettle window in its Light theme, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report and Run report beside the count of 12 selected; 262 of 501 items apply to this PC; the tree's two sections, File cleanup with 3.75 GB and OS cleanup with 91.2 MB, and their categories with what each would free, System cleanup 3.47 GB; on the right the Selection report: 12 items, 3.56 GB to free measured on 6 items, 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.46 GB; and at the bottom At least 3.56 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
@@ -50,8 +50,8 @@ them. [Quick start](#quick-start) does the same by hand and suggests a safe orde
 ## New in 1.14
 
 Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2, and a third, 1.14.2, for Windows 10 22H2;
-1.14.3 fixes one comparison that the third saw in passing. [CHANGELOG.md](CHANGELOG.md) has the rest, and
-`REFERENCE.md` 9.27 to 9.30 the reason and the source of each change.
+1.14.3 fixes one comparison that the third saw in passing, and 1.14.4 is a second round for Windows 10.
+[CHANGELOG.md](CHANGELOG.md) has the rest, and `REFERENCE.md` 9.27 to 9.31 the reason and the source of each change.
 
 - **Harder to lose something by accident.** Upgrade Discarded Files, which can hold your own files, is high risk and
   out of the Deep cleanup preset. Attachments opened from classic Outlook and your Teams meeting backgrounds are kept.
@@ -70,13 +70,16 @@ Two reviews of the whole script, 1.14.0 and 1.14.1, on Windows 11 26H2, and a th
 - **Windows 10 is shown what fits Windows 10** (1.14.2). Two Features on Demand that only Windows 11 has are no
   longer offered there, one policy that Windows 10 has is, and apps and tabs carry the names Windows 10 gives them:
   Snip & Sketch, Voice Recorder, Task Manager's Startup tab. Nothing changes on Windows 11.
+- **Two items for Windows 10 alone** (1.14.4): live tiles off, and the Meet Now icon off the taskbar. The legacy
+  Copilot item is hidden there, where the Copilot app has replaced what it turned off, and the long-term editions
+  (LTSC 2019 and 2021) are offered what their own policy templates have. Windows 11 is offered what it was.
 - **Faster.** The list with the community rules redraws in about an eighth of a second, where it took almost a whole
   one, and loading the rules takes about a third less time in Windows PowerShell 5.1.
 
 ## What it does
 
 Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the privacy, ads
-and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 476 items in 14
+and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 478 items in 14
 categories. Each item records its risk, what it touches, whether it needs elevation, the Windows versions it was
 checked for, and the sources behind it.
 
@@ -100,7 +103,7 @@ storage, and removing apps, features, services and startup entries. A third sect
 | Debloat: Microsoft apps | 78 | Consumer and promotional, retired, utilities, AI and widgets, Xbox |
 | Debloat: Third-party & OEM | 102 | Sponsored Store apps, Dell, HP, Lenovo, ASUS, Acer, MSI, Samsung and LG apps, trialware |
 | Debloat: Optional features | 28 | Features on Demand, optional features |
-| Debloat: Ads, AI & telemetry | 69 | Suggestions and sponsored apps, Copilot, Recall and other AI features, widgets, web results in Search, telemetry and privacy, and policies for Edge, Chrome, Firefox, Brave and Office |
+| Debloat: Ads, AI & telemetry | 71 | Suggestions and sponsored apps, Copilot, Recall and other AI features, widgets, web results in Search, telemetry and privacy, and policies for Edge, Chrome, Firefox, Brave and Office |
 
 At start-up Fettle also offers your enabled startup apps (those from the Store too), enabled scheduled tasks outside `\Microsoft\`, and Store
 apps the catalog does not describe.
@@ -131,19 +134,20 @@ entries written in their own format. Fettle cleared it, and each app still start
 Windows build or edition, when the app it belongs to is not installed, or when there is nothing to clean or every
 value is already set. The window says how many items apply and why the rest are hidden.
 
-How many of the 476 items a Windows version and edition can use, before Fettle looks at what is installed:
+How many of the 478 items a Windows version and edition can use, before Fettle looks at what is installed:
 
 | Windows | Home | Pro | Enterprise, Education |
 |---|---:|---:|---:|
 | Windows 11 24H2, 25H2 and 26H2 | 445 | 463 | 472 |
 | Windows 11 23H2 | 446 | 460 | 466 |
-| Windows 10 22H2 | 439 | 449 | 454 |
+| Windows 10 22H2 | 439 | 450 | 455 |
 | Windows 8.1 | 207 | 207 | 207 |
 | Windows 7 SP1 | 196 | 196 | 196 |
 
 The editions differ because Windows ignores some policies on Home or Pro; Fettle does not offer an item there, since it
 would do nothing. The long-term (LTSC) editions get what Enterprise gets, one item less on IoT Enterprise LTSC 2024.
-Windows 10 has no `Reset-AppxPackage`, so the three items that reset an app are not counted there.
+Windows 10 has no `Reset-AppxPackage`, so the three items that reset an app are not counted there. Two items are for
+Windows 10 alone and so are counted in no other row: live tiles and the Meet Now icon.
 
 ## Why use Fettle
 
@@ -151,7 +155,7 @@ Windows 10 has no `Reset-AppxPackage`, so the three items that reset an app are 
   window, the catalog, the known-issues table and the self-test. Check its SHA-256 and you know exactly what runs.
 - **Official sources.** Each catalog entry links the official pages it is based on: Microsoft's documentation, the
   maker's own pages for the app or device it is about, or MITRE ATT&CK, never forums, blogs or other cleaners. The 29
-  items that no official page documents say so, and what they rest on. Each item rates its own evidence (179
+  items that no official page documents say so, and what they rest on. Each item rates its own evidence (181
   verified, 277 community, 20 inference), and `REFERENCE.md` holds the research behind every item.
 - **Dry run first, by design.** `-Analyze`, or the window's **Analyze (dry run)** button, reports what a run would
   delete or change, and how much, without changing anything on the PC (it writes only its own log and report).
@@ -173,7 +177,7 @@ Windows 10 has no `Reset-AppxPackage`, so the three items that reset an app are 
 - **Never forces files open.** Fettle names the programs holding a file, can ask them to close the way installers
   do, and never closes handles inside another process.
 - **Tested against a reference.** A Python reference implementation and a shared corpus of 894 test cases hold the
-  PowerShell engine to the same answers, a mutation test plants 290 bugs to prove the checks catch them, and every
+  PowerShell engine to the same answers, a mutation test plants 292 bugs to prove the checks catch them, and every
   pull request runs items for real, undo included, on Windows Server 2022 and 2025.
 
 ## Screenshots
@@ -288,7 +292,7 @@ System Protection on.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/catalog-dark.png">
-  <img alt="Horizontal stacked bar chart of the 476 catalog items per category, split by risk. Totals: 39 safe, 277 low, 111 moderate, 49 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
+  <img alt="Horizontal stacked bar chart of the 478 catalog items per category, split by risk. Totals: 39 safe, 279 low, 111 moderate, 49 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
 </picture>
 
 <details>
@@ -298,7 +302,7 @@ System Protection on.
 |---|---:|---:|---:|---:|---:|
 | Debloat: Third-party & OEM | 0 | 39 | 47 | 16 | 102 |
 | Debloat: Microsoft apps | 0 | 58 | 16 | 4 | 78 |
-| Debloat: Ads, AI & telemetry | 0 | 65 | 4 | 0 | 69 |
+| Debloat: Ads, AI & telemetry | 0 | 67 | 4 | 0 | 71 |
 | Browsers | 14 | 15 | 16 | 7 | 52 |
 | Applications | 0 | 25 | 3 | 0 | 28 |
 | Debloat: Optional features | 0 | 21 | 6 | 1 | 28 |
@@ -310,7 +314,7 @@ System Protection on.
 | Network | 3 | 1 | 3 | 5 | 12 |
 | Windows Update & servicing | 1 | 4 | 0 | 2 | 7 |
 | Wipe | 0 | 0 | 1 | 2 | 3 |
-| **All** | **39** | **277** | **111** | **49** | **476** |
+| **All** | **39** | **279** | **111** | **49** | **478** |
 
 </details>
 
@@ -327,6 +331,8 @@ Windows test PC; the table under [Development](#development) says what each one 
 Windows 7 SP1 and 8.1 need Windows Management Framework 5.1 installed first. Use the PowerShell that matches the OS
 (64-bit on 64-bit Windows) in FullLanguage mode. Most system items need an elevated PowerShell; per-user items work
 without one. Started from PowerShell 7, Fettle relaunches itself in Windows PowerShell 5.1 when it is installed.
+Windows in S mode does not run PowerShell, so Fettle cannot start there; switching out of S mode is free and cannot be
+undone.
 Where Windows 11's Administrator protection is on, Windows elevates programs as a hidden account: run Fettle elevated
 for system items, and once more without elevation for per-user items, which it skips under that account. Fettle keeps
 its files in your own folder all the same; where it cannot, it says so and prints the command that copies the file to you.
@@ -571,7 +577,7 @@ effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.14.3): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.14.4): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -592,12 +598,12 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.14.3 |
+| Tool | What it does | Result for 1.14.4 |
 |---|---|---|
 | `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, the numbers in this README against the catalog, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 894/894 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
 | `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 85 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 290 bugs, each in a copy of its own, and checks that the right check catches each (three to four minutes) | 290/290 caught |
+| `mutation_lint.py` | Plants 292 bugs, each in a copy of its own, and checks that the right check catches each (three to four minutes) | 292/292 caught |
 | `e2e.ps1` | End-to-end tests: starts Fettle as a user does, plants data, runs items for real, reads the reports, undoes the run, and works the window. **It changes the machine it runs on**, so it stops without `-Disposable`; meant for the hosted runners | 192/192 checks pass on Windows Server 2022 and on 2025 |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |
@@ -628,9 +634,10 @@ gh release create v<version> dist/Fettle-<version>.zip dist/Fettle-<version>.zip
 What is known to be missing or untested, so you can judge it, or help:
 
 - **Tested on:** Windows 11 26H2, and Windows Server 2022 and 2025 for real runs with undo. On Windows 10 22H2 the
-  self-test and a dry run of every item last ran for 1.13.1. For 1.14.2 the whole script was read for Windows 10 22H2
-  and held against Microsoft's pages, and it ran on Windows Server 2022, which shares its code paths and fonts, but
-  not on a Windows 10 PC (`REFERENCE.md` 9.29 lists what is still to be tried there). Windows 7 SP1 and 8.1 were only
+  self-test and a dry run of every item last ran for 1.13.1. For 1.14.2 and 1.14.4 the whole script was read for
+  Windows 10 and held against Microsoft's pages and policy templates, and it ran on Windows Server 2022, which shares
+  its code paths and fonts, but not on a Windows 10 PC (`REFERENCE.md` 9.29 and 9.31 list what is still to be tried
+  there). Windows 7 SP1 and 8.1 were only
   read against the documentation. Reports from those are the most useful of all.
 - **Not tried:** display scaling other than 100%, a second monitor, the Windows contrast themes and the speech of a
   screen reader with 1.14.1.

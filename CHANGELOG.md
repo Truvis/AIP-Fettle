@@ -2,6 +2,39 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.14.4
+
+A second round for Windows 10: the points 1.14.2 left open, and a search for everything that is Windows 10's own.
+Five researchers held the catalog against Microsoft's pages and against the Group Policy templates of all fourteen
+Windows 10 releases. Nothing was found that fails, on 22H2, on 32-bit Windows 10 or on the long-term editions. On
+Windows 11 every item, reason and text is as in 1.14.3; the catalog has two more items there, which it lists as not
+for that Windows. (REFERENCE.md 9.31)
+
+**Two items for Windows 10 alone**, neither pre-checked. "Turn off live tiles in the Windows 10 Start menu" (Pro,
+Enterprise and Education, from 1803) and "Remove the Meet Now icon from the Windows 10 taskbar" (from 1903): Meet Now
+started Skype calls, and Skype was retired in May 2025.
+
+**No longer offered on Windows 10.** "Hide Copilot button and set legacy TurnOffWindowsCopilot": Microsoft replaced
+Copilot in Windows with the Copilot app on Windows 10 in November 2024 and says the policy is not for that app. The
+Copilot items under Debloat: Microsoft apps remove the app.
+
+**Older Windows 10 releases are offered what they have.** Eleven Features on Demand start at the release Microsoft
+gives for each (Steps Recorder, WordPad, PowerShell ISE, Windows Fax and Scan and Paint at 2004, for one), tailored
+experiences at 1703, settings backup at 22H2. The CEIP policy and the web search policy, which the long-term releases
+of 2016 and 2019 have in their own templates, are no longer hidden there.
+
+**What Windows 10 is told.** Windows 10 Pro can be in the Extended Security Updates program for individuals, which
+ends on October 12, 2027, or in the one for organizations, which ends on October 10, 2028; the Doctor and the notice
+name both days, where they named only the later one. The settings backup policy says that on a Windows 10 PC nobody
+manages it changes nothing, the suggestions item no longer names the Phone Link pane of Windows 11, and the fix for
+an Explorer that did not restart says where Task Manager has "Run new task" there.
+
+**Looked at and not added:** the Windows 10 Update Assistant, a block of the new Outlook, a pin against the Windows
+11 upgrade, and switches for the end-of-support reminders. REFERENCE.md 9.31 says why for each.
+
+**Also.** The README says that Windows in S mode cannot start Fettle, and its chart of the catalog is drawn again.
+No Windows 10 PC was within reach: the changes ran in the self-test and on Windows Server 2022.
+
 ## 1.14.3
 
 One fix, for a line that the review of 1.14.2 saw in passing and left alone because it is the same on Windows 11.

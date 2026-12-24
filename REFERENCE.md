@@ -372,7 +372,7 @@ Building that rule properly (corpus, positive and negative cases, platform schem
 
 What was run, in a Linux sandbox without PowerShell:
 
-- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 476 items in 14 categories; 64 known issues; reference corpus 894/894 pass; 0 error(s), 0 warning(s). It checks:
+- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 478 items in 14 categories; 64 known issues; reference corpus 894/894 pass; 0 error(s), 0 warning(s). It checks:
   - schema and enums;
   - that every file action passes the guardrails;
   - that pre-checked items are low risk and reversible, and the cleanup presets contain no removals;
@@ -1677,15 +1677,84 @@ Versions 1.13.1 to 1.14.1 were reviewed and run on Windows 11 26H2 and on the ru
 
 **Results.** `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py`: 0 errors. `ps_audit.py`: 0 errors, 85 review notes (one more: the block of the new checks). `mutation_lint.py`: 290/290, three of them new. `-SelfTest`: 1950 passed, 0 failed, on Windows Server 2022 (build 20348.6019) and on 2025 (build 26100.34034), in Windows PowerShell 5.1 and in PowerShell 7.6.11, and 1354 on Linux (Ubuntu 24.04, PowerShell 7.4.6); 6 more than 1.14.2 in each.
 
+### 9.31 Fettle 1.14.4: Windows 10, a second round
+
+The owner asked for the points that 9.29 left open to be settled, and for a deeper look at everything that is Windows 10's own. Five researchers each took one part: the open points, settings and policies that only Windows 10 has, its apps, programs and leftovers, the kinds of Windows 10 that Windows 11 does not have (32-bit, ARM64, the long-term editions, N, S mode, Home), and the build gates of the long-term releases. Proof was a page of Microsoft's that was fetched and kept, or Microsoft's own Group Policy templates: those of all fourteen Windows 10 releases, 1507 to 22H2, were downloaded from microsoft.com/download and every policy the catalog writes was looked up in the templates of the release it is offered on. Each finding was read again in the file or the page before anything changed. As in 1.14.2, nothing may change on Windows 11. Changed code carries "(1.14.4)".
+
+**Nothing was found that fails**, on 22H2 or on any kind of Windows 10 that was read. Of the policy values offered on LTSB 2016 (build 14393) and LTSC 2019 (17763), each is defined in that release's own templates but `DisableSpotlightCollectionOnDesktop`, a value for Windows 11 that the notes of `ads.spotlight.more` already name.
+
+**Two items for Windows 10 alone** (`os.max` 19045), which brings the catalog to 478 items.
+
+- `ads.livetiles` sets `NoTileApplicationNotification` = 1 under `HKCU\Software\Policies\Microsoft\Windows\CurrentVersion\PushNotifications`: "applications and system features won't be able to update their tiles and tile badges in the Start screen", for Pro, Enterprise, Education and IoT Enterprise from "Windows 10, version 1803 [10.0.17134]" [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-notifications#disallowtilenotification]. `WPN.admx` of the 22H2 templates has the value as a user policy with 1 for enabled. Windows 11 has no live tiles: "Live Tiles are no longer available" [VERIFIED: https://www.microsoft.com/en-us/windows/windows-11-specifications]. The template says Windows 8; the later release, the page's, is the gate. Not tried: whether a tile that shows content goes back to its icon at once, and whether Home acts on the value, which Microsoft does not list for it.
+- `ads.meetnow` sets `HideSCAMeetNow` = 1 under `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`: "the Meet Now icon isn't displayed in the system notification area" [VERIFIED: https://learn.microsoft.com/en-us/windows/configuration/taskbar/policy-settings#remove-the-meet-now-icon]. `Taskbar.admx` of the 22H2 templates has it as a user policy. Meet Now started Skype calls, and Skype was retired on May 5, 2025 [VERIFIED: https://support.microsoft.com/en-us/skype/skype-is-retiring-in-may-2025-what-you-need-to-know]. The gate, build 18362, is read from the template's label "19H1" [INFERENCE]. Not tried: whether a build 19045 of today still shows the icon.
+
+**Hidden on Windows 10.** `ads.copilot.legacy` starts at build 22000. Copilot in Windows came to Windows 10 22H2 Home and Pro with KB5032278 on November 30, 2023 ("This only applies to devices that run Home or Pro editions (non-managed business devices)", https://support.microsoft.com/en-us/servicing/os/windows-10/2023/11/november-30-2023-kb5032278-os-build-19045-3758-preview), never to 21H2 or LTSC 2021, where the item was offered. A year later it was gone: "These changes were applied to Windows 10 PCs in November 2024. This update replaced the legacy Copilot in Windows experience" [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/manage-windows-copilot], and "The TurnOffWindowsCopilot policy isn't for the new Copilot experience" [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai]. So on a Windows 10 with the updates of November 2024 or later the item changes nothing, and `bloat.ms.copilot` removes the app. A gate cannot name an update, so a Windows 10 that has taken none since then loses the item too. The same is true of Windows 11 22H2 and 23H2 since October 2024; there the item stays, as nothing was to change.
+
+**Gates of older Windows 10 releases.** Fifteen `os.min` values now name the release the mechanism came with. All are below build 22000.
+
+| Item | Was | Is | Why |
+|---|---|---|---|
+| `ads.settingsbackup` | 19041 | 19045 | The feature needs "Windows 10, version 22H2 build 19045.6216 or later" [VERIFIED: https://learn.microsoft.com/en-us/windows/configuration/windows-backup/]; the policy page's 19041.6141 is a revision that no build below 19044 has. |
+| `ads.tailored` | 10240 | 15063 | `DisableTailoredExperiencesWithDiagnosticData` is in no templates before 1703, and the policy page says "Windows 10, version 1703 [10.0.15063]" [INFERENCE: the per-user switch came with the feature]. |
+| `ads.ceip` | 19041 | 10240 | `CEIPEnable` is in `ICM.admx` of every release from 1507 on, "At least Windows Vista". 19041 was the release in which the policy became settable through MDM, and Fettle writes the registry. |
+| `ads.websearch.policy` | 17134 | 14393 | `ConnectedSearchUseWeb` is in `Search.admx` of every release, "Microsoft Windows 8.1 or later", and Microsoft's guide to limiting connections lists it for 1607 and later. 17134 was the release of its MDM node. |
+| Steps Recorder, WordPad, PowerShell ISE, Windows Fax and Scan, Paint (`feat.cap.*`) | 10240 | 19041 | "Availability: Windows 10, version 2004 and later" (Paint: "version 2004") [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/features-on-demand-non-language-fod, for each of the eleven] |
+| `feat.cap.mathrecognizer` | 10240 | 17763 | "Windows 10, version 1809 and later" |
+| `feat.cap.xps.viewer` | 10240 | 17134 | "Windows 10, version 1803 and later" |
+| `feat.cap.onecoreuap.onesync` | 10240 | 16299 | "Windows 10, version 1709 and later" |
+| `feat.cap.browser.internetexplorer`, `feat.cap.analog.holographic.desktop` | 10240 | 15063 | "Windows 10, version 1703 and later" |
+| `feat.cap.app.support.quickassist` | 10240 | 14393 | "Windows 10, version 1607 until Windows 11 Insider Preview build 22572" |
+
+The eleven capability items are the finding of 9.29 for WMIC and VBScript again: before the capability existed they stood in the list as "checked when you analyze". `ads.ceip` and `ads.websearch.policy` were hidden on LTSC 2019 and LTSB 2016 although their policy is there. Not changed: `ads.privacy.applaunch` (10240), whose page lists `Start_TrackProgs` under 1703 while the value is older [INFERENCE], and `feat.cap.media.windowsmediaplayer`, which the Features on Demand page does not list. The corpus has LTSC 2019 and LTSB 2016 as contexts now, and nine more items with the contexts they apply in.
+
+**Texts for Windows 10** (`textBelow`).
+
+- `ads.settingsbackup`: on Windows 10 22H2 the backup "is an opt-in feature that is disabled by default" [VERIFIED: https://techcommunity.microsoft.com/blog/windows-itpro-blog/windows-backup-for-organizations-is-now-available/4441655], so the description says that on a PC nobody manages the item changes nothing.
+- `ads.ceip`: without "Windows 10 2004 and later", which no longer is its gate.
+- `ads.suggestions`: without the Phone Link pane of Start, which needs "A PC running Windows 11 or later" [VERIFIED: https://support.microsoft.com/en-us/windows/apps/phonelink/mobile-device-in-start-menu]. Account notifications and the Windows Backup app are on Windows 10 too (KB5029331, KB5036979) and stay in the text.
+- `ads.cloudcontent`: Microsoft's guide to limiting connections lists the policy for "Windows 10, version 1607 or later, or Windows 11" and adds "This must be done within 15 minutes after Windows 10 or Windows 11 is installed" [VERIFIED: https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services]; the note says that on a PC already in use it may change nothing. Whether build 19045 acts on the value is still not known.
+- The known issue `explorer-not-restarted`: "choose More details if Task Manager opens small, then File > Run new task" below build 22000 (`Get-FettleIssueTable`): "go to File > Run new task, type explorer.exe, and press Enter" [VERIFIED: https://support.microsoft.com/en-us/windows/hardware/display-graphics/troubleshooting-blank-screens-in-windows].
+
+**Extended Security Updates for Windows 10 Pro.** Pro got the last day of the organizations' program alone, October 10, 2028. The program for individuals takes Pro as well, "Devices need to be running Windows 10, version 22H2 Home, Professional, Pro Education, or Workstations edition", and ends on October 12, 2027 [VERIFIED: https://www.microsoft.com/en-us/windows/extended-security-updates]; the three years are for "Enterprise, Education, and Pro in Commercial use" [VERIFIED: https://learn.microsoft.com/en-us/lifecycle/faq/extended-security-updates]. Fettle cannot tell a Pro PC used at home from one of a small firm, so `Get-FettleSupportState` keeps both days (`EsuPersonal` beside `Esu`), the Doctor says until when each program runs (`Format-FettleEsuDetail`), and once both have ended the notice names both. Home, Enterprise and Education are as before. Not settled: whether Extended Security Updates are sold for Windows 10 IoT Enterprise 22H2, which no page read names; it keeps the organizations' day.
+
+**Looked at and not added.**
+
+- The Windows 10 Update Assistant. Microsoft documents how to remove it, also by deleting `C:\Windows10Upgrade` and `C:\Windows\UpdateAssistant` ("Removing these two folders uninstalls the Windows 10 Update Assistant from the system", https://support.microsoft.com/en-us/servicing/os/windows-10/2020/11/some-versions-of-windows-10-display-a-notification-to-install-the-latest-version). An item through its own uninstaller needs the entry's name and the permissions of its folder, which only a PC shows, and Fettle does not uninstall a program by deleting its folder.
+- A block of the new Outlook (`BlockedOobeUpdaters`, which Microsoft documents for Windows 10 alone): the updates that install it are of January and February 2025, and "After the package is removed, Windows updates won't reinstall new Outlook" (https://learn.microsoft.com/en-us/microsoft-365-apps/outlook/get-started/control-install), which `bloat.ms.outlookforwindows` does.
+- Keeping Windows 11 away with the target version policy: Microsoft documents it for Pro and up and says "If you don't update this before the device reaches end of service, the device will automatically be updated once it's 60 days past end of service for its edition" (https://learn.microsoft.com/en-us/windows/deployment/update/waas-wufb-group-policy). 22H2 reached that day on October 14, 2025.
+- Reminders of the end of support and of Extended Security Updates: no page of Microsoft's has a switch for them. KB5001716, which shows them, also serves Windows 11, comes back with Windows Update, and warns of something true.
+- Microsoft Update Health Tools (KB4023057): for Windows 11 too, and "required".
+- Cortana (retired in 2023), the People bar and Windows Ink Workspace suggestions (features Microsoft has stopped), Edge Legacy and Internet Explorer policies (removed in 2021 and retired in 2022).
+- News and interests and search highlights on Home: Microsoft documents no per-user value for either.
+
+**Read and found right for Windows 10.** On 32-bit Windows 10 Fettle starts, takes Program Files for both program folders, asks for the registry view the OS has, and the three embedded C# sources have no field that assumes an 8-byte pointer. Edition gates give every N, Education, Pro Education, Workstation and long-term edition what its family gets. The N editions hide every media item. Every end-of-support date for builds 10240 to 19045 and for the four long-term releases matches the lifecycle pages of December 24, 2026. All 35 app packages Microsoft lists for Windows 10 are items or protected, and every option of Disk Cleanup that Microsoft names is an item or is cleaned by Fettle's own means.
+
+**Still open, each for a Windows 10 PC.** Those of 9.29, and:
+
+- Whether build 19045 acts on `DisableCloudOptimizedContent`.
+- Whether a current 19045 shows the Meet Now icon, and what live tiles show right after the policy is set.
+- The entry "Windows 10 Update Assistant" in Apps & features, and `icacls C:\Windows10Upgrade`.
+- `Get-AppxPackage *LanguageExperiencePack* | Format-List Name, IsFramework, IsResourcePackage, NonRemovable, SignatureKind` on a PC with a second display language: if none of these marks it, "other installed apps" would offer the display language for removal. The same on Windows 11.
+- `Get-AppxPackage -AllUsers *SecHealthUI*` for the name of the Windows Security package, and on a 32-bit PC `Get-WindowsOptionalFeature -Online | ? FeatureName -like 'Internet-Explorer*'`. No page of Microsoft's names either.
+- Windows 10 on ARM64: which Windows PowerShell it has, and whether `Add-Type` compiles there.
+
+**Not for this round, because Windows 11 has it too.** `ads.copilot.legacy` on Windows 11 22H2 and 23H2, and `ads.settingsbackup` before 26H2, change nothing on an updated PC. `feat.opt.recall` starts at build 10240. `Invoke-FettleHandler_LocalGpoReset` looks for `gpupdate.exe` after it has moved the folders away. `$script:FettleEditionNames` has no names for some N, Eval and Single Language editions, which then show their `EditionID`. Windows in S mode cannot start Fettle at all, since it does not run `powershell.exe` [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-10-s-planning]; the README says so now.
+
+**Windows 11 is as it was, but for two numbers.** The comparison of 9.29, 1.14.3 against 1.14.4 in 140 contexts from build 22000 on: every item that 1.14.3 has is applicable or not for the same reason, with the same texts, and the support state and notice are the same. The two new items are in the list of each as "only up to Windows 10 22H2 (build 19045)", so the total a Windows 11 PC is told is 478, and two more are counted as not for this Windows version.
+
+**The chart of the catalog** in the README is drawn again from the catalog, in the same layout and colours; the type is Inter, since the container it was made in has no Segoe UI.
+
+**Results.** `lint_catalog.py`: 0 errors, 894/894 corpus cases. `ps_static_check.py`: 0 errors. `ps_audit.py`: 0 errors, 85 review notes. `mutation_lint.py`: 292/292, two of them new (live tiles on Windows 11, the legacy Copilot item on Windows 10). `-SelfTest` on Linux (Ubuntu 24.04, PowerShell 7.4.6): 1398 passed, 0 failed.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
 
 | How visibility is decided | Items |
 |---|---|
-| Limited by Windows build or edition beyond "Windows 7 SP1 and later" (catalog `os`, `editions`) | 282 |
+| Limited by Windows build or edition beyond "Windows 7 SP1 and later" (catalog `os`, `editions`) | 284 |
 | Explicit detection: shown only when the app, package, feature, service or file exists | 340 |
-| Implicit detection: hidden when a run would change nothing | 87 (36 regvalue, 32 files, 12 regkey, 5 files + regkey, 1 regkey + regvalue, 1 task) |
+| Implicit detection: hidden when a run would change nothing | 89 (38 regvalue, 32 files, 12 regkey, 5 files + regkey, 1 regkey + regvalue, 1 task) |
 | Always shown (commands and procedures that cannot be checked without running them, and per-user values also written for new accounts) | 49 |
 
 **Windows build and edition.** Every item carries the oldest build it was checked for (section 9.4); a gated item also carries the newest build and the editions Microsoft documents for it. Editions are matched as `EditionID` prefixes, so `Professional` also covers Pro N and Pro for Workstations, and `Enterprise` covers LTSC [INFERENCE: those editions report `ProfessionalN`, `ProfessionalWorkstation` and `EnterpriseS`]. A gate records what Microsoft documents, not proof that Windows ignores the value elsewhere. Some policies are honoured on Home too, but Fettle follows the documentation, so an item hidden by edition can be shown but not run. This review corrected three gates and added one gated item (section 4.14): search highlights reach back to Windows 10 20H2, Widgets excludes Home, the legacy Copilot item stops at 23H2, and Windows 10's News and interests is now an item of its own. On 24H2 Copilot is a Store app that the policy does not control [INFERENCE: Microsoft calls the policy legacy and points to removing or blocking the app, https://learn.microsoft.com/windows/client-management/manage-windows-copilot].
@@ -1694,24 +1763,26 @@ Applicable items per Windows context, before checking what is installed (the sam
 
 | Context | Build | EditionID | Applicable | Hidden by build, edition or host |
 |---|---|---|---|---|
-| Windows 10 22H2 Home | 19045 | Core | 439 of 476 | 22 not for this Windows version, 15 not for this edition |
-| Windows 10 22H2 Pro | 19045 | Professional | 449 of 476 | 22 not for this Windows version, 5 not for this edition |
-| Windows 10 22H2 Enterprise | 19045 | Enterprise | 454 of 476 | 22 not for this Windows version |
-| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 454 of 476 | 22 not for this Windows version |
-| Windows 11 23H2 Home | 22631 | Core | 446 of 476 | 20 not for this edition, 10 not for this Windows version |
-| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 445 of 476 | 27 not for this edition, 4 not for this Windows version |
-| Windows 11 24H2 Pro | 26100 | Professional | 463 of 476 | 9 not for this edition, 4 not for this Windows version |
-| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 463 of 476 | 9 not for this edition, 4 not for this Windows version |
-| Windows 11 24H2 Enterprise | 26100 | Enterprise | 472 of 476 | 4 not for this Windows version |
-| Windows 11 24H2 Enterprise multi-session | 26100 | ServerRdsh | 472 of 476 | 4 not for this Windows version |
-| Windows 11 25H2 Education | 26200 | Education | 472 of 476 | 4 not for this Windows version |
-| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 471 of 476 | 4 not for this Windows version, 1 not for this edition |
-| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 297 of 476 | 166 not available in this PowerShell host, 9 not for this edition, 4 not for this Windows version |
-| Windows 10 22H2 Pro, named for having no Reset-AppxPackage (no Windows 10 has it; 9.29) | 19045 | Professional | 449 of 476 | 22 not for this Windows version, 5 not for this edition |
-| Windows 7 SP1 Home Premium | 7601 | HomePremium | 196 of 476 | 280 not for this Windows version |
-| Windows 7 SP1 Professional | 7601 | Professional | 196 of 476 | 280 not for this Windows version |
-| Windows 8.1 | 9600 | Core | 207 of 476 | 269 not for this Windows version |
-| Windows 8.1 Pro | 9600 | Professional | 207 of 476 | 269 not for this Windows version |
+| Windows 10 22H2 Home | 19045 | Core | 439 of 478 | 23 not for this Windows version, 16 not for this edition |
+| Windows 10 22H2 Pro | 19045 | Professional | 450 of 478 | 23 not for this Windows version, 5 not for this edition |
+| Windows 10 22H2 Enterprise | 19045 | Enterprise | 455 of 478 | 23 not for this Windows version |
+| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 454 of 478 | 24 not for this Windows version |
+| Windows 10 Enterprise LTSC 2019 | 17763 | EnterpriseS | 440 of 478 | 38 not for this Windows version |
+| Windows 10 Enterprise 2016 LTSB | 14393 | EnterpriseS | 425 of 478 | 53 not for this Windows version |
+| Windows 11 23H2 Home | 22631 | Core | 446 of 478 | 20 not for this edition, 12 not for this Windows version |
+| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 445 of 478 | 27 not for this edition, 6 not for this Windows version |
+| Windows 11 24H2 Pro | 26100 | Professional | 463 of 478 | 9 not for this edition, 6 not for this Windows version |
+| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 463 of 478 | 9 not for this edition, 6 not for this Windows version |
+| Windows 11 24H2 Enterprise | 26100 | Enterprise | 472 of 478 | 6 not for this Windows version |
+| Windows 11 24H2 Enterprise multi-session | 26100 | ServerRdsh | 472 of 478 | 6 not for this Windows version |
+| Windows 11 25H2 Education | 26200 | Education | 472 of 478 | 6 not for this Windows version |
+| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 471 of 478 | 6 not for this Windows version, 1 not for this edition |
+| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 297 of 478 | 166 not available in this PowerShell host, 9 not for this edition, 6 not for this Windows version |
+| Windows 10 22H2 Pro, named for having no Reset-AppxPackage (no Windows 10 has it; 9.29) | 19045 | Professional | 450 of 478 | 23 not for this Windows version, 5 not for this edition |
+| Windows 7 SP1 Home Premium | 7601 | HomePremium | 196 of 478 | 282 not for this Windows version |
+| Windows 7 SP1 Professional | 7601 | Professional | 196 of 478 | 282 not for this Windows version |
+| Windows 8.1 | 9600 | Core | 207 of 478 | 271 not for this Windows version |
+| Windows 8.1 Pro | 9600 | Professional | 207 of 478 | 271 not for this Windows version |
 
 **Installed or not.** Items with detection rules appear only when their browser, app, package, optional feature, service or file is present. This review added detection to eight existing items: the Paint and Notepad AI policies (their apps), the Store cache reset (the Store), the search index rebuild (the WSearch service), saved Wi-Fi profiles (the profile store), the two hibernation items (`hiberfil.sys`) and the Local Group Policy reset (a `Registry.pol` or per-user policy folder).
 
@@ -2433,20 +2504,20 @@ Read the folder before you share it.
 
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
-| Features on Demand | Steps Recorder | `feat.cap.app.stepsrecorder` | 10 and later | low |  | yes | frees space | verified |
-| Features on Demand | WordPad | `feat.cap.microsoft.windows.wordpad` | 10 and later | low |  | yes | frees space | verified |
-| Features on Demand | Math Input Panel | `feat.cap.mathrecognizer` | 10 and later | low |  | yes | frees space | community |
-| Features on Demand | PowerShell ISE | `feat.cap.microsoft.windows.powershell.ise` | 10 and later | low |  | yes | frees space | community |
-| Features on Demand | Windows Fax and Scan | `feat.cap.print.fax.scan` | 10 and later | low |  | yes | frees space | community |
-| Features on Demand | XPS Viewer | `feat.cap.xps.viewer` | 10 and later | low |  | yes | frees space | community |
+| Features on Demand | Steps Recorder | `feat.cap.app.stepsrecorder` | 10 2004 and later | low |  | yes | frees space | verified |
+| Features on Demand | WordPad | `feat.cap.microsoft.windows.wordpad` | 10 2004 and later | low |  | yes | frees space | verified |
+| Features on Demand | Math Input Panel | `feat.cap.mathrecognizer` | 10 1809 and later | low |  | yes | frees space | community |
+| Features on Demand | PowerShell ISE | `feat.cap.microsoft.windows.powershell.ise` | 10 2004 and later | low |  | yes | frees space | community |
+| Features on Demand | Windows Fax and Scan | `feat.cap.print.fax.scan` | 10 2004 and later | low |  | yes | frees space | community |
+| Features on Demand | XPS Viewer | `feat.cap.xps.viewer` | 10 1803 and later | low |  | yes | frees space | community |
 | Features on Demand | Windows Media Player Legacy | `feat.cap.media.windowsmediaplayer` | 10 and later | moderate |  | yes | frees space | community |
-| Features on Demand | Internet Explorer 11 (used by IE mode in Edge) | `feat.cap.browser.internetexplorer` | 10 and later | moderate |  | yes | frees space | community |
-| Features on Demand | Quick Assist (legacy Windows 10 capability) | `feat.cap.app.support.quickassist` | 10 and later | low |  | yes | frees space | community |
-| Features on Demand | Exchange ActiveSync and Internet Mail sync engine | `feat.cap.onecoreuap.onesync` | 10 and later | low |  | yes | frees space | community |
-| Features on Demand | Mixed Reality | `feat.cap.analog.holographic.desktop` | 10 and later | low |  | yes | frees space | community |
+| Features on Demand | Internet Explorer 11 (used by IE mode in Edge) | `feat.cap.browser.internetexplorer` | 10 1703 and later | moderate |  | yes | frees space | community |
+| Features on Demand | Quick Assist (legacy Windows 10 capability) | `feat.cap.app.support.quickassist` | 10 1607 and later | low |  | yes | frees space | community |
+| Features on Demand | Exchange ActiveSync and Internet Mail sync engine | `feat.cap.onecoreuap.onesync` | 10 1709 and later | low |  | yes | frees space | community |
+| Features on Demand | Mixed Reality | `feat.cap.analog.holographic.desktop` | 10 1703 and later | low |  | yes | frees space | community |
 | Features on Demand | VBScript | `feat.cap.vbscript` | 11 21H2 and later | moderate |  | yes | frees space | verified |
 | Features on Demand | WMIC command-line tool | `feat.cap.wmic` | 11 21H2 and later | low |  | yes | frees space | verified |
-| Features on Demand | Paint (Windows 10 capability) | `feat.cap.microsoft.windows.mspaint` | 10 and later | moderate |  | yes | frees space | community |
+| Features on Demand | Paint (Windows 10 capability) | `feat.cap.microsoft.windows.mspaint` | 10 2004 and later | moderate |  | yes | frees space | community |
 | Optional features | SMB 1.0/CIFS file sharing (reboot) | `feat.opt.smb1protocol` | 8 and later | moderate |  | yes | frees space | verified |
 | Optional features | Windows PowerShell 2.0 engine (reboot) | `feat.opt.microsoftwindowspowershellv2root` | 8 and later | low |  | yes | frees space | verified |
 | Optional features | Work Folders client (reboot) | `feat.opt.workfolders-client` | 8.1 and later | low |  | yes | frees space | community |
@@ -2462,7 +2533,7 @@ Read the folder before you share it.
 | Optional features | Microsoft Defender Application Guard (reboot) | `feat.opt.windows-defender-applicationguard` | 10 and later | low |  | yes | frees space | verified |
 | Optional features | DirectPlay (reboot) | `feat.opt.directplay` | 8 and later | low |  | yes | frees space | community |
 
-### Debloat: Ads, AI & telemetry (69)
+### Debloat: Ads, AI & telemetry (71)
 
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
@@ -2473,13 +2544,13 @@ Read the folder before you share it.
 | Suggestions & sponsored apps | Turn off Microsoft consumer experiences (policy) | `ads.consumer` | 10 1607 and later | low |  | yes | less background work | verified |
 | Suggestions & sponsored apps | Turn off cloud optimized content (policy) | `ads.cloudcontent` | 10 20H2 and later | low |  | yes | none | verified |
 | Search | Turn off web results in Start search | `ads.bingsearch` | 10 2004 and later | low |  | yes | none | community |
-| Search | Turn off web results in Windows Search (policy) | `ads.websearch.policy` | 10 1803 and later | low |  | yes | none | verified |
+| Search | Turn off web results in Windows Search (policy) | `ads.websearch.policy` | 10 1607 and later | low |  | yes | none | verified |
 | AI & widgets | Disable Widgets (policy) | `ads.widgets` | 11 21H2 and later | low |  | yes | less background work | verified |
 | AI & widgets | Block Recall and snapshot saving (policy) (reboot) | `ads.recall` | 11 24H2 and later | low |  | yes | less background work | verified |
-| AI & widgets | Hide Copilot button and set legacy TurnOffWindowsCopilot | `ads.copilot.legacy` | 10 21H2 to 11 23H2 | low |  | yes | none | verified |
+| AI & widgets | Hide Copilot button and set legacy TurnOffWindowsCopilot | `ads.copilot.legacy` | 11 21H2 to 11 23H2 | low |  | yes | none | verified |
 | AI & widgets | Stop Microsoft Edge Update installing Copilot (policy) | `ads.copilot.noinstall` | 10 and later | low |  | yes | none | verified |
 | Privacy | Turn off advertising ID | `ads.adid` | 10 and later | low |  |  | none | community |
-| Privacy | Turn off tailored experiences | `ads.tailored` | 10 and later | low |  |  | none | community |
+| Privacy | Turn off tailored experiences | `ads.tailored` | 10 1703 and later | low |  |  | none | community |
 | Privacy | Stop publishing activity history (policy) | `ads.activityfeed` | 10 1709 and later | low |  | yes | none | verified |
 | Privacy | Never ask for feedback | `ads.feedback` | 10 and later | low |  |  | none | verified |
 | Telemetry | Set diagnostic data to Required (policy) | `ads.telemetry.required` | 10 and later | low |  | yes | none | verified |
@@ -2509,10 +2580,12 @@ Read the folder before you share it.
 | Suggestions & sponsored apps | Keep Microsoft News, Weather and Solitaire off this PC (policy) (dataloss) | `ads.inboxapps.policy` | 11 24H2 and later | moderate |  | yes | frees space | verified |
 | Suggestions & sponsored apps | Turn off Spotlight in Settings, notifications, the desktop and after updates (policy) | `ads.spotlight.more` | 10 1803 and later | low |  | yes | less background work | verified |
 | Suggestions & sponsored apps | Turn off Windows tips (policy) | `ads.tips.policy` | 10 1607 and later | low |  | yes | less background work | verified |
+| Suggestions & sponsored apps | Turn off live tiles in the Windows 10 Start menu (policy) | `ads.livetiles` | 10 1803 to 10 22H2 | low |  | yes | less background work | verified |
 | Suggestions & sponsored apps | Turn off Microsoft account content in Windows (policy) | `ads.accountcontent` | 11 21H2 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Turn off Get Started (policy) | `ads.getstarted.policy` | 11 24H2 and later | low |  | yes | none | inference |
 | AI & widgets | Turn off News and interests on the Windows 10 taskbar (policy) | `ads.newsinterests` | 10 1909 to 10 22H2 | low |  | yes | less background work | verified |
-| Telemetry | Turn off the Windows Customer Experience Improvement Program (policy) | `ads.ceip` | 10 2004 and later | low |  | yes | less background work | verified |
+| AI & widgets | Remove the Meet Now icon from the Windows 10 taskbar (policy) | `ads.meetnow` | 10 1903 to 10 22H2 | low |  | yes | none | verified |
+| Telemetry | Turn off the Windows Customer Experience Improvement Program (policy) | `ads.ceip` | 10 and later | low |  | yes | less background work | verified |
 | Telemetry | Limit the logs and memory dumps sent with diagnostic data (policy) | `ads.diaglogs.limit` | 11 21H2 and later | low |  | yes | none | verified |
 | Telemetry | Turn off app usage tracing for compatibility data (policy) | `ads.appinventory` | 11 24H2 and later | low |  | yes | less background work | verified |
 | Privacy | Stop syncing the clipboard across devices (policy) | `ads.cloudclipboard` | 10 1809 and later | low |  | yes | none | verified |
@@ -2521,7 +2594,7 @@ Read the folder before you share it.
 | Privacy | Stop sending inking and typing data to Microsoft (policy) | `ads.inking.policy` | 10 1803 and later | low |  | yes | none | verified |
 | Privacy | Never ask for feedback, all accounts (policy) | `ads.feedback.policy` | 10 1607 and later | low |  | yes | none | verified |
 | Privacy | Turn off the advertising ID, all accounts (policy) | `ads.adid.policy` | 10 1607 and later | low |  | yes | none | verified |
-| Privacy | Turn off Windows settings backup for work accounts (policy) | `ads.settingsbackup` | 10 2004 and later | moderate |  | yes | none | verified |
+| Privacy | Turn off Windows settings backup for work accounts (policy) | `ads.settingsbackup` | 10 22H2 and later | moderate |  | yes | none | verified |
 | Microsoft 365 Apps | Send only required diagnostic data from Office (policy) | `ads.office.diagdata` | 7 SP1 and later | low |  | yes | none | verified |
 | Microsoft 365 Apps | Turn off optional connected experiences in Office (policy) | `ads.office.connected` | 7 SP1 and later | low |  | yes | none | verified |
 | Developer tools | Opt out of PowerShell 7 telemetry | `ads.pwshtelemetry` | 7 SP1 and later | low |  |  | none | verified |
