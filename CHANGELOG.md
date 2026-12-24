@@ -2,6 +2,38 @@
 
 A short summary of each version. REFERENCE.md section 9 has the full account of each, with sources.
 
+## 1.14.0
+
+A review of the whole script on Windows 11 26H2, with the catalog held against what Microsoft, Google and Mozilla
+document today. Nine items are new, none of them pre-checked. (REFERENCE.md 9.26)
+
+**Items that did harm or were wrong.** "Microsoft 365 Copilot (Office hub)" was pre-checked; from version 150 on that
+package belongs to the Copilot desktop app, and removing it hid Copilot and left it installed. Fettle removes older
+versions only, and no longer by default. "OneNote for Windows 10" was pre-checked too, although notes that never synced go
+with it. Print 3D and Mobile Plans, both retired, are no longer pre-checked. The Recall item is not offered on Home,
+where Windows ignores it.
+
+**New items.** Uninstall the Copilot desktop app, and stop Edge Update installing it. Gemini, AI Mode and Help me write in
+Chrome. Chrome's promotions and running in the background. Firefox's sponsored content, and its telemetry and studies.
+Microsoft account notifications, third-party suggestions in Spotlight, and web results in Search by policy. Three Edge items
+set more values, and startup apps installed from the Store are listed with the others.
+
+**Safer.** Every drive root is protected, also of drives Fettle does not know. A file changed since the check is not
+deleted. More registry values that start programs or switch off logging are refused. Elevated, backups and logs are written
+so that no other program can change them, and nothing is made through a link or on a network path before it is refused.
+`-Include` with an empty list stops, where it used to clean the Safe preset.
+
+**Fixed.** Paths over 260 characters are cleaned in Windows PowerShell 5.1. A service that does not stop no longer hangs a
+run. The BitLocker wipe is done when Windows is, not when it starts. A program whose uninstaller returns a code of its own
+counts as removed when it is gone. When Windows cannot list the apps it gives new accounts, Fettle says so. "Reset Windows
+Update components" also clears the download queue where Windows 10 and 11 keep it. Clipboard history is
+cleared from PowerShell 7 too. Encrypted sessions, shared dictionaries and GPU caches of Edge and Chrome were missed, and
+so were Firefox profiles that profiles.ini no longer names.
+
+**The window.** Re-check this PC finds new startup apps, tasks and apps. Text on a selected row is readable in the contrast
+theme, reports open at the top, errors in Settings stay in view, and an unexpected error is shown and does not close the
+window. After Cancel the status says how far the run came.
+
 ## 1.13.3
 
 Run as administrator, Fettle can be another account than yours: where Windows 11's Administrator protection is on, Windows

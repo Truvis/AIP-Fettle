@@ -88,7 +88,7 @@ if ($Part -eq 'modes') {
     $r = Invoke-Fettle @('-List', '-MaxRisk', 'low'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'sys\.temp\.user') '-List'
     $r = Invoke-Fettle @('-List', '-All', '-Category', 'Debloat*'); Assert-E2e ($r.Code -eq 0 -and $r.Text -match 'n/a: ') '-List -All gives the reasons'
     $csvPath = Join-Path $Out 'catalog.csv'
-    $r = Invoke-Fettle @('-ExportCatalog', $csvPath); Assert-E2e ($r.Code -eq 0 -and @(Import-Csv -LiteralPath $csvPath).Count -ge 455) '-ExportCatalog writes every item'
+    $r = Invoke-Fettle @('-ExportCatalog', $csvPath); Assert-E2e ($r.Code -eq 0 -and @(Import-Csv -LiteralPath $csvPath).Count -ge 464) '-ExportCatalog writes every item'
     foreach ($bad in @(@('-Run', '-Analyze'), @('-RunReport', '-BugReport'), @('-List', '-RunFolder', 'C:\x'), @('-Analyze', '-Exclude', 'no.such.item'), @('-Analyze', '-Include', 'no.such.item'), @('-Restore', 'C:\no\such\run'), @('-Analyze', '-CatalogPath', 'C:\no\such.json'))) {
         $r = Invoke-Fettle ($bad + $(if (@('-Run', '-RunReport') -notcontains $bad[0]) { @('-LogRoot', $runs) })); Assert-E2e ($r.Code -eq 2) "a wrong command line exits 2: $($bad -join ' ')"
     }
@@ -668,7 +668,7 @@ if (@('window', 'controls') -contains $Part) {
         $null = Wait-For { $analyze.Current.IsEnabled } 60 'the analysis stops'
         $t2 = $sw.Elapsed.TotalSeconds
         Assert-E2e (($t2 - $t1) -lt 10) ('Cancel answers: pressed after {0:N1} s, stopped {1:N1} s later' -f $t1, ($t2 - $t1))
-        $rep = Read-Report (Get-NewestRun 'analyze'); Assert-E2e ($rep.cancelled -and @($rep.items | Where-Object { $_.status -eq 'cancelled' }).Count -gt 0) "Cancel stops the analysis, and the report says so ($(& $text 'TxtStatus'))"
+        $rep = Read-Report (Get-NewestRun 'analyze'); Assert-E2e ($rep.cancelled -and (& $text 'TxtStatus') -match '^Analyze stopped by Cancel' -and @($rep.items | Where-Object { $_.status -eq 'cancelled' }).Count -gt 0) "Cancel stops the analysis, and the report says so ($(& $text 'TxtStatus'))"
 
         # Settings: a theme, an option, and the community rules, downloaded
         $items = [int]([regex]::Match((& $text 'TxtHeaderSub'), '(\d+) items').Groups[1].Value)

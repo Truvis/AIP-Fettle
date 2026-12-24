@@ -2,7 +2,7 @@
 
 **Cleanup, reset and debloat for Windows 7 SP1, 8.1, 10 and 11, in one PowerShell file.**
 
-Version 1.13.3 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
+Version 1.14.0 · Windows PowerShell 5.1 · no installer, no dependencies, no telemetry · MIT licence
 
 ![The Fettle window in its Light theme, not elevated, just opened, with the Safe cleanup preset selected: the header with the logo and the Settings, Undo a run, Run folder, Report a bug and About buttons; Selection report beside the count of 12 selected; the tree's two sections, File cleanup with 3.19 GB and OS cleanup with 7.1 MB, and their categories with what each would free, System cleanup 3.06 GB; on the right the Selection report: 12 items, 3.12 GB to free measured on 4 items, 2 measured only as administrator and 5 counted only when they run, with Copy and Save as CSV and a table of the items by size, risk and whether selected, the current user temp folder first with 3.05 GB; and at the bottom At least 3.12 GB to free beside Analyze, Run selected and Cancel](docs/images/window-start.png)
 
@@ -48,7 +48,7 @@ them. [Quick start](#quick-start) does the same by hand and suggests a safe orde
 ## What it does
 
 Fettle covers the same ground as CCleaner and BleachBit, plus Windows resets, bloatware removal and the privacy, ads
-and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 455 items in 14
+and AI settings. Everything it can do is an **item** in the catalog embedded in `Fettle.ps1`: 464 items in 14
 categories. Each item records its risk, what it touches, whether it needs elevation, the Windows versions it was
 checked for, and the sources behind it.
 
@@ -69,12 +69,12 @@ storage, and removing apps, features, services and startup entries. A third sect
 | Repair & reset | 17 | Shell caches, apps, Search, system settings, system files, app data resets |
 | Storage & optimization | 19 | Disk Cleanup handlers, drivers and devices, restore points, drives, Storage Sense |
 | Wipe | 3 | Free space, page file |
-| Debloat: Microsoft apps | 77 | Consumer and promotional, retired, utilities, AI and widgets, Xbox |
+| Debloat: Microsoft apps | 78 | Consumer and promotional, retired, utilities, AI and widgets, Xbox |
 | Debloat: Third-party & OEM | 102 | Sponsored Store apps, Dell, HP, Lenovo, ASUS, Acer, MSI, Samsung and LG apps, trialware |
 | Debloat: Optional features | 28 | Features on Demand, optional features |
-| Debloat: Ads, AI & telemetry | 49 | Suggestions and sponsored apps, Search, AI and widgets, telemetry, browser and Office policies |
+| Debloat: Ads, AI & telemetry | 57 | Suggestions and sponsored apps, Search, AI and widgets, telemetry, browser and Office policies |
 
-At start-up Fettle also offers your enabled startup apps, enabled scheduled tasks outside `\Microsoft\`, and Store
+At start-up Fettle also offers your enabled startup apps (those from the Store too), enabled scheduled tasks outside `\Microsoft\`, and Store
 apps the catalog does not describe.
 
 **Community rules.** Settings can download `winapp2.ini`, the community cleaning rules that CCleaner and BleachBit
@@ -243,7 +243,7 @@ free space on C:, so it says how to free some.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/catalog-dark.png">
-  <img alt="Horizontal stacked bar chart of the 455 catalog items per category, split by risk. Totals: 39 safe, 261 low, 108 moderate, 47 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
+  <img alt="Horizontal stacked bar chart of the 464 catalog items per category, split by risk. Totals: 39 safe, 268 low, 109 moderate, 48 high. The full numbers are in the table below." src="docs/images/catalog-light.png">
 </picture>
 
 <details>
@@ -252,9 +252,9 @@ free space on C:, so it says how to free some.
 | Category | Safe | Low | Moderate | High | Total |
 |---|---:|---:|---:|---:|---:|
 | Debloat: Third-party & OEM | 0 | 39 | 47 | 16 | 102 |
-| Debloat: Microsoft apps | 0 | 59 | 15 | 3 | 77 |
+| Debloat: Microsoft apps | 0 | 58 | 16 | 4 | 78 |
+| Debloat: Ads, AI & telemetry | 0 | 55 | 2 | 0 | 57 |
 | Browsers | 14 | 15 | 16 | 7 | 52 |
-| Debloat: Ads, AI & telemetry | 0 | 47 | 2 | 0 | 49 |
 | Applications | 0 | 25 | 3 | 0 | 28 |
 | Debloat: Optional features | 0 | 21 | 6 | 1 | 28 |
 | System cleanup | 18 | 7 | 1 | 0 | 26 |
@@ -265,14 +265,14 @@ free space on C:, so it says how to free some.
 | Network | 3 | 1 | 3 | 5 | 12 |
 | Windows Update & servicing | 1 | 4 | 0 | 2 | 7 |
 | Wipe | 0 | 0 | 1 | 2 | 3 |
-| **All** | **39** | **261** | **108** | **47** | **455** |
+| **All** | **39** | **268** | **109** | **48** | **464** |
 
 </details>
 
 ### The development checks
 
 The four checks in `dev/` run without PowerShell. The image is their real output for 1.11.0, in Git Bash on the
-Windows test PC; the table under [Development](#development) says what each one checks and has the results for 1.13.3.
+Windows test PC; the table under [Development](#development) says what each one checks and has the results for 1.14.0.
 
 ![Terminal output: SHA256SUMS OK; lint_catalog 0 errors with 761 of 761 reference cases passing; ps_static_check 0 errors; ps_audit 50 review notes and no errors; mutation_lint 264 of 265 planted bugs caught, the one left needing a case-sensitive file system](docs/images/dev-checks.png)
 
@@ -415,7 +415,7 @@ The help block at the top of the file documents every switch: `Get-Help .\Fettle
 | `-NoRestorePoint`, `-NoRegistryBackup`, `-NoEventLogArchive` | Skip the restore point, the registry export or the event log archive. Not recommended. |
 | `-Winapp2 <path>` | Use this `winapp2.ini` for the community rules. With `-List`, `-Analyze` and `-Run` its rules are items in the categories `winapp2: Web browsers` to `winapp2: Other` (`-Category 'winapp2*'` selects them all); in the window it takes the place of the copy Settings downloads. |
 | `-CatalogPath <path>` | Use a catalog JSON file instead of the embedded one (still bound by every guardrail). |
-| `-LogRoot <folder>` | Where run folders go (default `%LOCALAPPDATA%\Fettle\runs`). |
+| `-LogRoot <folder>` | Where run folders go (default `%LOCALAPPDATA%\Fettle\runs`): a folder on a drive letter, not on a network path. |
 | `-Force`, `-Quiet`, `-NoRelaunch` | Skip the confirmation, print less, stay in PowerShell 7. |
 | `-Theme <name>` | The window only: `Auto` (follow Windows, the default), `Light`, `Graphite`, `Sand`, `Ocean`, `Midnight`, `Forest`, `Cyberpunk`, `Starship` or `Phosphor`. Without it the window uses the theme last picked in Settings. |
 
@@ -518,7 +518,7 @@ email addresses is best effort.
 
 | Path | What it is |
 |---|---|
-| `Fettle.ps1` | The tool (version 1.13.3): engine, window, catalog, known issues and self-test in one file |
+| `Fettle.ps1` | The tool (version 1.14.0): engine, window, catalog, known issues and self-test in one file |
 | `REFERENCE.md` | The research behind every item, every known issue with its fix, and what changed in each version |
 | `CHANGELOG.md` | A short summary of each version |
 | `SHA256SUMS` | The SHA-256 of `Fettle.ps1`, to check a copy before running it |
@@ -539,13 +539,13 @@ python3 -I dev/ps_audit.py
 python3 -I dev/mutation_lint.py
 ```
 
-| Tool | What it does | Result for 1.13.3 |
+| Tool | What it does | Result for 1.14.0 |
 |---|---|---|
-| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 824/824 corpus cases pass |
+| `lint_catalog.py` | Checks the catalog and the known-issues table against their schemas and the engine's rules, and replays the shared test corpus through the Python reference | 0 errors, 0 warnings; 839/839 corpus cases pass |
 | `ps_static_check.py` | Brackets, PowerShell 7-only syntax, undefined functions and variables, the control names of the window, Settings and About, the themes and the logo, and the embedded C# (with `FETTLE_EXTRACT_DIR` set, it writes the C# out for a compile test) | 0 errors |
-| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 53 review notes on possible output leaks |
-| `mutation_lint.py` | Plants 276 bugs, each in a copy of its own, and checks that the right check catches each (two to three minutes) | 276/276 caught |
-| `e2e.ps1` | End-to-end tests: starts Fettle as a user does, plants data, runs items for real, reads the reports, undoes the run, and works the window. **It changes the machine it runs on**, so it stops without `-Disposable`; meant for the hosted runners | 177/177 checks pass on Windows Server 2022 and on 2025 |
+| `ps_audit.py` | Whole-program audit: every call binds to its function's parameters, `-f` format strings, regex literals (`--json` writes them for `dotnet/RegexCheck.cs`), output that leaks into return values | 0 errors; 63 review notes on possible output leaks |
+| `mutation_lint.py` | Plants 280 bugs, each in a copy of its own, and checks that the right check catches each (two to three minutes) | 280/280 caught |
+| `e2e.ps1` | End-to-end tests: starts Fettle as a user does, plants data, runs items for real, reads the reports, undoes the run, and works the window. **It changes the machine it runs on**, so it stops without `-Disposable`; meant for the hosted runners | Not run yet; 1.13.3 passed 177/177 on Windows Server 2022 and on 2025 |
 | `winapp2_profile.py` | Shows what the winapp2 importer would accept, skip and refuse for a given `winapp2.ini` | |
 | `theme_check.py` | The theme table: every colour pair that carries text or meaning against its WCAG 2.2 contrast in every theme, every colour used, no colour of its own in the window code. `ps_static_check.py` runs it | 0 findings |
 | `logo.py` | Draws the logo: the outline and the icon in `Fettle.ps1` (`--write`) and `docs/images/logo.svg`. `ps_static_check.py` checks that `Fettle.ps1` holds what it draws | |

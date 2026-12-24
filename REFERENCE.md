@@ -53,7 +53,7 @@ Refusals are by design. Imported rules never touch `System32`/`WinSxS`/`assembly
 | winapp2 | No exceptions at all; user-data roots refused even for a specific file name. Since 1.7.0, a rule that can also delete the unsaved work, captures, bookmarks, libraries and backups in `$script:FettleWinapp2DataWarn` is imported as high risk with the `dataloss` flag, so the run confirmation names it; a rule not marked is refused them (9.12). | Community content is less vetted than the catalog. |
 | Reparse points | Never followed, never deleted. Elevated deletes go through SafeFs: each entry is opened by handle without following a final link, the handle's real path is read back, and the delete happens through the handle only while that path is still inside the folder being cleaned. The folder itself must lead where its path says. Without SafeFs an elevated run skips folders that other accounts can write to. On Windows 11, in a PowerShell started for Fettle, RedirectionGuard stops the process following junctions that non-administrators made (section 9.6, F1). | Junction redirection of privileged deletes is a standard local privilege-escalation pattern: an arbitrary delete as administrator leads to SYSTEM [VERIFIED: https://www.zerodayinitiative.com/blog/2022/3/16/abusing-arbitrary-file-deletes-to-escalate-privilege-and-other-great-tricks]. A check made before the delete is not enough, because the folder can be swapped between the check and the delete. |
 | Path normalization | Trailing dots and spaces stripped per segment, `.`/`..` collapsed, 8.3 names expanded, UNC/device/ADS paths rejected, before any comparison. | `C:\Windows.\System32` is `C:\Windows\System32` to Win32 [INFERENCE: Win32 path normalization strips trailing dots and spaces]. |
-| Registry | No deletes under `HKLM\SYSTEM`, `SECURITY`, `SAM`, `HARDWARE`, `BCD00000000`, or at or above `...\CurrentVersion`, `Classes`, `Policies`, `WOW6432Node`. No value writes under those system hives either, with two allowlisted exceptions that an item must also opt into: `ClearPageFileAtShutdown` (4.10) and WDigest `UseLogonCredential`, which `sec.wdigest.remove` deletes (9.6). Every deleted key, including the children removed by the `subkeys` mode, is exported first; if the export fails the delete is skipped. `HKLM\COMPONENTS` and `HKLM\DRIVERS` are closed too (9.22). | Recoverability, and an exception list short enough to review at a glance. |
+| Registry | No deletes under `HKLM\SYSTEM`, `SECURITY`, `SAM`, `HARDWARE`, `BCD00000000`, or at or above `...\CurrentVersion`, `Classes`, `Policies`, `WOW6432Node`. No value writes under those system hives either, with one allowlisted exception that an item must also opt into: `ClearPageFileAtShutdown` (4.10). Every deleted key, including the children removed by the `subkeys` mode, is exported first; if the export fails the delete is skipped. `HKLM\COMPONENTS` and `HKLM\DRIVERS` are closed too (9.22). | Recoverability, and an exception list short enough to review at a glance. |
 | Registry deny list | Whatever catalog is loaded, no item may write the values Windows reads to start programs (Run keys, Image File Execution Options, Winlogon, AppInit_DLLs, file associations under `Classes`, App Paths, Active Setup, shell extensions, Group Policy scripts, netsh helpers, credential providers, uninstall commands) or switch off UAC, Defender, PowerShell logging or command-line auditing. Deleting a `Run` value is still allowed; turning a logging switch off by deleting it is not. Certificates, the scheduled tasks' store, service groups, `ProfileList`, servicing state, `Cryptography` and `HKLM\SOFTWARE\Fettle` may not be changed at all (9.22). | A catalog loaded with `-CatalogPath` must not be able to install persistence (ATT&CK T1547.001, T1546.012, T1546.010, T1546.001) or weaken defences (T1548.002, T1562.001) with Fettle's elevation (9.6, F4). |
 | Policy keys | Items that write `HKCU\Software\Policies` or `HKCU\...\CurrentVersion\Policies` must ask for elevation. | Only SYSTEM and Administrators can write those trees [INFERENCE: demonstrated in a public advisory, https://seclists.org/fulldisclosure/2025/Jun/13; Microsoft does not state it]. The lint enforces this, and on its first run it found two items that would have failed with access denied. |
 | Environment variables | `HKCU\Environment` accepts only the two allowlisted telemetry opt-outs, enforced by the engine and the lint. | Every program the user starts inherits that environment, `PATH` included. |
@@ -85,7 +85,7 @@ There is a conflict here. Microsoft said in 2018 that Disk Cleanup was "being de
 Shader caches (DirectX, NVIDIA, AMD, Intel) are rebuilt on demand, so clearing them makes games stutter until rebuilt. That is why their performance tag is `slower-short`. The Delivery Optimization cache has a supported cmdlet, `Delete-DeliveryOptimizationCache` (1903 and later), and its size comes from `Get-DeliveryOptimizationPerfSnap` [VERIFIED: https://learn.microsoft.com/windows/deployment/do/waas-delivery-optimization-monitor]. The CRL/OCSP URL cache is cleared with `certutil -urlcache * delete` [VERIFIED: https://support.microsoft.com/kb/2328240].
 
 ### 4.2 Windows Update and servicing
-The component store is cleaned only through DISM. `StartComponentCleanup` removes superseded components now rather than after the scheduled task's 30-day grace period. `/ResetBase` makes every installed update permanent, so they can no longer be uninstalled. `/AnalyzeComponentStore` reports the real size, which is smaller than Explorer shows because of hard links [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder]. The Windows Update reset follows Microsoft's manual procedure: stop BITS, wuauserv and CryptSvc; delete `qmgr*.dat`; rename `SoftwareDistribution\DataStore`, `\Download` and `catroot2`; restart [VERIFIED: https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-resources]. Fettle renames with a run-specific suffix and journals it, so `-Restore` can put the folders back. The optional SDDL reset and the legacy `regsvr32` list are not run.
+The component store is cleaned only through DISM. `StartComponentCleanup` removes superseded components now rather than after the scheduled task's 30-day grace period. `/ResetBase` makes every installed update permanent, so they can no longer be uninstalled. `/AnalyzeComponentStore` reports the real size, which is smaller than Explorer shows because of hard links [VERIFIED: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder]. The Windows Update reset follows Microsoft's manual procedure: stop BITS, wuauserv and CryptSvc; delete `qmgr*.dat` (since 1.14.0 also `qmgr.db` and `edb*`, where Windows 10 and 11 keep the queue); rename `SoftwareDistribution\DataStore`, `\Download` and `catroot2`; restart [VERIFIED: https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-resources]. Fettle renames with a run-specific suffix and journals it, so `-Restore` can put the folders back. The optional SDDL reset and the legacy `regsvr32` list are not run.
 
 ### 4.3 Logs, dumps and diagnostics
 Clearing logs frees little space and destroys the evidence used to diagnose crashes, failed updates and intrusions, so most of these items are opt-in, forensic-flagged and mapped to ATT&CK. Clearing an event log writes System event 104, and clearing Security writes event 1102 with the account that did it [VERIFIED: https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-1102]. Fettle uses `wevtutil cl <log> /bu:<file>` so each log is archived to the run folder first [VERIFIED: https://learn.microsoft.com/windows-server/administration/windows-commands/wevtutil]. Prefetch is a myth: deleting `*.pf` makes launches slower until Windows relearns them, so Fettle offers it only as a privacy item [VERIFIED: https://learn.microsoft.com/en-us/archive/blogs/ryanmy/misinformation-and-the-the-prefetch-flag]. PSReadLine history is T1070.003 [VERIFIED: https://attack.mitre.org/techniques/T1070/003/].
@@ -157,7 +157,7 @@ Bloat arrives four ways:
 - **OEM Store apps and desktop software.**
 - **Trialware.**
 
-Microsoft now offers a supported route for managed devices: the "Remove default Microsoft Store packages from the system" policy (CSP `RemoveDefaultMicrosoftStorePackages`). It covers 25 apps, on Windows 11 Enterprise and Education 25H2 only [VERIFIED: https://techcommunity.microsoft.com/blog/windows-itpro-blog/policy-based-removal-of-pre-installed-microsoft-store-apps/4463835]. On those devices, use the policy and let Fettle handle everything else.
+Microsoft now offers a supported route for managed devices: the "Remove default Microsoft Store packages from the system" policy (CSP `RemoveDefaultMicrosoftStorePackages`). It covers 25 apps, on Windows 11 Enterprise and Education, first 25H2 only [VERIFIED: https://techcommunity.microsoft.com/blog/windows-itpro-blog/policy-based-removal-of-pre-installed-microsoft-store-apps/4463835] and now 24H2 and later [VERIFIED: `AppxPackageManager.admx` in Windows 11 26H2, build 26300]. On those devices, use the policy and let Fettle handle everything else.
 
 Retirement status changes what removal costs. The following are verified against Microsoft's deprecated and removed lists [VERIFIED: https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features] [VERIFIED: https://learn.microsoft.com/en-us/windows/whats-new/removed-features]:
 
@@ -215,22 +215,24 @@ These items are configuration, not cleaning. Every value is journaled. The per-u
 | Cloud optimized content, consumer experiences | Policies offered only where the edition honours them (Enterprise, Education, IoT Enterprise). |
 | DiagTrack service, CEIP tasks | Disabled as in Microsoft's VDI tool (`community`), now including Autochk `Proxy` and the Disk Diagnostic data collector. They stop data reaching reporting features such as Windows Update for Business reports. |
 | Click to Do, Settings agent, Paint AI | `DisableClickToDo` (device and user), `DisableSettingsAgent` (Enterprise, Education, IoT Enterprise), and Paint's `DisableCocreator`, `DisableGenerativeFill` and `DisableImageCreator` [VERIFIED: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai]. |
-| Notepad AI | The `DisableAIFeaturesInNotepad` policy (Windows 11 22H2 and Notepad 11.2503.16.0 or later) [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/manage-notepad]. The page gives no registry value. Fettle writes `HKLM\SOFTWARE\Policies\WindowsNotepad\DisableAIFeatures = 1`, as Win11Debloat does, so the item is `inference`. |
+| Notepad AI | The `DisableAIFeaturesInNotepad` policy (Windows 11 22H2 and Notepad 11.2503.16.0 or later) [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/manage-notepad]. Fettle writes the registry value the page gives, `HKLM\SOFTWARE\Policies\WindowsNotepad\DisableAIFeatures = 1`. |
 | Microsoft Edge | Copilot and AI features, new tab ads and shopping, background mode and startup boost, and diagnostic data at Required (`DiagnosticData = 1`; Microsoft labels 0 "not recommended") [VERIFIED: https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies]. Some debloaters still set the obsolete `CopilotCDPPageContext` and the deprecated `WalletDonationEnabled`; Fettle does not write them. The desktop shortcut that comes back after updates is removed with the Edge Update policy `RemoveDesktopShortcutDefault = 1`, which deletes system-level shortcuts only; value 2 would also delete shortcuts users made, so Fettle never uses it. `CreateDesktopShortcutDefault = 0` covers new installs [VERIFIED: https://learn.microsoft.com/en-us/deployedge/microsoft-edge-update-policies]. |
 | Secure DNS side effect | Any browser policy makes Edge, Chrome and Brave treat the PC as managed. An Edge engineer explains that anything listed in `edge://policy` counts [INFERENCE: Microsoft Tech Community, https://techcommunity.microsoft.com/discussions/edgeinsiderenterprise/found-a-bug-in-edge-87-policy/1801503]. On a managed device Edge sends no DNS-over-HTTPS queries unless `DnsOverHttpsMode` is set [VERIFIED: https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/dnsoverhttpsmode], and Chrome disables Secure DNS "via the presence of one or more enterprise policies" [VERIFIED: https://blog.chromium.org/2020/05/a-safer-and-more-private-browsing-DoH.html]. Every browser policy item now says so, and three opt-in items set `DnsOverHttpsMode = automatic` (DoH when the provider supports it, plain DNS on error) for Edge, Chrome and Brave. The lint rejects a browser policy item that does not mention it. |
 | Brave | Rewards, Wallet, VPN, Leo AI chat, News and the usage ping, using Brave's documented policy names, which Brave says work through the registry on Home too [VERIFIED: https://support.brave.app/hc/en-us/articles/360039248271]. Brave names the key (`Software\Policies\BraveSoftware\Brave`) but not the hive; HKLM is where Chromium reads machine policy, so the items are `inference`. |
 | CEIP, clipboard, settings sync, background apps | `CEIPEnable = 0`, which also stops Application Telemetry and the Inventory Collector [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-icm, https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-appcompat]. `AllowCrossDeviceClipboard = 0` (Pro and up, 1809 and later) [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy]. `DisableSettingSync = 2` with `DisableSettingSyncUserOverride = 1`, and `LetAppsRunInBackground = 2`, both from Microsoft's connection guide. The guide warns that blocking background apps can break Cortana and Search, so that item is moderate risk [VERIFIED: https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services]. |
 | Office and developer tools | Microsoft 365 Apps: diagnostic data at Required and optional connected experiences off, per user (version 1904 and later) [VERIFIED: https://learn.microsoft.com/en-us/microsoft-365-apps/privacy/manage-privacy-controls]. PowerShell 7 (`POWERSHELL_TELEMETRY_OPTOUT`) [VERIFIED: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_telemetry]. The .NET SDK (`DOTNET_CLI_TELEMETRY_OPTOUT`) [VERIFIED: https://learn.microsoft.com/en-us/dotnet/core/tools/telemetry]. Visual Studio (`SQM\OptIn = 0`) [VERIFIED: https://learn.microsoft.com/en-us/visualstudio/ide/visual-studio-experience-improvement-program]. Each appears only when its product is installed. The two environment variables reach programs started after the next sign-in, because Windows builds a user's environment at sign-in [INFERENCE: the registry write does not broadcast the change to Explorer]. |
-| Device metadata | `PreventDeviceMetadataFromNetwork = 1` stops manufacturer apps and metadata from downloading when hardware connects [VERIFIED: https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services]. |
+| Device metadata | `PreventDeviceMetadataFromNetwork = 1` stops manufacturer apps and metadata from downloading when hardware connects [VERIFIED: https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services]. Microsoft deprecated device metadata in May 2025. |
 | Delivery Optimization peers | `DODownloadMode = 0` (HTTP only). The default is 1 (LAN peers). Bypass (100) is deprecated on Windows 11 and never used [VERIFIED: https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference]. |
 | Speech, inking, language list, app-launch tracking | Values from Microsoft's connection-management guide, for the current user and new users [VERIFIED: https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services]. |
 | Search highlights, Start recommendations | `EnableDynamicContentInWSB = 0`, on Windows 10 20H2 and later (March 2022 update) as well as Windows 11; the first catalog limited it to Windows 11 22H2 [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search]; `HideRecommendedPersonalizedSites` and `HideRecommendedSection` (Pro and up, 22H2 and later) [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-start]. Hiding the Recommended section also hides recent files, so it is a preference rather than ad removal. |
 | Account, Phone Link and backup prompts | Added to the suggestions item from Win11Debloat's list (`community`). |
 
-**Correction.** An earlier summary of this work said Microsoft does not document a policy that uninstalls the Copilot app. That holds for the Copilot management page, but the WindowsAI policy CSP does list `RemoveMicrosoftCopilotApp` for 24H2 and later. Its applicability table names Enterprise, Education and IoT Enterprise, while its description also mentions Pro [VERIFIED: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai]. Fettle still does not set it, because Microsoft publishes it only as a Group Policy setting with no registry value to write. Removing the Copilot app (Debloat: Microsoft apps) does the same job directly.
+**Correction.** An earlier summary of this work said Microsoft does not document a policy that uninstalls the Copilot app. That holds for the Copilot management page, but the WindowsAI policy CSP does list `RemoveMicrosoftCopilotApp` for 24H2 and later. Its applicability table names Enterprise, Education and IoT Enterprise, while its description also mentions Pro [VERIFIED: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai]. The page gives no registry value; the policy template has one, `RemoveMicrosoftCopilotApp` under `Software\Policies\Microsoft\Windows\WindowsAI` [VERIFIED: `WindowsCopilot.admx` in Windows 11 26H2, build 26300]. Fettle still does not set it: it acts only under conditions of its own, among them that the app was not used for 28 days. Removing the Copilot apps (Debloat: Microsoft apps) does the job directly.
 
 ### 4.15 Startup apps
 Fettle lists your enabled Run-key and Startup-folder entries and disables them the way Task Manager does. It writes a `StartupApproved` value whose first byte is odd, followed by a timestamp, and leaves the entry itself in place, so it can be re-enabled in Task Manager or undone [INFERENCE: format observed from Task Manager behaviour and community documentation; Microsoft does not document it].
+
+Startup apps installed from the Store are listed since 1.14.0. Windows keeps their switch in `State` under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\<package family>\<task>`; Fettle turns 2 (enabled) into 1 (disabled by the user) and journals it. The numbers are those of `StartupTaskState` [VERIFIED: https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptaskstate]; that Windows stores the same ones there is observed, not documented [INFERENCE].
 
 The review added enabled scheduled tasks outside `\Microsoft\`. They are disabled with `Disable-ScheduledTask`, never deleted, and undo re-enables them [VERIFIED: https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/disable-scheduledtask]. On Windows 7, which has no ScheduledTasks module, the same is done through the Task Scheduler scripting object (section 9.4). Windows 7 does not read `StartupApproved` (Task Manager's Startup tab arrived with Windows 8), so Run-key and Startup-folder entries are not offered there. Tasks whose name or command mentions an updater are rated moderate, because disabling them stops that app's security fixes. Nothing here is pre-checked.
 
@@ -278,7 +280,7 @@ Microsoft's own advice for a slow PC starts with Windows updates, a malware scan
 | VDI-only settings from Microsoft's VDI tool | Tuned for pooled virtual desktops (4.11); only DiagTrack and the CEIP tasks are adopted. |
 | UI tweaks (taskbar alignment, classic context menu) | Preferences, not cleanup. |
 | PATH cleanup, context-menu and service managers, duplicate finder, whole-drive wipe | CCleaner's Tools-style features. They break systems easily, and a whole-drive wipe belongs in a dedicated offline tool. |
-| `RemoveMicrosoftCopilotApp` policy | No registry value is published (4.14); the Copilot app item does the job. |
+| `RemoveMicrosoftCopilotApp` policy | It acts only under conditions of its own (4.14); the Copilot items do the job. |
 | WSL and VHD(X) compaction | Needs WSL shut down and a disk-level operation; a mistake costs the whole distribution. |
 | Windows Hello (`Ngc`) reset | Breaks PIN and biometric sign-in. |
 | Web credentials in Credential Manager | They live in the Windows Vault, which `CredEnumerate` does not reach, so the credentials item clears Windows credentials only [INFERENCE: web credentials are exposed through the PasswordVault API instead]. |
@@ -370,7 +372,7 @@ Building that rule properly (corpus, positive and negative cases, platform schem
 
 What was run, in a Linux sandbox without PowerShell:
 
-- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 455 items in 14 categories; 63 known issues; reference corpus 761/761 pass; 0 error(s), 0 warning(s). It checks:
+- **Catalog lint** (`dev/lint_catalog.py`, reading the catalog embedded in `Fettle.ps1`): 464 items in 14 categories; 63 known issues; reference corpus 839/839 pass; 0 error(s), 0 warning(s). It checks:
   - schema and enums;
   - that every file action passes the guardrails;
   - that pre-checked items are low risk and reversible, and the cleanup presets contain no removals;
@@ -694,7 +696,7 @@ Asked to comment all of the code so that it says what each part does and why, 1.
 | N1 | `Stop-FettleItemServices` hands back the services to restart only when its loop finishes. If stopping the second of two services throws, the first one, already stopped, is not on `Invoke-FettleItem`'s restart list. | `wu.download` and `rep.fontcache` stop two services each: one can stay stopped until something starts it or Windows restarts. |
 | N2 | A `command` action without `timeoutMin` gets 0 minutes, so the tool is stopped at the first check, about 200 ms in. All 25 commands in the embedded catalog set it, and the lint does not require it. | Only a catalog loaded with `-CatalogPath`. |
 | N3 | A per-user service pattern such as `WpnUserService_*` or `CDPUserSvc_*` matches the instance of every signed-in user, not only Fettle's. | `exp.notifications` and `exp.activity` also stop and restart other signed-in users' instances. |
-| N4 | `$Ctx.ExplorerStopped` is set and cleared, but nothing reads it. | None: unused state. |
+| N4 | `$Ctx.ExplorerStopped` is set and cleared, but nothing reads it. | None: unused state. Removed in 1.14.0. |
 | N5 | In the Explorer phase, after a cancel, the retry check reads the previous item's result; if that item had files in use, its result is removed and the report says it was cancelled before it ran. | Report accuracy after a cancel. |
 | minor | `Invoke-FettleCapability` says Features on Demand need elevation also when an elevated `Get-WindowsCapability` failed (the log has the real error; fixed in 1.5.3, section 9.10, W6). The rewritten `msiexec` branch of `Invoke-FettleWin32` does not add "restart needed" for 1641 and 3010 as the first branch does. The Disk Cleanup note counts free space on the system drive, while `/sagerun` cleans every drive [VERIFIED: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cleanmgr]. `-Doctor` calls `RunAsPPL` 2 configured on every build, but Microsoft enforces 2 only from Windows 11 22H2 [VERIFIED: https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection]. The bug report's fallback zipper, used only when `Compress-Archive` is missing, would include its own zip in an elevated report. | Messages and edge cases. |
 
@@ -1458,15 +1460,69 @@ The test for Cancel in the window searched the whole window for the button while
 
 Not tested: Administrator protection itself, and the window's buttons that open Explorer from an account other than the signed-in one.
 
+### 9.26 Fettle 1.14.0: a review on Windows 11 26H2
+
+The whole script was read again in seven parts (paths and SafeFs, the engine, apps and the journal, app files and diagnostics, the handlers, the window, the catalog), and every finding was reproduced or traced in the code before it was changed. Changed code carries "(1.14.0)" in its comment. This is what changed and why.
+
+**The catalog.**
+
+- `bloat.ms.microsoftofficehub`: the unified Copilot desktop app uses the package identity `Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe` from version 150.0.0.0. Removing that package takes Copilot out of Start and Search and leaves the program installed; Microsoft says to remove only versions below 150 [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/deploy-unified-copilot-app]. An `appx` action and its detection can carry `below` now, and this item has `"below": "150.0.0.0"`. A bundle has a version of its own (2026.1220.2017.0 holds 159.0.4402.78 on the test PC), so with an old and a new package side by side only the old one goes, by its full name, and a copy for new accounts whose version does not show its age stays and is named. The item is no longer pre-checked.
+- `bloat.win32.ms.copilot` (new) runs the uninstaller of the desktop program. A `win32` action can name the publisher as well as the program, since "Copilot" alone is a name anyone can use. On the test PC the entry has no quiet uninstall command, so its window opens [INFERENCE: from Copilot 159.0.4402.78]. `ads.copilot.noinstall` (new) sets Edge Update's `Install{C50565E9-CCCF-44B4-BA15-5AC5C6569197}` to 0, which needs Edge Update 1.3.253.25 or later; the Store can still install it (same page).
+- `bloat.ms.office.onenote`: support ended on October 14, 2025, the app only reads now, and uninstalling it deletes its local data, so notes that never synced are lost [VERIFIED: https://support.microsoft.com/en-us/onenote/moving-to-onenote-on-windows]. Not pre-checked, moderate risk, and flagged `irreversible` and `dataloss`.
+- `bloat.ms.print3d` and `bloat.ms.oneconnect` are not pre-checked, and with `bloat.ms.remotedesktop` flagged `irreversible`: a retired app may not come back from the Store [INFERENCE].
+- `ads.recall` is limited to Pro, Enterprise, Education and IoT Enterprise, and `ads.copilot.legacy` starts at Windows 10 21H2, as the policy page says [VERIFIED: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai].
+- Firefox (new): `ads.firefox.ads` and `ads.firefox.telemetry`. `SponsoredPocket` became `SponsoredStories` in Firefox 141; both are written [VERIFIED: https://firefox-admin-docs.mozilla.org/reference/policies/firefoxhome/].
+- Chrome (new): `ads.chrome.gemini` and `ads.chrome.background`, from Chromium's own policy definitions [VERIFIED: https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/GenerativeAI/GeminiSettings.yaml].
+- Windows (new): `ads.accountnags` (24H2 and later), `ads.spotlight`, and `ads.websearch.policy`, which Microsoft lists for Enterprise and Education only [VERIFIED: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search].
+- Edge: `ads.edge.ads` sets four more values, `ads.edge.ai` two and `ads.edge.telemetry` one. `CopilotAddressBarSuggestionsEnabled`, which was considered, has no page at Microsoft and is not written.
+- Protected from removal: the AVC encoder extension, the application compatibility enhancements and the handwriting packages.
+- The Telnet client is deprecated since November 2026 and device metadata since May 2025 [VERIFIED: https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features]; the companion apps of Microsoft 365 were retired on December 16, 2026 [VERIFIED: https://learn.microsoft.com/en-us/microsoft-365-apps/companions/overview]. The items say so.
+
+**Safety.**
+
+- Every drive root is protected, not only those of the drives Fettle lists.
+- `SafeFs` compares a file's times by its handle just before it deletes it, so a file written after the check stays. It deletes with POSIX semantics where the file system has them, so a folder can go although a program that allowed deleting still has a file of it open.
+- The registry deny list also covers PowerShell 7's logging policies, `TypeOfAdminApprovalMode`, removing attack surface reduction rules, the shell set by policy, the screen saver program and Office's test key.
+- An elevated run writes its private files so that no other program can change them.
+- Nothing is made through a link, or on a network path, before the folder is refused. A run (and elevated, a dry run) needs a `-LogRoot` on a drive letter: an undo reads its backups only from there.
+- The Local Group Policy backups are all checked before the first is put back. `-Restore` with a wrong path says so and leaves no folder behind.
+- `-Run` or `-Analyze` with `-Include` or `-Category` but no value ends with exit code 2.
+
+**Reliability.**
+
+- Folders whose path has 240 characters or more are listed in their long form, which Windows PowerShell 5.1 needs.
+- Starting and stopping services has a time limit. `gpupdate` is answered when it asks whether to sign out.
+- The BitLocker wipe is watched until Windows reports the end: `manage-bde` only starts it.
+- An uninstaller with an exit code of its own counts as done when its entry is gone. OneDrive counts as uninstalled when its program is gone.
+- When the list of apps for new accounts cannot be read, the item says that new accounts may still get the app. Until now this went unsaid.
+- `wu.reset` also deletes `qmgr.db` and `edb*`, where Windows 10 and 11 keep the queue [INFERENCE: seen on Windows 11; Microsoft's page names only `qmgr*.dat`].
+- An event log's freed bytes are net of its archive.
+- `-ExportCatalog` no longer makes the newest PowerShell 7 print a warning.
+
+**Browsers.** Chromium's `Sessions_Encrypted`, `Shared Dictionary\cache`, `GPUPersistentCache` and Edge's `WebAssistDatabase` are cleaned with the items they belong to [INFERENCE: found in Edge on the test PC]. Firefox profile folders that `profiles.ini` does not name are cleaned too.
+
+**The window.** Re-check this PC reads startup entries, tasks and apps again. Selected rows use the theme's own text colours for a selection. The panel opens at its top. The community rules are downloaded in pieces, with a size limit, and with TLS 1.2 on a Windows that does not offer it by itself. An error that no handler caught is shown, and the window stays open. After Cancel the status says "stopped by Cancel" with the number of items done.
+
+**Results.** On Windows 11 Enterprise 26H2 (build 26300.10251), in Windows PowerShell 5.1 and PowerShell 7.7.1, elevated: `-SelfTest` 1752 passed, 0 failed, 1 section skipped. `lint_catalog.py`: 0 errors, 839/839 corpus cases. `ps_static_check.py` and `ps_audit.py`: 0 errors. `mutation_lint.py`: 280/280. `-List`, `-List -All`, `-Doctor`, `-About`, `-ExportCatalog` and a dry run of each preset ended with exit code 0 in both, and so did a dry run of every item in 5.1. The window was worked through UI Automation without pressing Run: selection, presets, filter, risk, reports, Analyze, Cancel, Measure, Re-check, Settings, the community rules, a bug report and About.
+
+**Known limits.**
+
+- On this PC Windows refuses administrators the right to set values in `HKLM\SOFTWARE` itself, although its permissions allow it, and `Get-AppxProvisionedPackage` fails with "Access is denied". PowerShell 7 takes 130 seconds to say so, which delays `-NoRelaunch` by that much. The cause is not known; earlier the same day the call worked.
+- A file that only SYSTEM may change is not deleted, although an administrator may delete it through its folder.
+- Browser caches moved by the policies `UserDataDir` and `DiskCacheDir` are not found, and neither is Firefox from the Store.
+- A service that is disabled but still runs is not stopped.
+
+Not tested: a real run or undo, and `dev/e2e.ps1`, for this version; the new items on a PC with Chrome or Firefox; Windows 10.
+
 ## 10. Relevance: what Fettle shows on a given PC
 
 Fettle hides what cannot matter on the PC it runs on and says why. Hidden items stay one click away ("Show items that do not apply here" in the GUI, `-List -All` in a console). A selected item that does not apply is reported as skipped with its reason, never dropped silently.
 
 | How visibility is decided | Items |
 |---|---|
-| Limited by Windows build or edition beyond "Windows 7 SP1 and later" (catalog `os`, `editions`) | 261 |
-| Explicit detection: shown only when the app, package, feature, service or file exists | 334 |
-| Implicit detection: hidden when a run would change nothing | 72 (32 files, 21 regvalue, 12 regkey, 5 files + regkey, 1 regkey + regvalue, 1 task) |
+| Limited by Windows build or edition beyond "Windows 7 SP1 and later" (catalog `os`, `editions`) | 270 |
+| Explicit detection: shown only when the app, package, feature, service or file exists | 340 |
+| Implicit detection: hidden when a run would change nothing | 75 (32 files, 24 regvalue, 12 regkey, 5 files + regkey, 1 regkey + regvalue, 1 task) |
 | Always shown (commands and procedures that cannot be checked without running them, and per-user values also written for new accounts) | 49 |
 
 **Windows build and edition.** Every item carries the oldest build it was checked for (section 9.4); a gated item also carries the newest build and the editions Microsoft documents for it. Editions are matched as `EditionID` prefixes, so `Professional` also covers Pro N and Pro for Workstations, and `Enterprise` covers LTSC [INFERENCE: those editions report `ProfessionalN`, `ProfessionalWorkstation` and `EnterpriseS`]. A gate records what Microsoft documents, not proof that Windows ignores the value elsewhere. Some policies are honoured on Home too, but Fettle follows the documentation, so an item hidden by edition can be shown but not run. This review corrected three gates and added one gated item (section 4.14): search highlights reach back to Windows 10 20H2, Widgets excludes Home, the legacy Copilot item stops at 23H2, and Windows 10's News and interests is now an item of its own. On 24H2 Copilot is a Store app that the policy does not control [INFERENCE: Microsoft calls the policy legacy and points to removing or blocking the app, https://learn.microsoft.com/windows/client-management/manage-windows-copilot].
@@ -1475,22 +1531,23 @@ Applicable items per Windows context, before checking what is installed (the sam
 
 | Context | Build | EditionID | Applicable | Hidden by build, edition or host |
 |---|---|---|---|---|
-| Windows 10 22H2 Home | 19045 | Core | 438 of 455 | 12 not for this Windows version, 5 not for this edition |
-| Windows 10 22H2 Pro | 19045 | Professional | 442 of 455 | 12 not for this Windows version, 1 not for this edition |
-| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 443 of 455 | 12 not for this Windows version |
-| Windows 11 23H2 Home | 22631 | Core | 440 of 455 | 9 not for this edition, 6 not for this Windows version |
-| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 440 of 455 | 11 not for this edition, 4 not for this Windows version |
-| Windows 11 24H2 Pro | 26100 | Professional | 448 of 455 | 4 not for this Windows version, 3 not for this edition |
-| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 448 of 455 | 4 not for this Windows version, 3 not for this edition |
-| Windows 11 24H2 Enterprise | 26100 | Enterprise | 451 of 455 | 4 not for this Windows version |
-| Windows 11 25H2 Education | 26200 | Education | 451 of 455 | 4 not for this Windows version |
-| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 451 of 455 | 4 not for this Windows version |
-| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 282 of 455 | 166 not available in this PowerShell host, 4 not for this Windows version, 3 not for this edition |
-| Windows 10 22H2 Pro without Reset-AppxPackage | 19045 | Professional | 439 of 455 | 15 not for this Windows version, 1 not for this edition |
-| Windows 7 SP1 Home Premium | 7601 | HomePremium | 196 of 455 | 259 not for this Windows version |
-| Windows 7 SP1 Professional | 7601 | Professional | 196 of 455 | 259 not for this Windows version |
-| Windows 8.1 | 9600 | Core | 207 of 455 | 248 not for this Windows version |
-| Windows 8.1 Pro | 9600 | Professional | 207 of 455 | 248 not for this Windows version |
+| Windows 10 22H2 Home | 19045 | Core | 444 of 464 | 13 not for this Windows version, 7 not for this edition |
+| Windows 10 22H2 Pro | 19045 | Professional | 449 of 464 | 13 not for this Windows version, 2 not for this edition |
+| Windows 10 Enterprise LTSC 2021 | 19044 | EnterpriseS | 451 of 464 | 13 not for this Windows version |
+| Windows 11 23H2 Home | 22631 | Core | 446 of 464 | 11 not for this edition, 7 not for this Windows version |
+| Windows 11 24H2 Home Single Language | 26100 | CoreSingleLanguage | 445 of 464 | 15 not for this edition, 4 not for this Windows version |
+| Windows 11 24H2 Pro | 26100 | Professional | 456 of 464 | 4 not for this Windows version, 4 not for this edition |
+| Windows 11 24H2 Pro for Workstations | 26100 | ProfessionalWorkstation | 456 of 464 | 4 not for this Windows version, 4 not for this edition |
+| Windows 11 24H2 Enterprise | 26100 | Enterprise | 460 of 464 | 4 not for this Windows version |
+| Windows 11 24H2 Enterprise multi-session | 26100 | ServerRdsh | 460 of 464 | 4 not for this Windows version |
+| Windows 11 25H2 Education | 26200 | Education | 460 of 464 | 4 not for this Windows version |
+| Windows 11 IoT Enterprise LTSC 2024 | 26100 | IoTEnterpriseS | 460 of 464 | 4 not for this Windows version |
+| Windows 11 24H2 Pro, PowerShell 7 without the Appx module | 26100 | Professional | 290 of 464 | 166 not available in this PowerShell host, 4 not for this Windows version, 4 not for this edition |
+| Windows 10 22H2 Pro without Reset-AppxPackage | 19045 | Professional | 446 of 464 | 16 not for this Windows version, 2 not for this edition |
+| Windows 7 SP1 Home Premium | 7601 | HomePremium | 196 of 464 | 268 not for this Windows version |
+| Windows 7 SP1 Professional | 7601 | Professional | 196 of 464 | 268 not for this Windows version |
+| Windows 8.1 | 9600 | Core | 207 of 464 | 257 not for this Windows version |
+| Windows 8.1 Pro | 9600 | Professional | 207 of 464 | 257 not for this Windows version |
 
 **Installed or not.** Items with detection rules appear only when their browser, app, package, optional feature, service or file is present. This review added detection to eight existing items: the Paint and Notepad AI policies (their apps), the Store cache reset (the Store), the search index rebuild (the WSearch service), saved Wi-Fi profiles (the profile store), the two hibernation items (`hiberfil.sys`) and the Local Group Policy reset (a `Registry.pol` or per-user policy folder).
 
@@ -1746,7 +1803,7 @@ The performance row is new in 1.4 and only reads; if it stops on something unexp
 | `selftest.log` | The newest self-test log | last 2 MB |
 | `crash.log` | The newest crash log | last 1 MB |
 
-The run's backups (registry exports, event log archives, the hosts file, Local Group Policy and moved shortcuts) are never included. They hold the person's data, not diagnostics, and `BUG.md` lists them as left out.
+The run's backups (registry exports, event log archives, the hosts file, Local Group Policy, moved shortcuts and, since 1.14.0, the app files a run edited) are never included. They hold the person's data, not diagnostics, and `BUG.md` lists them as left out.
 
 **Redaction.** Every file passes through one set of rules, applied in this order:
 
@@ -2016,7 +2073,7 @@ Read the folder before you share it.
 | Free space | Wipe free space on BitLocker volumes (manage-bde -w) (forensic) | `wipe.bitlocker` | 8 and later | high |  | yes | none | verified |
 | Page file | Clear the page file at every shutdown (reboot) | `wipe.pagefile` | 7 SP1 and later | moderate |  | yes | none | inference |
 
-### Debloat: Microsoft apps (77)
+### Debloat: Microsoft apps (78)
 
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
@@ -2024,7 +2081,7 @@ Read the folder before you share it.
 | Consumer & promotional | Weather | `bloat.ms.bingweather` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Bing Search app | `bloat.ms.bingsearch` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | Tips | `bloat.ms.getstarted` | 10 and later | low | yes |  | frees space | verified |
-| Consumer & promotional | Microsoft 365 Copilot (Office hub before) | `bloat.ms.microsoftofficehub` | 10 and later | low | yes |  | frees space | community |
+| Consumer & promotional | Microsoft 365 Copilot (Office hub), before version 150 | `bloat.ms.microsoftofficehub` | 10 and later | low |  |  | frees space | verified |
 | Consumer & promotional | Solitaire Collection | `bloat.ms.microsoftsolitairecollection` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Feedback Hub | `bloat.ms.windowsfeedbackhub` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Movies & TV | `bloat.ms.zunevideo` | 10 and later | low | yes |  | frees space | community |
@@ -2036,7 +2093,7 @@ Read the folder before you share it.
 | Consumer & promotional | Network Speed Test | `bloat.ms.networkspeedtest` | 10 and later | low | yes |  | frees space | community |
 | Consumer & promotional | Edge Game Assist | `bloat.ms.edge.gameassist` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | Start experiences app | `bloat.ms.startexperiencesapp` | 10 and later | low |  |  | frees space | community |
-| Consumer & promotional | Microsoft 365 companions | `bloat.ms.m365companions` | 10 and later | low |  |  | frees space | community |
+| Consumer & promotional | Microsoft 365 companions | `bloat.ms.m365companions` | 10 and later | low |  |  | frees space | verified |
 | Consumer & promotional | PC Manager | `bloat.ms.pcmanager` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | PC Manager (alt. ID) | `bloat.ms.microsoftpcmanager` | 10 and later | low |  |  | frees space | community |
 | Consumer & promotional | Surface app | `bloat.ms.surfacehub` | 10 and later | low |  |  | frees space | community |
@@ -2048,12 +2105,12 @@ Read the folder before you share it.
 | Retired or deprecated | Mixed Reality Portal | `bloat.ms.mixedreality.portal` | 10 and later | low | yes |  | frees space | verified |
 | Retired or deprecated | 3D Viewer (irreversible) | `bloat.ms.microsoft3dviewer` | 10 and later | low |  |  | frees space | verified |
 | Retired or deprecated | Paint 3D (irreversible) | `bloat.ms.mspaint` | 10 and later | low |  |  | frees space | verified |
-| Retired or deprecated | Print 3D | `bloat.ms.print3d` | 10 and later | low | yes |  | frees space | verified |
+| Retired or deprecated | Print 3D (irreversible) | `bloat.ms.print3d` | 10 and later | low |  |  | frees space | verified |
 | Retired or deprecated | 3D Builder (irreversible) | `bloat.ms.3dbuilder` | 10 and later | low |  |  | frees space | verified |
-| Retired or deprecated | OneNote for Windows 10 | `bloat.ms.office.onenote` | 10 and later | low | yes |  | frees space | community |
+| Retired or deprecated | OneNote for Windows 10 (irreversible, dataloss) | `bloat.ms.office.onenote` | 10 and later | moderate |  |  | frees space | verified |
 | Retired or deprecated | Sway | `bloat.ms.office.sway` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | Messaging | `bloat.ms.messaging` | 10 and later | low | yes |  | frees space | community |
-| Retired or deprecated | Mobile Plans | `bloat.ms.oneconnect` | 10 and later | low | yes |  | frees space | community |
+| Retired or deprecated | Mobile Plans (irreversible) | `bloat.ms.oneconnect` | 10 and later | low |  |  | frees space | community |
 | Retired or deprecated | Wallet | `bloat.ms.wallet` | 10 and later | low | yes |  | frees space | community |
 | Retired or deprecated | Windows Advanced Settings (Dev Home before) | `bloat.ms.windows.devhome` | 10 and later | low |  |  | frees space | community |
 | Retired or deprecated | Windows Subsystem for Android (irreversible, dataloss) | `bloat.ms.mcii.windowssubsystemforandroid` | 10 and later | moderate |  |  | frees space | verified |
@@ -2083,9 +2140,10 @@ Read the folder before you share it.
 | Communication & cloud | Phone Link | `bloat.ms.yourphone` | 10 and later | low |  |  | frees space | community |
 | Communication & cloud | Cross Device Experience Host | `bloat.ms.microsoftwindows.crossdevice` | 10 and later | low |  |  | frees space | community |
 | Communication & cloud | Windows App (Windows 365) | `bloat.ms.mcii.windows365` | 10 and later | moderate |  |  | frees space | community |
-| Communication & cloud | Remote Desktop (Store) | `bloat.ms.remotedesktop` | 10 and later | moderate |  |  | frees space | community |
+| Communication & cloud | Remote Desktop (Store) (irreversible) | `bloat.ms.remotedesktop` | 10 and later | moderate |  |  | frees space | community |
 | Communication & cloud | Quick Assist | `bloat.ms.mcii.quickassist` | 10 and later | low |  |  | frees space | verified |
 | AI & widgets | Copilot | `bloat.ms.copilot` | 10 and later | low | yes |  | frees space | verified |
+| AI & widgets | Microsoft Copilot (desktop app) | `bloat.win32.ms.copilot` | 10 and later | high |  | yes | frees space | inference |
 | AI & widgets | AI Hub | `bloat.ms.windows.aihub` | 10 and later | low | yes |  | frees space | community |
 | AI & widgets | Widgets (Web Experience Pack) | `bloat.ms.microsoftwindows.client.webexperience` | 10 and later | low |  |  | less background work | community |
 | AI & widgets | Widgets platform runtime | `bloat.ms.widgetsplatformruntime` | 10 and later | moderate |  |  | frees space | community |
@@ -2232,24 +2290,28 @@ Read the folder before you share it.
 | Optional features | Internet Explorer 11 (feature) (reboot) | `feat.opt.internet-explorer-optional-amd64` | 10 and later | moderate |  | yes | frees space | community |
 | Optional features | Recall (Copilot+ PCs) (reboot) | `feat.opt.recall` | 10 and later | low |  | yes | frees space | verified |
 | Optional features | Remote Differential Compression API (reboot) | `feat.opt.msrdc-infrastructure` | 7 SP1 and later | low |  | yes | frees space | community |
-| Optional features | Telnet client (reboot) | `feat.opt.telnetclient` | 7 SP1 and later | low |  | yes | frees space | community |
+| Optional features | Telnet client (reboot) | `feat.opt.telnetclient` | 7 SP1 and later | low |  | yes | frees space | verified |
 | Optional features | TFTP client (reboot) | `feat.opt.tftp` | 7 SP1 and later | low |  | yes | frees space | community |
 | Optional features | Simple TCP/IP services (reboot) | `feat.opt.simpletcp` | 7 SP1 and later | low |  | yes | frees space | community |
 | Optional features | Microsoft Defender Application Guard (reboot) | `feat.opt.windows-defender-applicationguard` | 10 and later | low |  | yes | frees space | verified |
 | Optional features | DirectPlay (reboot) | `feat.opt.directplay` | 8 and later | low |  | yes | frees space | community |
 
-### Debloat: Ads, AI & telemetry (49)
+### Debloat: Ads, AI & telemetry (57)
 
 | Group | Item | id | Windows | Risk | Pre-checked | Admin | Effect | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | Suggestions & sponsored apps | Stop automatic installs of suggested apps | `ads.silentinstall` | 10 and later | low |  |  | less background work | community |
 | Suggestions & sponsored apps | Turn off tips, suggestions and Start recommendations | `ads.suggestions` | 10 and later | low |  |  | none | community |
+| Suggestions & sponsored apps | Turn off Microsoft account notifications (policy) | `ads.accountnags` | 11 24H2 and later | low |  | yes | none | verified |
+| Suggestions & sponsored apps | Turn off third-party suggestions in Windows Spotlight (policy) | `ads.spotlight` | 10 1607 and later | low |  | yes | none | verified |
 | Suggestions & sponsored apps | Turn off Microsoft consumer experiences (policy) | `ads.consumer` | 10 and later | low |  | yes | less background work | verified |
 | Suggestions & sponsored apps | Turn off cloud optimized content (policy) | `ads.cloudcontent` | 11 21H2 and later | low |  | yes | none | verified |
 | Search | Turn off web results in Start search | `ads.bingsearch` | 10 2004 and later | low |  | yes | none | community |
+| Search | Turn off web results in Windows Search (policy) | `ads.websearch.policy` | 10 1803 and later | low |  | yes | none | verified |
 | AI & widgets | Disable Widgets (policy) | `ads.widgets` | 11 21H2 and later | low |  | yes | less background work | verified |
 | AI & widgets | Block Recall and snapshot saving (policy) (reboot) | `ads.recall` | 11 24H2 and later | low |  | yes | less background work | verified |
-| AI & widgets | Hide Copilot button and set legacy TurnOffWindowsCopilot | `ads.copilot.legacy` | 10 to 11 23H2 | low |  | yes | none | verified |
+| AI & widgets | Hide Copilot button and set legacy TurnOffWindowsCopilot | `ads.copilot.legacy` | 10 21H2 to 11 23H2 | low |  | yes | none | verified |
+| AI & widgets | Stop Microsoft Edge Update installing Copilot (policy) | `ads.copilot.noinstall` | 10 and later | low |  | yes | none | verified |
 | Privacy | Turn off advertising ID | `ads.adid` | 10 and later | low |  |  | none | community |
 | Privacy | Turn off tailored experiences | `ads.tailored` | 10 and later | low |  |  | none | community |
 | Privacy | Stop publishing activity history (policy) | `ads.activityfeed` | 10 and later | low |  | yes | none | community |
@@ -2259,13 +2321,15 @@ Read the folder before you share it.
 | Telemetry | Disable CEIP and compatibility telemetry tasks | `ads.ceiptasks` | 7 SP1 and later | low |  | yes | less background work | community |
 | AI & widgets | Turn off Click to Do (policy) | `ads.clicktodo` | 11 24H2 and later | low |  | yes | less background work | verified |
 | AI & widgets | Turn off Paint AI features (policy) | `ads.paintai` | 11 22H2 and later | low |  | yes | none | verified |
-| AI & widgets | Turn off Notepad AI features (policy) | `ads.notepadai` | 11 22H2 and later | low |  | yes | none | inference |
+| AI & widgets | Turn off Notepad AI features (policy) | `ads.notepadai` | 11 22H2 and later | low |  | yes | none | verified |
 | AI & widgets | Turn off the Settings agent (policy) | `ads.settingsagent` | 11 24H2 and later | low |  | yes | none | verified |
 | Microsoft Edge | Turn off Copilot and AI features in Edge (policy) | `ads.edge.ai` | 10 and later | low |  | yes | less background work | verified |
 | Microsoft Edge | Turn off Edge ads, shopping and recommendations (policy) | `ads.edge.ads` | 10 and later | low |  | yes | none | verified |
 | Microsoft Edge | Stop Edge running in the background (policy) | `ads.edge.background` | 10 and later | low |  | yes | less background work | verified |
 | Microsoft Edge | Limit Edge diagnostic and personalization data (policy) | `ads.edge.telemetry` | 10 and later | low |  | yes | none | verified |
 | Google Chrome | Remove Chrome's on-device AI model and stop re-downloads (policy) | `ads.chrome.ai` | 10 and later | low |  | yes | frees space | verified |
+| Google Chrome | Turn off Gemini, AI Mode and Help me write in Chrome (policy) | `ads.chrome.gemini` | 10 and later | low |  | yes | none | verified |
+| Google Chrome | Stop Chrome promotions and running after it is closed (policy) | `ads.chrome.background` | 10 and later | low |  | yes | less background work | verified |
 | Suggestions & sponsored apps | Stop downloading device manufacturer apps and metadata (policy) | `ads.oemautoapps` | 10 and later | low |  | yes | less background work | verified |
 | Telemetry | Stop sharing updates with other PCs (Delivery Optimization) | `ads.deliveryopt` | 10 and later | low |  | yes | less background work | verified |
 | Privacy | Turn off online speech recognition | `ads.privacy.speech` | 10 and later | low |  |  | none | verified |
@@ -2288,6 +2352,8 @@ Read the folder before you share it.
 | Microsoft Edge | Stop Edge recreating its desktop shortcut (policy) | `ads.edge.shortcut` | 10 and later | low |  | yes | none | verified |
 | Microsoft Edge | Keep Secure DNS on in Edge (policy) | `ads.edge.securedns` | 10 and later | low |  | yes | none | verified |
 | Google Chrome | Keep Secure DNS on in Chrome (policy) | `ads.chrome.securedns` | 10 and later | low |  | yes | none | inference |
+| Mozilla Firefox | Turn off Firefox sponsored content and recommendations (policy) | `ads.firefox.ads` | 10 and later | low |  | yes | none | verified |
+| Mozilla Firefox | Turn off Firefox telemetry and studies (policy) | `ads.firefox.telemetry` | 10 and later | low |  | yes | less background work | verified |
 | Brave | Turn off Brave Rewards, Wallet, VPN, Leo and News (policy) | `ads.brave.features` | 10 and later | low |  | yes | less background work | inference |
 | Brave | Stop Brave's usage ping (policy) | `ads.brave.statsping` | 10 and later | low |  | yes | none | inference |
 | Brave | Keep Secure DNS on in Brave (policy) | `ads.brave.securedns` | 10 and later | low |  | yes | none | inference |
@@ -2311,7 +2377,12 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://blog.didierstevens.com/2019/10/15/powershell-add-type-csc-exe
 - https://blog.talosintelligence.com/2017/09/avast-distributes-malware.html
 - https://blogs.windows.com/windows-insider/2025/06/02/updates-to-windows-for-the-digital-markets-act/
+- https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/GenerativeAI/AIModeSettings.yaml
+- https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/GenerativeAI/GeminiSettings.yaml
 - https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/GenerativeAI/GenAILocalFoundationalModelSettings.yaml
+- https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/GenerativeAI/HelpMeWriteSettings.yaml
+- https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/BackgroundModeEnabled.yaml
+- https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/PromotionsEnabled.yaml
 - https://community.ccleaner.com/t/i-need-some-guidance-on-using-cc/29929
 - https://community.ccleaner.com/t/wipe-free-space-user-assist-history-and-desktop-shortcuts/39283
 - https://community.f-secure.com/common-home-de/kb/articles/5443-cleaning-temporary-internet-files-folder-in-microsoft-windows
@@ -2325,6 +2396,12 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://docs.gimp.org/3.0/en/gimp-document-dialog.html
 - https://docs.gimp.org/3.0/en/gimp-prefs-help.html
 - https://docs.npmjs.com/cli/v10/commands/npm-cache
+- https://firefox-admin-docs.mozilla.org/reference/policies/disabledefaultbrowseragent/
+- https://firefox-admin-docs.mozilla.org/reference/policies/disablefirefoxstudies/
+- https://firefox-admin-docs.mozilla.org/reference/policies/disabletelemetry/
+- https://firefox-admin-docs.mozilla.org/reference/policies/firefoxhome/
+- https://firefox-admin-docs.mozilla.org/reference/policies/firefoxsuggest/
+- https://firefox-admin-docs.mozilla.org/reference/policies/usermessaging/
 - https://github.com/Aleksoid1978/MPC-BE/blob/master/src/DSUtil/Profile.cpp
 - https://github.com/Aleksoid1978/MPC-BE/blob/master/src/apps/mplayerc/MainFrm.cpp
 - https://github.com/Aleksoid1978/MPC-BE/tree/master/src/apps/mplayerc
@@ -2381,6 +2458,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/iis/manage/provisioning-and-managing-iis/managing-iis-log-file-storage
 - https://learn.microsoft.com/en-us/lifecycle/products/windows-7
 - https://learn.microsoft.com/en-us/lifecycle/products/windows-81
+- https://learn.microsoft.com/en-us/microsoft-365-apps/companions/overview
 - https://learn.microsoft.com/en-us/microsoft-365-apps/privacy/manage-privacy-controls
 - https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders
 - https://learn.microsoft.com/en-us/powershell/module/appx/remove-appxpackage
@@ -2417,6 +2495,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/tcpip-performance-known-issues
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/shell-experience/temp-folder-with-logon-session-id-deleted
 - https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/use-cipher-to-overwrite-deleted-data
+- https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptaskstate
 - https://learn.microsoft.com/en-us/visualstudio/ide/visual-studio-experience-improvement-program
 - https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--set
@@ -2439,12 +2518,14 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/vssadmin
 - https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection
 - https://learn.microsoft.com/en-us/windows/android/wsa/
+- https://learn.microsoft.com/en-us/windows/client-management/deploy-unified-copilot-app
 - https://learn.microsoft.com/en-us/windows/client-management/manage-notepad
 - https://learn.microsoft.com/en-us/windows/client-management/manage-recall
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-appcompat
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-icm
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-feeds
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-notifications
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-start
@@ -2530,6 +2611,7 @@ Dynamic items added at runtime (not listed): enabled startup entries (`startup.*
 - https://support.microsoft.com/en-us/help/972034
 - https://support.microsoft.com/en-us/kb/4341045
 - https://support.microsoft.com/en-us/office/reset-onedrive-34701e00-bf7b-42db-b960-84905399050c
+- https://support.microsoft.com/en-us/onenote/moving-to-onenote-on-windows
 - https://support.microsoft.com/en-us/topic/a255f612-2949-4373-a566-ff6f3f474613
 - https://support.microsoft.com/en-us/topic/update-for-windows-management-framework-5-1-for-windows-7-and-windows-server-2008-r2-918077a1-ebc1-289f-bc04-8cc4546eafd0
 - https://support.microsoft.com/help/3068708
